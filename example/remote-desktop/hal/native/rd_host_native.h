@@ -60,6 +60,8 @@ extern "C" {
 #define RD_MOUSE_FORWARD 4u
 
 // Creates a macOS host capture + VideoToolbox encoder session.
+// `vt_output_cb` is the Joyeer `@c_callback()` address invoked on Apple's
+// VideoToolbox worker thread with (session_ptr, capture_ts_ns, status, info_flags, sample_buffer).
 // Returns an opaque positive handle (> 0) on success, or a negative RD_HOST_ERR_*.
 int64_t joyeer_rd_host_create(
     uint32_t width,
@@ -68,7 +70,25 @@ int64_t joyeer_rd_host_create(
     uint32_t fps,
     uint32_t bitrate_bps,
     uint32_t codec,
-    uint32_t flags);
+    uint32_t flags,
+    int64_t vt_output_cb);
+
+// Helpers called from the Joyeer VideoToolbox `@c_callback()` and HAL layer.
+uint32_t joyeer_rd_host_session_codec(int64_t session_ptr);
+void joyeer_rd_host_push_encoded_frame(
+    int64_t session_ptr,
+    uint32_t keyframe,
+    uint64_t capture_ts_ns,
+    const uint8_t* bytes,
+    int64_t len);
+int32_t joyeer_rd_host_pixel_dims(int64_t handle, uint8_t* out_dims_8b);
+int32_t joyeer_rd_host_display_size(int64_t handle, uint8_t* out_size_8b);
+int32_t joyeer_rd_host_encode_pixel_buffer(
+    int64_t handle,
+    int64_t pixel_buffer,
+    uint64_t capture_ts_ns,
+    bool force_keyframe,
+    bool complete_frames);
 
 // Deterministically stops capture, invalidates VideoToolbox, releases any
 // CGVirtualDisplay, and frees the slot. Safe to call on invalid handles (no-op).
@@ -79,14 +99,6 @@ int32_t joyeer_rd_host_start_capture(int64_t handle);
 
 // Stops live ScreenCaptureKit capture.
 int32_t joyeer_rd_host_stop_capture(int64_t handle);
-
-// Encodes one synthetic NV12 IOSurface-backed test frame through the real
-// VideoToolbox hardware encoder. Useful for headless validation and diagnostics.
-int32_t joyeer_rd_host_encode_synthetic_frame(
-    int64_t handle,
-    uint32_t frame_index,
-    uint64_t capture_ts_ns,
-    bool force_keyframe);
 
 // Waits up to timeout_ms for the next Annex-B encoded frame.
 // Returns > 0 (byte count written to out_bytes), 0 on timeout, or negative error.
@@ -110,27 +122,13 @@ int32_t joyeer_rd_host_reconfigure_display(
     uint32_t logical_height,
     uint32_t dpi_scale_milli);
 
-// Input injection via CGEventPost.
+// Mouse move & button injection via CGEventCreateMouseEvent (takes CGPoint by value).
+// Keyboard, Unicode, scroll wheel, and aspect-fit coordinate scaling live in pure Joyeer.
 int32_t joyeer_rd_host_inject_mouse_move(int64_t handle, int32_t x, int32_t y, bool relative);
-int32_t joyeer_rd_host_inject_mouse_move_scaled(
-    int64_t handle,
-    int32_t x,
-    int32_t y,
-    uint32_t src_width,
-    uint32_t src_height);
 int32_t joyeer_rd_host_inject_mouse_button(int64_t handle, uint32_t button, bool pressed);
-int32_t joyeer_rd_host_inject_mouse_wheel(int64_t handle, int32_t delta_x, int32_t delta_y);
-int32_t joyeer_rd_host_inject_key_event(
-    int64_t handle,
-    uint32_t mac_keycode,
-    uint32_t modifiers,
-    bool pressed);
-int32_t joyeer_rd_host_inject_unicode_char(
-    int64_t handle,
-    uint16_t utf16_unit,
-    bool pressed);
 
-// Polls NSCursor shape when cursor seed differs from last_seed.
+// Polls NSCursor shape when cursor seed differs from last_seed (premultiplied RGBA;
+// un-premultiplication runs in Joyeer).
 // Returns > 0 (RGBA byte count), 0 if unchanged/unavailable, or negative error.
 int32_t joyeer_rd_host_poll_cursor_shape(
     int64_t handle,
@@ -155,22 +153,6 @@ int32_t joyeer_rd_host_set_clipboard_utf8(
     int64_t handle,
     const uint8_t* utf8,
     int64_t utf8_len);
-
-// Hardware VideoToolbox Annex-B decoder (used for macOS loopback E2E verification).
-// Decoded frame info written to out_info_16b (little-endian):
-//   [0..3]   uint32_t width
-//   [4..7]   uint32_t height
-//   [8..11]  uint32_t center_luma_avg (0..255)
-//   [12..15] uint32_t frame_checksum
-#define RD_DECODER_INFO_BYTES 16
-
-int64_t joyeer_rd_decoder_create(uint32_t codec);
-void joyeer_rd_decoder_destroy(int64_t handle);
-int32_t joyeer_rd_decoder_decode_annexb(
-    int64_t handle,
-    const uint8_t* annexb_bytes,
-    int64_t annexb_len,
-    uint8_t* out_info_16b);
 
 #ifdef __cplusplus
 }

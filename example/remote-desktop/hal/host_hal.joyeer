@@ -1,13 +1,152 @@
-// Authorized C ABI wrapper for the macOS Host HAL (ScreenCaptureKit,
-// VideoToolbox low-latency H.264/HEVC, CGVirtualDisplay, CGEventPost,
-// NSCursor shape polling, NSPasteboard clipboard, and VideoToolbox decoder).
+// Authorized macOS Host HAL in Joyeer:
+// - VideoToolbox hardware encode output callback (`@c_callback()` `onVtEncodeOutput`),
+//   AVCC -> Annex-B & SPS/PPS/VPS assembly, synthetic NV12 frame rendering, keyboard/
+//   Unicode/scroll-wheel CGEvent injection, aspect-fit mouse coordinate mapping, and
+//   cursor RGBA un-premultiplication all live in pure Joyeer.
+// - `rd_host_macos.m` keeps only Objective-C framework glue (`ScreenCaptureKit`,
+//   `CGVirtualDisplay`, `NSCursor`, `NSPasteboard`) and by-value `CGPoint`/`CGRect`/`CMTime` calls.
 
 import System
 import Foundation
 
+// ---- Runtime memory, intrinsic, and foreign-callback bindings ----
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_acquire")
+private func hostForeignAcquire(): Int
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_release")
+private func hostForeignRelease(): Void
+
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func hostBytesAddress(bytes: inout [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_load_u8")
+private func hostLoadU8(address: Int): UInt8
+
+@c_extern(symbol: "joyeer_intrinsic_load_u64")
+private func hostLoadU64(address: Int): UInt64
+
+@c_extern(symbol: "joyeer_intrinsic_store_u8")
+private func hostStoreU8(address: Int, value: UInt8): Void
+
+// ---- CoreFoundation / CoreVideo / CoreMedia / CoreGraphics C bindings ----
+
+@c_data(symbol: "kCFTypeDictionaryKeyCallBacks")
+private func hostSymCfDictKeyCbs(): Int
+
+@c_data(symbol: "kCFTypeDictionaryValueCallBacks")
+private func hostSymCfDictValCbs(): Int
+
+@c_data(symbol: "kCVPixelBufferIOSurfacePropertiesKey")
+private func hostSymCvIoSurfaceKey(): Int
+
+@c_data(symbol: "kCMSampleAttachmentKey_NotSync")
+private func hostSymCmNotSyncKey(): Int
+
+@c_extern(symbol: "CFRelease")
+private func hostCfRelease(obj: Int): Void
+
+@c_extern(symbol: "CFDictionaryCreateMutable")
+private func hostCfDictCreateMutable(allocator: Int, capacity: Int, keyCbs: Int, valCbs: Int): Int
+
+@c_extern(symbol: "CFDictionarySetValue")
+private func hostCfDictSetValue(dict: Int, key: Int, value: Int): Void
+
+@c_extern(symbol: "CFDictionaryGetValue")
+private func hostCfDictGetValue(dict: Int, key: Int): Int
+
+@c_extern(symbol: "CFArrayGetCount")
+private func hostCfArrayGetCount(array: Int): Int
+
+@c_extern(symbol: "CFArrayGetValueAtIndex")
+private func hostCfArrayGetValueAtIndex(array: Int, index: Int): Int
+
+@c_extern(symbol: "CFBooleanGetValue")
+private func hostCfBooleanGetValue(value: Int): Bool
+
+@c_extern(symbol: "CVPixelBufferCreate", pointer: "outPb")
+private func hostCvPixelBufferCreate(allocator: Int, width: UInt64, height: UInt64,
+    pixelFormat: UInt32, attrs: Int, outPb: inout [UInt8]): Int32
+
+@c_extern(symbol: "CVPixelBufferRelease")
+private func hostCvPixelBufferRelease(pb: Int): Void
+
+@c_extern(symbol: "CVPixelBufferLockBaseAddress")
+private func hostCvLockBase(pb: Int, flags: UInt64): Int32
+
+@c_extern(symbol: "CVPixelBufferUnlockBaseAddress")
+private func hostCvUnlockBase(pb: Int, flags: UInt64): Int32
+
+@c_extern(symbol: "CVPixelBufferGetBaseAddressOfPlane")
+private func hostCvGetPlaneAddr(pb: Int, plane: UInt64): Int
+
+@c_extern(symbol: "CVPixelBufferGetBytesPerRowOfPlane")
+private func hostCvGetPlaneStride(pb: Int, plane: UInt64): UInt64
+
+@c_extern(symbol: "CMSampleBufferDataIsReady")
+private func hostCmSampleDataIsReady(sample: Int): Bool
+
+@c_extern(symbol: "CMSampleBufferGetSampleAttachmentsArray")
+private func hostCmSampleAttachments(sample: Int, createIfNecessary: Bool): Int
+
+@c_extern(symbol: "CMSampleBufferGetFormatDescription")
+private func hostCmSampleFormatDesc(sample: Int): Int
+
+@c_extern(symbol: "CMSampleBufferGetDataBuffer")
+private func hostCmSampleDataBuffer(sample: Int): Int
+
+@c_extern(symbol: "CMVideoFormatDescriptionGetH264ParameterSetAtIndex", pointer: "outPtr", pointer: "outSize", pointer: "outCount", pointer: "outNalLen")
+private func hostCmGetH264Param(fmt: Int, index: UInt64, outPtr: inout [UInt8], outSize: inout [UInt8],
+    outCount: inout [UInt8], outNalLen: inout [UInt8]): Int32
+
+@c_extern(symbol: "CMVideoFormatDescriptionGetHEVCParameterSetAtIndex", pointer: "outPtr", pointer: "outSize", pointer: "outCount", pointer: "outNalLen")
+private func hostCmGetHevcParam(fmt: Int, index: UInt64, outPtr: inout [UInt8], outSize: inout [UInt8],
+    outCount: inout [UInt8], outNalLen: inout [UInt8]): Int32
+
+@c_extern(symbol: "CMBlockBufferGetDataLength")
+private func hostCmBlockDataLength(block: Int): UInt64
+
+@c_extern(symbol: "CMBlockBufferCopyDataBytes", pointer: "dst")
+private func hostCmBlockCopyBytes(block: Int, offset: UInt64, length: UInt64, dst: inout [UInt8]): Int32
+
+@c_extern(symbol: "CGEventCreateKeyboardEvent")
+private func hostCgCreateKeyEvent(source: Int, virtualKey: UInt16, keyDown: Bool): Int
+
+@c_extern(symbol: "CGEventSetFlags")
+private func hostCgSetFlags(event: Int, flags: UInt64): Void
+
+@c_extern(symbol: "CGEventKeyboardSetUnicodeString", pointer: "unicodeStr")
+private func hostCgSetUnicodeString(event: Int, length: UInt64, unicodeStr: [UInt8]): Void
+
+@c_extern(symbol: "CGEventCreateScrollWheelEvent2")
+private func hostCgCreateScrollEvent2(source: Int, units: UInt32, wheelCount: UInt32,
+    wheel1: Int32, wheel2: Int32, wheel3: Int32): Int
+
+@c_extern(symbol: "CGEventPost")
+private func hostCgEventPost(tap: UInt32, event: Int): Void
+
+// ---- Thin Objective-C HAL bindings (`rd_host_macos.m`) ----
+
 @c_extern(symbol: "joyeer_rd_host_create")
 private func nativeHostCreate(width: UInt32, height: UInt32, dpiScaleMilli: UInt32,
-    fps: UInt32, bitrateBps: UInt32, codec: UInt32, flags: UInt32): Int
+    fps: UInt32, bitrateBps: UInt32, codec: UInt32, flags: UInt32, vtOutputCb: Int): Int
+
+@c_extern(symbol: "joyeer_rd_host_session_codec")
+private func nativeHostSessionCodec(sessionPtr: Int): UInt32
+
+@c_extern(symbol: "joyeer_rd_host_push_encoded_frame")
+private func nativeHostPushEncodedFrame(sessionPtr: Int, keyframe: UInt32,
+    captureTsNs: UInt64, bytes: [UInt8]): Void
+
+@c_extern(symbol: "joyeer_rd_host_pixel_dims", pointer: "outDims")
+private func nativeHostPixelDims(handle: Int, outDims: inout [UInt8]): Int32
+
+@c_extern(symbol: "joyeer_rd_host_display_size", pointer: "outSize")
+private func nativeHostDisplaySize(handle: Int, outSize: inout [UInt8]): Int32
+
+@c_extern(symbol: "joyeer_rd_host_encode_pixel_buffer")
+private func nativeHostEncodePixelBuffer(handle: Int, pixelBuffer: Int,
+    captureTsNs: UInt64, forceKeyframe: Bool, completeFrames: Bool): Int32
 
 @c_extern(symbol: "joyeer_rd_host_destroy")
 private func nativeHostDestroy(handle: Int): Void
@@ -17,10 +156,6 @@ private func nativeHostStartCapture(handle: Int): Int32
 
 @c_extern(symbol: "joyeer_rd_host_stop_capture")
 private func nativeHostStopCapture(handle: Int): Int32
-
-@c_extern(symbol: "joyeer_rd_host_encode_synthetic_frame")
-private func nativeHostEncodeSyntheticFrame(handle: Int, frameIndex: UInt32,
-    captureTsNs: UInt64, forceKeyframe: Bool): Int32
 
 @c_extern(symbol: "joyeer_rd_host_poll_encoded_frame", pointer: "outMeta", pointer: "outBytes")
 private func nativeHostPollEncodedFrame(handle: Int, timeoutMs: Int32,
@@ -39,22 +174,8 @@ private func nativeHostReconfigureDisplay(handle: Int, logicalWidth: UInt32,
 @c_extern(symbol: "joyeer_rd_host_inject_mouse_move")
 private func nativeHostInjectMouseMove(handle: Int, x: Int32, y: Int32, relative: Bool): Int32
 
-@c_extern(symbol: "joyeer_rd_host_inject_mouse_move_scaled")
-private func nativeHostInjectMouseMoveScaled(handle: Int, x: Int32, y: Int32,
-    srcWidth: UInt32, srcHeight: UInt32): Int32
-
 @c_extern(symbol: "joyeer_rd_host_inject_mouse_button")
 private func nativeHostInjectMouseButton(handle: Int, button: UInt32, pressed: Bool): Int32
-
-@c_extern(symbol: "joyeer_rd_host_inject_mouse_wheel")
-private func nativeHostInjectMouseWheel(handle: Int, deltaX: Int32, deltaY: Int32): Int32
-
-@c_extern(symbol: "joyeer_rd_host_inject_key_event")
-private func nativeHostInjectKeyEvent(handle: Int, macKeycode: UInt32,
-    modifiers: UInt32, pressed: Bool): Int32
-
-@c_extern(symbol: "joyeer_rd_host_inject_unicode_char")
-private func nativeHostInjectUnicodeChar(handle: Int, utf16Unit: UInt16, pressed: Bool): Int32
 
 @c_extern(symbol: "joyeer_rd_host_poll_cursor_shape", pointer: "outHeader", pointer: "outRgba")
 private func nativeHostPollCursorShape(handle: Int, lastSeed: UInt32,
@@ -67,21 +188,157 @@ private func nativeHostPollClipboardUtf8(handle: Int, lastChangeCount: Int,
 @c_extern(symbol: "joyeer_rd_host_set_clipboard_utf8")
 private func nativeHostSetClipboardUtf8(handle: Int, utf8: [UInt8]): Int32
 
-@c_extern(symbol: "joyeer_rd_decoder_create")
-private func nativeDecoderCreate(codec: UInt32): Int
-
-@c_extern(symbol: "joyeer_rd_decoder_destroy")
-private func nativeDecoderDestroy(handle: Int): Void
-
-@c_extern(symbol: "joyeer_rd_decoder_decode_annexb", pointer: "outInfo")
-private func nativeDecoderDecodeAnnexb(handle: Int, annexb: [UInt8], outInfo: inout [UInt8]): Int32
-
 public let hostCodecH264: UInt32 = 1
 public let hostCodecHevc: UInt32 = 2
 
 public let hostFlagHideCursor: UInt32 = 1
 public let hostFlagUseVirtualDisplay: UInt32 = 2
 public let hostFlagSyntheticOnly: UInt32 = 4
+
+private let hostPixFmtNv12: UInt32 = 875704438
+private let cgHidEventTap: UInt32 = 0
+private let cgScrollUnitPixel: UInt32 = 0
+
+private struct HostForeignGuard {
+    private var active: Bool
+    deinit() {
+        if self.active {
+            hostForeignRelease()
+            &self.active = false
+        }
+    }
+}
+
+private func isKeyframeSample(sampleBuffer: Int): Bool {
+    let attachments = hostCmSampleAttachments(sample: sampleBuffer, createIfNecessary: false)
+    if attachments == 0 || hostCfArrayGetCount(array: attachments) == 0 { return true }
+    let dict = hostCfArrayGetValueAtIndex(array: attachments, index: 0)
+    if dict == 0 { return true }
+    let notSyncKey = hostLoadU64(address: hostSymCmNotSyncKey()) &as Int
+    let notSync = hostCfDictGetValue(dict: dict, key: notSyncKey)
+    if notSync == 0 { return true }
+    return !hostCfBooleanGetValue(value: notSync)
+}
+
+private func appendStartCodeAndRaw(out: inout [UInt8], rawAddr: Int, count: Int) {
+    &out.append(element: 0)
+    &out.append(element: 0)
+    &out.append(element: 0)
+    &out.append(element: 1)
+    var i = 0
+    while i < count {
+        &out.append(element: hostLoadU8(address: rawAddr + i))
+        i = i + 1
+    }
+}
+
+private func appendStartCodeAndSlice(out: inout [UInt8], src: [UInt8], start: Int, count: Int) {
+    &out.append(element: 0)
+    &out.append(element: 0)
+    &out.append(element: 0)
+    &out.append(element: 1)
+    var i = 0
+    while i < count {
+        &out.append(element: src[start + i])
+        i = i + 1
+    }
+}
+
+// Hardware VideoToolbox encode output callback running directly in pure Joyeer
+// on Apple's asynchronous encoder thread (spec §19.11).
+@c_callback()
+private func onVtEncodeOutput(sessionPtr: Int, sourceFrameRefCon: Int, status: Int32,
+    infoFlags: UInt32, sampleBuffer: Int): Void {
+    if sessionPtr == 0 || status != 0 || sampleBuffer == 0 { return }
+    if !hostCmSampleDataIsReady(sample: sampleBuffer) { return }
+
+    let keyframe = isKeyframeSample(sampleBuffer: sampleBuffer)
+    let fmt = hostCmSampleFormatDesc(sample: sampleBuffer)
+    let block = hostCmSampleDataBuffer(sample: sampleBuffer)
+    if fmt == 0 || block == 0 { return }
+
+    let codec = nativeHostSessionCodec(sessionPtr: sessionPtr)
+    var out: [UInt8] = []
+    var ptrBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    var sizeBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    var countBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    var nalLenBuf: [UInt8] = [4, 0, 0, 0]
+
+    if codec == hostCodecHevc {
+        hostCmGetHevcParam(fmt: fmt, index: 0, outPtr: &ptrBuf, outSize: &sizeBuf,
+            outCount: &countBuf, outNalLen: &nalLenBuf)
+    } else {
+        hostCmGetH264Param(fmt: fmt, index: 0, outPtr: &ptrBuf, outSize: &sizeBuf,
+            outCount: &countBuf, outNalLen: &nalLenBuf)
+    }
+    let paramCount = readU64LE(buf: countBuf, offset: 0)
+    let nalLenField = readU32LE(buf: nalLenBuf, offset: 0)
+
+    if keyframe {
+        var idx: UInt64 = 0
+        while idx < paramCount {
+            var pBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+            var sBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+            var dummyCount: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+            var dummyNal: [UInt8] = [0, 0, 0, 0]
+            let rc = if codec == hostCodecHevc {
+                hostCmGetHevcParam(fmt: fmt, index: idx, outPtr: &pBuf, outSize: &sBuf,
+                    outCount: &dummyCount, outNalLen: &dummyNal)
+            } else {
+                hostCmGetH264Param(fmt: fmt, index: idx, outPtr: &pBuf, outSize: &sBuf,
+                    outCount: &dummyCount, outNalLen: &dummyNal)
+            }
+            if rc == 0 {
+                let pAddr = readU64LE(buf: pBuf, offset: 0) &as Int
+                let pSize = readU64LE(buf: sBuf, offset: 0) as Int
+                if pAddr != 0 && pSize > 0 {
+                    appendStartCodeAndRaw(out: &out, rawAddr: pAddr, count: pSize)
+                }
+            }
+            idx = idx + 1
+        }
+    }
+
+    let totalLen = hostCmBlockDataLength(block: block) as Int
+    if totalLen <= 0 { return }
+    var avcc = makeZeroBuffer(count: totalLen)
+    if hostCmBlockCopyBytes(block: block, offset: 0, length: totalLen as UInt64, dst: &avcc) != 0 {
+        return
+    }
+
+    let lenBytes: Int = if nalLenField == 2 { 2 } else { 4 }
+    var offset = 0
+    while offset + lenBytes <= totalLen {
+        var nalLen = 0
+        if lenBytes == 4 {
+            nalLen = ((avcc[offset] as Int) << 24) |
+                     ((avcc[offset + 1] as Int) << 16) |
+                     ((avcc[offset + 2] as Int) << 8) |
+                     (avcc[offset + 3] as Int)
+        } else {
+            nalLen = ((avcc[offset] as Int) << 8) | (avcc[offset + 1] as Int)
+        }
+        offset = offset + lenBytes
+        if nalLen <= 0 || offset + nalLen > totalLen { break }
+        appendStartCodeAndSlice(out: &out, src: avcc, start: offset, count: nalLen)
+        offset = offset + nalLen
+    }
+
+    if out.count == 0 { return }
+    let keyFlag: UInt32 = if keyframe { 1 } else { 0 }
+    nativeHostPushEncodedFrame(sessionPtr: sessionPtr, keyframe: keyFlag,
+        captureTsNs: sourceFrameRefCon &as UInt64, bytes: out)
+}
+
+private func macEventFlags(modifiers: UInt32): UInt64 {
+    var flags: UInt64 = 0
+    if (modifiers & 1) != 0 { flags = flags | 131072 }   // Shift
+    if (modifiers & 2) != 0 { flags = flags | 262144 }   // Control
+    if (modifiers & 4) != 0 { flags = flags | 524288 }   // Alternate
+    if (modifiers & 8) != 0 { flags = flags | 1048576 }  // Command
+    if (modifiers & 16) != 0 { flags = flags | 65536 }   // AlphaShift / CapsLock
+    return flags
+}
 
 public enum HostHalError {
     InvalidArgument,
@@ -198,8 +455,74 @@ public struct MacHostControlHandle {
 
     public borrowing func encodeSyntheticFrame(frameIndex: UInt32, captureTsNs: UInt64,
         forceKeyframe: Bool): Result<Void, HostHalError> {
-        let rc = nativeHostEncodeSyntheticFrame(handle: self.handle,
-            frameIndex: frameIndex, captureTsNs: captureTsNs, forceKeyframe: forceKeyframe)
+        var dims = makeZeroBuffer(count: 8)
+        let drc = nativeHostPixelDims(handle: self.handle, outDims: &dims)
+        if drc != 0 { return .Err(mapHostError(code: drc)) }
+        let w = readU32LE(buf: dims, offset: 0)
+        let h = readU32LE(buf: dims, offset: 4)
+        if w == 0 || h == 0 { return .Err(.PlatformFailure) }
+
+        let ioProps = hostCfDictCreateMutable(allocator: 0, capacity: 0,
+            keyCbs: hostSymCfDictKeyCbs(), valCbs: hostSymCfDictValCbs())
+        let attrs = hostCfDictCreateMutable(allocator: 0, capacity: 1,
+            keyCbs: hostSymCfDictKeyCbs(), valCbs: hostSymCfDictValCbs())
+        let ioKey = hostLoadU64(address: hostSymCvIoSurfaceKey()) &as Int
+        hostCfDictSetValue(dict: attrs, key: ioKey, value: ioProps)
+        hostCfRelease(obj: ioProps)
+
+        var pbOut: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        let cvRet = hostCvPixelBufferCreate(allocator: 0, width: w as UInt64, height: h as UInt64,
+            pixelFormat: hostPixFmtNv12, attrs: attrs, outPb: &pbOut)
+        hostCfRelease(obj: attrs)
+        let pb = readU64LE(buf: pbOut, offset: 0) &as Int
+        if cvRet != 0 || pb == 0 { return .Err(.PlatformFailure) }
+
+        hostCvLockBase(pb: pb, flags: 0)
+        let yPlane = hostCvGetPlaneAddr(pb: pb, plane: 0)
+        let yStride = hostCvGetPlaneStride(pb: pb, plane: 0) as Int
+        let uvPlane = hostCvGetPlaneAddr(pb: pb, plane: 1)
+        let uvStride = hostCvGetPlaneStride(pb: pb, plane: 1) as Int
+
+        let boxModX: UInt32 = if w > 256 { (w / 2) - 64 } else { 1 }
+        let boxModY: UInt32 = if h > 256 { (h / 2) - 64 } else { 1 }
+        let boxX = (w / 4) + ((frameIndex * 28) % boxModX)
+        let boxY = (h / 4) + ((frameIndex * 16) % boxModY)
+
+        var y: UInt32 = 0
+        while y < h {
+            let row = yPlane + (y as Int) * yStride
+            let inBoxY = y >= boxY && y < boxY + 64
+            var x: UInt32 = 0
+            while x < w {
+                var luma = (40 + ((x * 160) / w)) as UInt8
+                if inBoxY && x >= boxX && x < boxX + 64 {
+                    luma = 220
+                }
+                hostStoreU8(address: row + (x as Int), value: luma)
+                x = x + 1
+            }
+            y = y + 1
+        }
+
+        let uvH = h / 2
+        var uy: UInt32 = 0
+        while uy < uvH {
+            let row = uvPlane + (uy as Int) * uvStride
+            let uVal = (96 + ((frameIndex * 3 + uy) & 63)) as UInt8
+            let vVal = (160 - ((frameIndex * 3 + uy) & 63)) as UInt8
+            var ux: UInt32 = 0
+            while ux < w {
+                hostStoreU8(address: row + (ux as Int), value: uVal)
+                hostStoreU8(address: row + (ux as Int) + 1, value: vVal)
+                ux = ux + 2
+            }
+            uy = uy + 1
+        }
+        hostCvUnlockBase(pb: pb, flags: 0)
+
+        let rc = nativeHostEncodePixelBuffer(handle: self.handle, pixelBuffer: pb,
+            captureTsNs: captureTsNs, forceKeyframe: forceKeyframe, completeFrames: true)
+        hostCvPixelBufferRelease(pb: pb)
         if rc != 0 { return .Err(mapHostError(code: rc)) }
         return .Ok(())
     }
@@ -234,8 +557,34 @@ public struct MacHostControlHandle {
 
     public borrowing func injectMouseMoveScaled(x: Int32, y: Int32, srcWidth: UInt32,
         srcHeight: UInt32): Result<Void, HostHalError> {
-        let rc = nativeHostInjectMouseMoveScaled(handle: self.handle, x: x, y: y,
-            srcWidth: srcWidth, srcHeight: srcHeight)
+        if srcWidth == 0 || srcHeight == 0 { return .Err(.InvalidArgument) }
+        var sizeBuf = makeZeroBuffer(count: 8)
+        let drc = nativeHostDisplaySize(handle: self.handle, outSize: &sizeBuf)
+        if drc != 0 { return .Err(mapHostError(code: drc)) }
+        let dispW = readU32LE(buf: sizeBuf, offset: 0)
+        let dispH = readU32LE(buf: sizeBuf, offset: 4)
+        if dispW == 0 || dispH == 0 {
+            return self.injectMouseMove(x: x, y: y, relative: false)
+        }
+        let bw = dispW as Double
+        let bh = dispH as Double
+        let sw = srcWidth as Double
+        let sh = srcHeight as Double
+        let sx = sw / bw
+        let sy = sh / bh
+        let scale = if sx < sy { sx } else { sy }
+        let rw = bw * scale
+        let rh = bh * scale
+        let rx = (sw - rw) * 0.5
+        let ry = (sh - rh) * 0.5
+        var nx = (((x as Double) - rx) * bw) / rw
+        var ny = (((y as Double) - ry) * bh) / rh
+        if nx < 0.0 { nx = 0.0 }
+        if ny < 0.0 { ny = 0.0 }
+        if nx >= bw { nx = bw - 1.0 }
+        if ny >= bh { ny = bh - 1.0 }
+        let rc = nativeHostInjectMouseMove(handle: self.handle,
+            x: (nx as Int) as Int32, y: (ny as Int) as Int32, relative: false)
         if rc != 0 { return .Err(mapHostError(code: rc)) }
         return .Ok(())
     }
@@ -247,22 +596,37 @@ public struct MacHostControlHandle {
     }
 
     public borrowing func injectMouseWheel(deltaX: Int32, deltaY: Int32): Result<Void, HostHalError> {
-        let rc = nativeHostInjectMouseWheel(handle: self.handle, deltaX: deltaX, deltaY: deltaY)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        if self.handle <= 0 { return .Err(.InvalidHandle) }
+        let ev = hostCgCreateScrollEvent2(source: 0, units: cgScrollUnitPixel,
+            wheelCount: 2, wheel1: deltaY, wheel2: deltaX, wheel3: 0)
+        if ev == 0 { return .Err(.PlatformFailure) }
+        hostCgEventPost(tap: cgHidEventTap, event: ev)
+        hostCfRelease(obj: ev)
         return .Ok(())
     }
 
     public borrowing func injectKeyEvent(macKeycode: UInt16, modifiers: UInt32,
         pressed: Bool): Result<Void, HostHalError> {
-        let rc = nativeHostInjectKeyEvent(handle: self.handle,
-            macKeycode: macKeycode as UInt32, modifiers: modifiers, pressed: pressed)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        if self.handle <= 0 { return .Err(.InvalidHandle) }
+        let ev = hostCgCreateKeyEvent(source: 0, virtualKey: macKeycode, keyDown: pressed)
+        if ev == 0 { return .Err(.PlatformFailure) }
+        hostCgSetFlags(event: ev, flags: macEventFlags(modifiers: modifiers))
+        hostCgEventPost(tap: cgHidEventTap, event: ev)
+        hostCfRelease(obj: ev)
         return .Ok(())
     }
 
     public borrowing func injectUnicodeChar(utf16Unit: UInt16, pressed: Bool): Result<Void, HostHalError> {
-        let rc = nativeHostInjectUnicodeChar(handle: self.handle, utf16Unit: utf16Unit, pressed: pressed)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        if self.handle <= 0 { return .Err(.InvalidHandle) }
+        let ev = hostCgCreateKeyEvent(source: 0, virtualKey: 0, keyDown: pressed)
+        if ev == 0 { return .Err(.PlatformFailure) }
+        let u16Bytes: [UInt8] = [
+            (utf16Unit & 0xFF) as UInt8,
+            ((utf16Unit >> 8) & 0xFF) as UInt8,
+        ]
+        hostCgSetUnicodeString(event: ev, length: 1, unicodeStr: u16Bytes)
+        hostCgEventPost(tap: cgHidEventTap, event: ev)
+        hostCfRelease(obj: ev)
         return .Ok(())
     }
 
@@ -279,6 +643,25 @@ public struct MacHostControlHandle {
         let hx = readU16LE(buf: header, offset: 8)
         let hy = readU16LE(buf: header, offset: 10)
         let flags = readU32LE(buf: header, offset: 12)
+        // Un-premultiply RGBA in pure Joyeer for crisp Windows 32bpp cursor alpha compositing.
+        var pixels = copyPrefix(buf: rgba, count: rc as Int)
+        let pixelCount = (w as Int) * (h as Int)
+        var i = 0
+        while i < pixelCount && (i * 4 + 3) < pixels.count {
+            let a = pixels[i * 4 + 3] as UInt32
+            if a > 0 && a < 255 {
+                let r = ((pixels[i * 4 + 0] as UInt32) * 255) / a
+                let g = ((pixels[i * 4 + 1] as UInt32) * 255) / a
+                let b = ((pixels[i * 4 + 2] as UInt32) * 255) / a
+                let rVal: UInt32 = if r > 255 { 255 } else { r }
+                let gVal: UInt32 = if g > 255 { 255 } else { g }
+                let bVal: UInt32 = if b > 255 { 255 } else { b }
+                &pixels[i * 4 + 0] = rVal as UInt8
+                &pixels[i * 4 + 1] = gVal as UInt8
+                &pixels[i * 4 + 2] = bVal as UInt8
+            }
+            i = i + 1
+        }
         return .Ok(.Some(HostCursorSnapshot(
             seed: seed,
             width: w,
@@ -286,7 +669,7 @@ public struct MacHostControlHandle {
             hotspotX: hx,
             hotspotY: hy,
             visible: (flags & 1) != 0,
-            rgba: copyPrefix(buf: rgba, count: rc as Int))))
+            rgba: pixels)))
     }
 
     public borrowing func pollClipboardUtf8(lastChangeCount: Int,
@@ -314,8 +697,11 @@ public struct MacHostControlHandle {
 }
 
 // Noncopyable owner of a macOS capture + VideoToolbox session.
+// `deinit` stops ScreenCaptureKit and invalidates VideoToolbox BEFORE `foreignGuard`'s
+// destructor releases the runtime foreign-callback slot (spec §4.7, §19.11.3).
 public struct MacHostSession {
     private var handle: Int
+    private let foreignGuard: HostForeignGuard
 
     deinit() {
         if self.handle > 0 {
@@ -351,50 +737,15 @@ public struct MacHostSession {
 public func createMacHostSession(width: UInt32, height: UInt32,
     dpiScaleMilli: UInt32 = 1000, fps: UInt32 = 60, bitrateBps: UInt32 = 12000000,
     codec: UInt32 = hostCodecH264, flags: UInt32 = 0): Result<MacHostSession, HostHalError> {
+    if hostForeignAcquire() != 0 {
+        return .Err(.PlatformFailure)
+    }
+    let cbAddr = joyeer_intrinsic_c_callback_address(function: onVtEncodeOutput)
     let h = nativeHostCreate(width: width, height: height, dpiScaleMilli: dpiScaleMilli,
-        fps: fps, bitrateBps: bitrateBps, codec: codec, flags: flags)
+        fps: fps, bitrateBps: bitrateBps, codec: codec, flags: flags, vtOutputCb: cbAddr)
     if h <= 0 {
+        hostForeignRelease()
         return .Err(mapHostError(code: h as Int32))
     }
-    return .Ok(MacHostSession(handle: h))
-}
-
-public struct DecodedFrameInfo {
-    public let width: UInt32
-    public let height: UInt32
-    public let centerLumaAvg: UInt32
-    public let checksum: UInt32
-}
-
-extension DecodedFrameInfo: Equatable {}
-
-// Noncopyable owner of a macOS hardware VideoToolbox Annex-B decoder.
-public struct MacVideoDecoder {
-    private var handle: Int
-
-    deinit() {
-        if self.handle > 0 {
-            nativeDecoderDestroy(handle: self.handle)
-            &self.handle = 0
-        }
-    }
-
-    public borrowing func decodeAnnexB(bytes: [UInt8]): Result<DecodedFrameInfo, HostHalError> {
-        var info = makeZeroBuffer(count: 16)
-        let rc = nativeDecoderDecodeAnnexb(handle: self.handle, annexb: bytes, outInfo: &info)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
-        return .Ok(DecodedFrameInfo(
-            width: readU32LE(buf: info, offset: 0),
-            height: readU32LE(buf: info, offset: 4),
-            centerLumaAvg: readU32LE(buf: info, offset: 8),
-            checksum: readU32LE(buf: info, offset: 12)))
-    }
-}
-
-public func createMacVideoDecoder(codec: UInt32 = hostCodecH264): Result<MacVideoDecoder, HostHalError> {
-    let h = nativeDecoderCreate(codec: codec)
-    if h <= 0 {
-        return .Err(mapHostError(code: h as Int32))
-    }
-    return .Ok(MacVideoDecoder(handle: h))
+    return .Ok(MacHostSession(handle: h, foreignGuard: HostForeignGuard(active: true)))
 }

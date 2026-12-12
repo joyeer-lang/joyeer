@@ -65,13 +65,6 @@ static inline void rd_write_u64_le(uint8_t* dst, uint64_t v) {
     }
 }
 
-static inline uint32_t rd_read_u32_be(const uint8_t* src) {
-    return ((uint32_t)src[0] << 24) |
-           ((uint32_t)src[1] << 16) |
-           ((uint32_t)src[2] << 8) |
-           (uint32_t)src[3];
-}
-
 typedef struct RdEncodedFrameItem {
     uint32_t width;
     uint32_t height;
@@ -108,6 +101,7 @@ typedef struct RdHostSession {
     uint32_t mouse_buttons_down;
 
     VTCompressionSessionRef encoder;
+    VTCompressionOutputCallback vt_output_cb;
     SCStream* stream;
     RdStreamDelegate* delegate;
     dispatch_queue_t capture_queue;
@@ -211,172 +205,41 @@ static void rd_queue_push_locked(RdHostSession* s, RdEncodedFrameItem item) {
     pthread_cond_signal(&s->frame_cond);
 }
 
-static bool rd_append_start_code_and_nal(
-    uint8_t** buf,
-    size_t* len,
-    size_t* cap,
-    const uint8_t* nal,
-    size_t nal_len) {
-    size_t needed = *len + 4u + nal_len;
-    if (needed > *cap) {
-        size_t new_cap = *cap == 0 ? 16384u : *cap;
-        while (new_cap < needed) new_cap *= 2u;
-        uint8_t* resized = (uint8_t*)realloc(*buf, new_cap);
-        if (resized == NULL) return false;
-        *buf = resized;
-        *cap = new_cap;
-    }
-    static const uint8_t start_code[4] = {0x00, 0x00, 0x00, 0x01};
-    memcpy(*buf + *len, start_code, 4u);
-    *len += 4u;
-    if (nal_len > 0) {
-        memcpy(*buf + *len, nal, nal_len);
-        *len += nal_len;
-    }
-    return true;
+uint32_t joyeer_rd_host_session_codec(int64_t session_ptr) {
+    RdHostSession* s = (RdHostSession*)(uintptr_t)session_ptr;
+    return s != NULL ? s->codec : RD_CODEC_H264;
 }
 
-static bool rd_is_keyframe_sample(CMSampleBufferRef sample_buffer) {
-    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sample_buffer, false);
-    if (attachments == NULL || CFArrayGetCount(attachments) == 0) return true;
-    CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(attachments, 0);
-    if (dict == NULL) return true;
-    CFBooleanRef not_sync = (CFBooleanRef)CFDictionaryGetValue(dict, kCMSampleAttachmentKey_NotSync);
-    if (not_sync == NULL) return true;
-    return !CFBooleanGetValue(not_sync);
-}
+void joyeer_rd_host_push_encoded_frame(
+    int64_t session_ptr,
+    uint32_t keyframe,
+    uint64_t capture_ts_ns,
+    const uint8_t* bytes,
+    int64_t len) {
+    RdHostSession* s = (RdHostSession*)(uintptr_t)session_ptr;
+    if (s == NULL || bytes == NULL || len <= 0) return;
 
-static void rd_vt_output_callback(
-    void* output_callback_ref_con,
-    void* source_frame_ref_con,
-    OSStatus status,
-    VTEncodeInfoFlags info_flags,
-    CMSampleBufferRef sample_buffer) {
-    (void)info_flags;
-    RdHostSession* s = (RdHostSession*)output_callback_ref_con;
-    uint64_t capture_ts_ns = (uint64_t)(uintptr_t)source_frame_ref_con;
-    if (s == NULL) return;
-    if (status != noErr || sample_buffer == NULL) {
-        fprintf(stderr, "[rd-host-hal] VT output callback error: status=%d sample=%p\n",
-                (int)status, (void*)sample_buffer);
-        fflush(stderr);
-        return;
-    }
-    if (!CMSampleBufferDataIsReady(sample_buffer)) return;
-
-    bool keyframe = rd_is_keyframe_sample(sample_buffer);
-    CMFormatDescriptionRef fmt = CMSampleBufferGetFormatDescription(sample_buffer);
-    CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample_buffer);
-    if (fmt == NULL || block == NULL) return;
-
-    uint8_t* out_buf = NULL;
-    size_t out_len = 0;
-    size_t out_cap = 0;
-
-    // Prepend parameter sets (SPS/PPS for H.264; VPS/SPS/PPS for HEVC) on every keyframe.
-    int nal_len_field_bytes = 4;
-    if (s->codec == RD_CODEC_HEVC) {
-        size_t param_count = 0;
-        CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, 0, NULL, NULL, &param_count, &nal_len_field_bytes);
-        if (keyframe) {
-            for (size_t i = 0; i < param_count; ++i) {
-                const uint8_t* pset = NULL;
-                size_t pset_size = 0;
-                if (CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(fmt, i, &pset, &pset_size, NULL, NULL) == noErr &&
-                    pset != NULL && pset_size > 0) {
-                    if (!rd_append_start_code_and_nal(&out_buf, &out_len, &out_cap, pset, pset_size)) {
-                        free(out_buf);
-                        return;
-                    }
-                }
-            }
-        }
-    } else {
-        size_t param_count = 0;
-        CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, 0, NULL, NULL, &param_count, &nal_len_field_bytes);
-        if (keyframe) {
-            for (size_t i = 0; i < param_count; ++i) {
-                const uint8_t* pset = NULL;
-                size_t pset_size = 0;
-                if (CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fmt, i, &pset, &pset_size, NULL, NULL) == noErr &&
-                    pset != NULL && pset_size > 0) {
-                    if (!rd_append_start_code_and_nal(&out_buf, &out_len, &out_cap, pset, pset_size)) {
-                        free(out_buf);
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    size_t total_len = 0;
-    char* data_ptr = NULL;
-    uint8_t* contiguous = NULL;
-    OSStatus bb_status = CMBlockBufferGetDataPointer(block, 0, NULL, &total_len, &data_ptr);
-    const uint8_t* src = NULL;
-    if (bb_status == kCMBlockBufferNoErr && data_ptr != NULL && CMBlockBufferIsRangeContiguous(block, 0, total_len)) {
-        src = (const uint8_t*)data_ptr;
-    } else {
-        total_len = CMBlockBufferGetDataLength(block);
-        if (total_len == 0) {
-            free(out_buf);
-            return;
-        }
-        contiguous = (uint8_t*)malloc(total_len);
-        if (contiguous == NULL) {
-            free(out_buf);
-            return;
-        }
-        if (CMBlockBufferCopyDataBytes(block, 0, total_len, contiguous) != kCMBlockBufferNoErr) {
-            free(contiguous);
-            free(out_buf);
-            return;
-        }
-        src = contiguous;
-    }
-
-    size_t offset = 0;
-    size_t len_bytes = (nal_len_field_bytes == 2 || nal_len_field_bytes == 4) ? (size_t)nal_len_field_bytes : 4u;
-    while (offset + len_bytes <= total_len) {
-        uint32_t nal_len = 0;
-        if (len_bytes == 4u) {
-            nal_len = rd_read_u32_be(src + offset);
-        } else {
-            nal_len = ((uint32_t)src[offset] << 8) | (uint32_t)src[offset + 1];
-        }
-        offset += len_bytes;
-        if (nal_len == 0 || offset + nal_len > total_len) break;
-        if (!rd_append_start_code_and_nal(&out_buf, &out_len, &out_cap, src + offset, nal_len)) {
-            free(contiguous);
-            free(out_buf);
-            return;
-        }
-        offset += nal_len;
-    }
-    free(contiguous);
-
-    if (out_buf == NULL || out_len == 0) {
-        free(out_buf);
-        return;
-    }
+    uint8_t* owned = (uint8_t*)malloc((size_t)len);
+    if (owned == NULL) return;
+    memcpy(owned, bytes, (size_t)len);
 
     pthread_mutex_lock(&s->lock);
     if (s->closing) {
         pthread_mutex_unlock(&s->lock);
-        free(out_buf);
+        free(owned);
         return;
     }
     RdEncodedFrameItem item;
     item.width = s->pixel_width;
     item.height = s->pixel_height;
-    item.flags = keyframe ? RD_HOST_FRAME_FLAG_KEYFRAME : 0u;
+    item.flags = keyframe != 0u ? RD_HOST_FRAME_FLAG_KEYFRAME : 0u;
     item.codec = s->codec;
     item.capture_ts_ns = capture_ts_ns;
-    item.bytes = out_buf;
-    item.length = out_len;
+    item.bytes = owned;
+    item.length = (size_t)len;
     if (s->frame_counter <= 5u) {
-        fprintf(stderr, "[rd-host-hal] VT encoded frame #%llu keyframe=%d bytes=%zu (%ux%u)\n",
-                (unsigned long long)s->frame_counter, keyframe ? 1 : 0, out_len,
+        fprintf(stderr, "[rd-host-hal] VT encoded frame #%llu keyframe=%u bytes=%zu (%ux%u)\n",
+                (unsigned long long)s->frame_counter, keyframe != 0u ? 1u : 0u, (size_t)len,
                 s->pixel_width, s->pixel_height);
         fflush(stderr);
     }
@@ -385,7 +248,7 @@ static void rd_vt_output_callback(
 }
 
 // Creates a new VideoToolbox encoder outside s->lock to prevent AB-BA deadlock
-// with rd_vt_output_callback during VTCompressionSessionInvalidate.
+// with the Joyeer `@c_callback()` output callback during VTCompressionSessionInvalidate.
 static VTCompressionSessionRef rd_build_encoder(
     RdHostSession* s,
     uint32_t pixel_width,
@@ -407,7 +270,7 @@ static VTCompressionSessionRef rd_build_encoder(
         encoder_spec,
         NULL,
         NULL,
-        rd_vt_output_callback,
+        s->vt_output_cb,
         s,
         &enc);
     CFRelease(encoder_spec);
@@ -421,7 +284,7 @@ static VTCompressionSessionRef rd_build_encoder(
             NULL,
             NULL,
             NULL,
-            rd_vt_output_callback,
+            s->vt_output_cb,
             s,
             &enc);
         if (status != noErr || enc == NULL) return NULL;
@@ -619,8 +482,9 @@ int64_t joyeer_rd_host_create(
     uint32_t fps,
     uint32_t bitrate_bps,
     uint32_t codec,
-    uint32_t flags) {
-    if (width < 320u || height < 240u || width > 7680u || height > 4320u) {
+    uint32_t flags,
+    int64_t vt_output_cb) {
+    if (width < 320u || height < 240u || width > 7680u || height > 4320u || vt_output_cb == 0) {
         return RD_HOST_ERR_INVALID_ARGUMENT;
     }
     if (codec != RD_CODEC_H264 && codec != RD_CODEC_HEVC) {
@@ -644,6 +508,7 @@ int64_t joyeer_rd_host_create(
     s->bitrate_bps = bitrate_bps;
     s->codec = codec;
     s->flags = flags;
+    s->vt_output_cb = (VTCompressionOutputCallback)(uintptr_t)vt_output_cb;
     s->target_display_id = CGMainDisplayID();
     s->capture_queue = dispatch_queue_create("org.joyeer.rd.capture", DISPATCH_QUEUE_SERIAL);
 
@@ -895,17 +760,47 @@ void joyeer_rd_host_destroy(int64_t handle) {
     }
 }
 
-int32_t joyeer_rd_host_encode_synthetic_frame(
+int32_t joyeer_rd_host_pixel_dims(int64_t handle, uint8_t* out_dims_8b) {
+    if (out_dims_8b == NULL) return RD_HOST_ERR_INVALID_ARGUMENT;
+    RdHostSession* s = rd_acquire_session(handle);
+    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&s->lock);
+    uint32_t w = s->pixel_width;
+    uint32_t h = s->pixel_height;
+    pthread_mutex_unlock(&s->lock);
+    rd_release_session(s);
+    rd_write_u32_le(out_dims_8b + 0, w);
+    rd_write_u32_le(out_dims_8b + 4, h);
+    return RD_HOST_OK;
+}
+
+int32_t joyeer_rd_host_display_size(int64_t handle, uint8_t* out_size_8b) {
+    if (out_size_8b == NULL) return RD_HOST_ERR_INVALID_ARGUMENT;
+    RdHostSession* s = rd_acquire_session(handle);
+    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
+    pthread_mutex_lock(&s->lock);
+    CGDirectDisplayID disp_id = s->target_display_id;
+    pthread_mutex_unlock(&s->lock);
+    rd_release_session(s);
+    CGRect bounds = CGDisplayBounds(disp_id);
+    uint32_t bw = bounds.size.width > 0.0 ? (uint32_t)lround(bounds.size.width) : 0u;
+    uint32_t bh = bounds.size.height > 0.0 ? (uint32_t)lround(bounds.size.height) : 0u;
+    rd_write_u32_le(out_size_8b + 0, bw);
+    rd_write_u32_le(out_size_8b + 4, bh);
+    return RD_HOST_OK;
+}
+
+int32_t joyeer_rd_host_encode_pixel_buffer(
     int64_t handle,
-    uint32_t frame_index,
+    int64_t pixel_buffer,
     uint64_t capture_ts_ns,
-    bool force_keyframe) {
+    bool force_keyframe,
+    bool complete_frames) {
+    if (pixel_buffer == 0) return RD_HOST_ERR_INVALID_ARGUMENT;
     RdHostSession* s = rd_acquire_session(handle);
     if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
 
     pthread_mutex_lock(&s->lock);
-    uint32_t w = s->pixel_width;
-    uint32_t h = s->pixel_height;
     VTCompressionSessionRef enc = s->encoder;
     if (enc != NULL) CFRetain(enc);
     pthread_mutex_unlock(&s->lock);
@@ -914,66 +809,11 @@ int32_t joyeer_rd_host_encode_synthetic_frame(
         return RD_HOST_ERR_PLATFORM;
     }
 
-    // Allocate an IOSurface-backed NV12 pixel buffer matching ScreenCaptureKit's format.
-    CFMutableDictionaryRef io_props = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
-        kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, io_props);
-    CFRelease(io_props);
-
-    CVPixelBufferRef pb = NULL;
-    CVReturn cv_ret = CVPixelBufferCreate(
-        kCFAllocatorDefault,
-        w,
-        h,
-        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-        attrs,
-        &pb);
-    CFRelease(attrs);
-    if (cv_ret != kCVReturnSuccess || pb == NULL) {
-        CFRelease(enc);
-        rd_release_session(s);
-        return RD_HOST_ERR_PLATFORM;
-    }
-
-    CVPixelBufferLockBaseAddress(pb, 0);
-    uint8_t* y_plane = (uint8_t*)CVPixelBufferGetBaseAddressOfPlane(pb, 0);
-    size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
-    uint8_t* uv_plane = (uint8_t*)CVPixelBufferGetBaseAddressOfPlane(pb, 1);
-    size_t uv_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
-
-    // Draw vertical color bars + moving high-contrast tile across the center region
-    // so hardware encoder motion vectors and decoded luma checksums vary every frame.
-    uint32_t box_x = (w / 4u) + ((frame_index * 28u) % (w > 256u ? (w / 2u) - 64u : 1u));
-    uint32_t box_y = (h / 4u) + ((frame_index * 16u) % (h > 256u ? (h / 2u) - 64u : 1u));
-    for (uint32_t y = 0; y < h; ++y) {
-        uint8_t* row = y_plane + (size_t)y * y_stride;
-        for (uint32_t x = 0; x < w; ++x) {
-            uint8_t luma = (uint8_t)(40u + ((x * 160u) / w));
-            if (x >= box_x && x < box_x + 64u && y >= box_y && y < box_y + 64u) {
-                luma = 220u;
-            }
-            row[x] = luma;
-        }
-    }
-    uint32_t uv_h = h / 2u;
-    for (uint32_t y = 0; y < uv_h; ++y) {
-        uint8_t* row = uv_plane + (size_t)y * uv_stride;
-        uint8_t u_val = (uint8_t)(96u + ((frame_index * 3u + y) & 63u));
-        uint8_t v_val = (uint8_t)(160u - ((frame_index * 3u + y) & 63u));
-        for (uint32_t x = 0; x < w; x += 2u) {
-            row[x] = u_val;
-            row[x + 1u] = v_val;
-        }
-    }
-    CVPixelBufferUnlockBaseAddress(pb, 0);
-
-    bool ok = rd_encode_pixel_buffer(s, pb, capture_ts_ns, force_keyframe);
-    if (ok) {
+    bool ok = rd_encode_pixel_buffer(s, (CVPixelBufferRef)(uintptr_t)pixel_buffer,
+                                     capture_ts_ns, force_keyframe);
+    if (ok && complete_frames) {
         VTCompressionSessionCompleteFrames(enc, kCMTimeInvalid);
     }
-    CVPixelBufferRelease(pb);
     CFRelease(enc);
     rd_release_session(s);
     return ok ? RD_HOST_OK : RD_HOST_ERR_PLATFORM;
@@ -1163,16 +1003,6 @@ int32_t joyeer_rd_host_reconfigure_display(
     return ok ? RD_HOST_OK : RD_HOST_ERR_PLATFORM;
 }
 
-static CGEventFlags rd_mac_event_flags(uint32_t mods) {
-    CGEventFlags flags = 0;
-    if (mods & RD_MOD_SHIFT) flags |= kCGEventFlagMaskShift;
-    if (mods & RD_MOD_CTRL) flags |= kCGEventFlagMaskControl;
-    if (mods & RD_MOD_ALT) flags |= kCGEventFlagMaskAlternate;
-    if (mods & RD_MOD_META) flags |= kCGEventFlagMaskCommand;
-    if (mods & RD_MOD_CAPS_LOCK) flags |= kCGEventFlagMaskAlphaShift;
-    return flags;
-}
-
 int32_t joyeer_rd_host_inject_mouse_move(int64_t handle, int32_t x, int32_t y, bool relative) {
     RdHostSession* s = rd_acquire_session(handle);
     if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
@@ -1186,53 +1016,6 @@ int32_t joyeer_rd_host_inject_mouse_move(int64_t handle, int32_t x, int32_t y, b
         s->cursor_x = bounds.origin.x + (double)x;
         s->cursor_y = bounds.origin.y + (double)y;
     }
-    if (s->cursor_x < bounds.origin.x) s->cursor_x = bounds.origin.x;
-    if (s->cursor_y < bounds.origin.y) s->cursor_y = bounds.origin.y;
-    if (s->cursor_x >= bounds.origin.x + bounds.size.width) s->cursor_x = bounds.origin.x + bounds.size.width - 1.0;
-    if (s->cursor_y >= bounds.origin.y + bounds.size.height) s->cursor_y = bounds.origin.y + bounds.size.height - 1.0;
-
-    CGPoint pt = CGPointMake(s->cursor_x, s->cursor_y);
-    uint32_t down = s->mouse_buttons_down;
-    pthread_mutex_unlock(&s->lock);
-    rd_release_session(s);
-
-    CGEventType ev_type = kCGEventMouseMoved;
-    CGMouseButton btn = kCGMouseButtonLeft;
-    if (down & (1u << RD_MOUSE_LEFT)) {
-        ev_type = kCGEventLeftMouseDragged;
-        btn = kCGMouseButtonLeft;
-    } else if (down & (1u << RD_MOUSE_RIGHT)) {
-        ev_type = kCGEventRightMouseDragged;
-        btn = kCGMouseButtonRight;
-    } else if (down & (1u << RD_MOUSE_MIDDLE)) {
-        ev_type = kCGEventOtherMouseDragged;
-        btn = kCGMouseButtonCenter;
-    }
-    CGEventRef ev = CGEventCreateMouseEvent(NULL, ev_type, pt, btn);
-    if (ev == NULL) return RD_HOST_ERR_PLATFORM;
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-    return RD_HOST_OK;
-}
-
-int32_t joyeer_rd_host_inject_mouse_move_scaled(
-    int64_t handle,
-    int32_t x,
-    int32_t y,
-    uint32_t src_width,
-    uint32_t src_height) {
-    if (src_width == 0u || src_height == 0u) return RD_HOST_ERR_INVALID_ARGUMENT;
-    RdHostSession* s = rd_acquire_session(handle);
-    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
-
-    pthread_mutex_lock(&s->lock);
-    CGRect bounds = CGDisplayBounds(s->target_display_id);
-    // Invert the exact ScreenCaptureKit aspect-fit destinationRect (removes pillarbox/letterbox offset).
-    CGRect dst = rd_compute_aspect_fit_rect(bounds, src_width, src_height);
-    double nx = (((double)x - dst.origin.x) * bounds.size.width) / dst.size.width;
-    double ny = (((double)y - dst.origin.y) * bounds.size.height) / dst.size.height;
-    s->cursor_x = bounds.origin.x + nx;
-    s->cursor_y = bounds.origin.y + ny;
     if (s->cursor_x < bounds.origin.x) s->cursor_x = bounds.origin.x;
     if (s->cursor_y < bounds.origin.y) s->cursor_y = bounds.origin.y;
     if (s->cursor_x >= bounds.origin.x + bounds.size.width) s->cursor_x = bounds.origin.x + bounds.size.width - 1.0;
@@ -1290,52 +1073,6 @@ int32_t joyeer_rd_host_inject_mouse_button(int64_t handle, uint32_t button, bool
 
     CGEventRef ev = CGEventCreateMouseEvent(NULL, ev_type, pt, cg_btn);
     if (ev == NULL) return RD_HOST_ERR_PLATFORM;
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-    return RD_HOST_OK;
-}
-
-int32_t joyeer_rd_host_inject_mouse_wheel(int64_t handle, int32_t delta_x, int32_t delta_y) {
-    RdHostSession* s = rd_acquire_session(handle);
-    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
-    rd_release_session(s);
-
-    CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, delta_y, delta_x);
-    if (ev == NULL) return RD_HOST_ERR_PLATFORM;
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-    return RD_HOST_OK;
-}
-
-int32_t joyeer_rd_host_inject_key_event(
-    int64_t handle,
-    uint32_t mac_keycode,
-    uint32_t modifiers,
-    bool pressed) {
-    RdHostSession* s = rd_acquire_session(handle);
-    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
-    rd_release_session(s);
-
-    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)mac_keycode, pressed ? true : false);
-    if (ev == NULL) return RD_HOST_ERR_PLATFORM;
-    CGEventSetFlags(ev, rd_mac_event_flags(modifiers));
-    CGEventPost(kCGHIDEventTap, ev);
-    CFRelease(ev);
-    return RD_HOST_OK;
-}
-
-int32_t joyeer_rd_host_inject_unicode_char(
-    int64_t handle,
-    uint16_t utf16_unit,
-    bool pressed) {
-    RdHostSession* s = rd_acquire_session(handle);
-    if (s == NULL) return RD_HOST_ERR_INVALID_HANDLE;
-    rd_release_session(s);
-
-    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, 0, pressed ? true : false);
-    if (ev == NULL) return RD_HOST_ERR_PLATFORM;
-    UniChar ch = (UniChar)utf16_unit;
-    CGEventKeyboardSetUnicodeString(ev, 1, &ch);
     CGEventPost(kCGHIDEventTap, ev);
     CFRelease(ev);
     return RD_HOST_OK;
@@ -1427,20 +1164,6 @@ int32_t joyeer_rd_host_poll_cursor_shape(
             CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), cg_img);
         }
         CGContextRelease(ctx);
-
-        // Un-premultiply RGBA for crisp Windows 32bpp cursor alpha compositing.
-        size_t pixel_count = (size_t)w * (size_t)h;
-        for (size_t i = 0; i < pixel_count; ++i) {
-            uint8_t a = out_rgba[i * 4u + 3u];
-            if (a > 0u && a < 255u) {
-                uint32_t r = ((uint32_t)out_rgba[i * 4u + 0u] * 255u) / a;
-                uint32_t g = ((uint32_t)out_rgba[i * 4u + 1u] * 255u) / a;
-                uint32_t b = ((uint32_t)out_rgba[i * 4u + 2u] * 255u) / a;
-                out_rgba[i * 4u + 0u] = (uint8_t)(r > 255u ? 255u : r);
-                out_rgba[i * 4u + 1u] = (uint8_t)(g > 255u ? 255u : g);
-                out_rgba[i * 4u + 2u] = (uint8_t)(b > 255u ? 255u : b);
-            }
-        }
 
         NSPoint hot = [cursor hotSpot];
         long hx_l = lround(hot.x * cur_scale);

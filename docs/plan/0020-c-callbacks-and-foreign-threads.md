@@ -191,9 +191,17 @@ allocation-balance verification.
   `Optimized` (`-O2 -g0`), and `OptimizedDebug` (`-O2 -gfull`). Evidence: all
   12 `JoyeerCInterop.ForeignCallback*` tests pass in Debug and Release on
   macOS ARM64.
-- [ ] Optionally validate a thin Joyeer-callback slice in
+- [x] Optionally validate a thin Joyeer-callback slice in
   `example/remote-desktop/hal/` (e.g., `rd_decoder_macos.m` VideoToolbox decode
-  callback) to confirm ergonomic fit on real macOS hardware APIs.
+  callback) to confirm ergonomic fit on real macOS hardware APIs. Evidence:
+  deleted `rd_decoder_macos.m` (409 lines -> pure Joyeer `decoder_macos.joyeer`
+  using `@c_callback()` `onVtDecodeOutput`), moved `rd_host_macos.m`'s
+  VideoToolbox encode output callback (`@c_callback()` `onVtEncodeOutput`),
+  synthetic NV12 frame generation, keyboard/Unicode/scroll injection, aspect-fit
+  mapping, and cursor un-premultiply into `host_hal.joyeer`, and shrunk
+  `rd_tls_macos.c` from 699 -> 109 lines by moving TCP/poll/OpenSSL STARTTLS
+  into `tls.joyeer`; verified with `remote_desktop.rdp.wire.tests`, Debug &
+  Release `remote_desktop.rdp.e2e`, and Release `remote-desktop-rdp-server`.
 
 ### Phase 6: Reviews, documentation, and full platform validation
 
@@ -245,6 +253,13 @@ review and recorded in [0051](../decisions/0051-c-callbacks-and-foreign-threads.
 
 Newest first, one line per iteration.
 
+- 2026-12-12: Validated real macOS hardware VideoToolbox `@c_callback()` encode
+  and decode callbacks in `example/remote-desktop/hal/` (deleted
+  `rd_decoder_macos.m`, moved VideoToolbox encode output callback/AVCC→Annex-B/
+  synthetic NV12/CGEvent key+scroll/aspect-fit/cursor un-premultiply to
+  `host_hal.joyeer`, and moved TCP/poll/OpenSSL STARTTLS from `rd_tls_macos.c`
+  into `tls.joyeer`); Debug & Release `remote_desktop.rdp.e2e` and Release
+  `remote-desktop-rdp-server` pass.
 - 2026-12-11: Completed Phases 2–5 and Phase 6 reviews (`type-system-reviewer`
   and `ir-backend-reviewer`) plus all review fixes, implementation doc updates,
   and macOS ARM64 `scripts/validate.py` Debug & Release run (all new/modified

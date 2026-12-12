@@ -4,8 +4,7 @@ project(JoyeerRemoteDesktopMacOS LANGUAGES C)
 if(APPLE)
     enable_language(OBJC)
     add_library(JoyeerRemoteDesktopHostMacOS STATIC
-        hal/native/rd_host_macos.m
-        hal/native/rd_decoder_macos.m)
+        hal/native/rd_host_macos.m)
     # -fmodules emits Mach-O LC_LINKER_OPTION entries for Apple frameworks so
     # ld64.lld resolves ScreenCaptureKit, VideoToolbox, CoreMedia, CoreVideo,
     # CoreGraphics, AppKit, Foundation, and IOSurface automatically.

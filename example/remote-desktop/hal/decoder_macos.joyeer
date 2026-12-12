@@ -1,0 +1,533 @@
+// Pure-Joyeer macOS VideoToolbox hardware H.264 / HEVC Annex-B decoder.
+// Replaces the former 409-line Objective-C `rd_decoder_macos.m` using `@c_callback()`,
+// `joyeer_intrinsic_c_callback_address`, and foreign-thread registration (§19.11).
+
+// ---- Runtime memory, intrinsic, and foreign-callback bindings ----
+
+@c_extern(symbol: "joyeer_alloc")
+private func decAlloc(size: Int): Int
+
+@c_extern(symbol: "joyeer_free")
+private func decFree(address: Int, size: Int): Void
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_acquire")
+private func decForeignAcquire(): Int
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_release")
+private func decForeignRelease(): Void
+
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func decBytesAddress(bytes: inout [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_load_u8")
+private func decLoadU8(address: Int): UInt8
+
+@c_extern(symbol: "joyeer_intrinsic_load_u32")
+private func decLoadU32(address: Int): UInt32
+
+@c_extern(symbol: "joyeer_intrinsic_load_u64")
+private func decLoadU64(address: Int): UInt64
+
+@c_extern(symbol: "joyeer_intrinsic_store_u32")
+private func decStoreU32(address: Int, value: UInt32): Void
+
+@c_extern(symbol: "joyeer_intrinsic_store_u64")
+private func decStoreU64(address: Int, value: UInt64): Void
+
+@c_extern(symbol: "joyeer_intrinsic_memcpy")
+private func decMemcpy(destination: Int, source: Int, count: Int): Void
+
+// ---- CoreFoundation / CoreVideo / CoreMedia / VideoToolbox C bindings ----
+
+@c_data(symbol: "kCFTypeDictionaryKeyCallBacks")
+private func symCfDictKeyCallbacks(): Int
+
+@c_data(symbol: "kCFTypeDictionaryValueCallBacks")
+private func symCfDictValCallbacks(): Int
+
+@c_data(symbol: "kCFAllocatorNull")
+private func symCfAllocatorNull(): Int
+
+@c_data(symbol: "kCVPixelBufferPixelFormatTypeKey")
+private func symCvPixFmtKey(): Int
+
+@c_extern(symbol: "CFRelease")
+private func decCfRelease(obj: Int): Void
+
+@c_extern(symbol: "CFDictionaryCreateMutable")
+private func decCfDictCreateMutable(allocator: Int, capacity: Int, keyCbs: Int, valCbs: Int): Int
+
+@c_extern(symbol: "CFDictionarySetValue")
+private func decCfDictSetValue(dict: Int, key: Int, value: Int): Void
+
+@c_extern(symbol: "CFNumberCreate", pointer: "valuePtr")
+private func decCfNumberCreate(allocator: Int, numType: Int, valuePtr: [UInt8]): Int
+
+@c_extern(symbol: "CVPixelBufferLockBaseAddress")
+private func decCvLockBase(pb: Int, flags: UInt64): Int32
+
+@c_extern(symbol: "CVPixelBufferUnlockBaseAddress")
+private func decCvUnlockBase(pb: Int, flags: UInt64): Int32
+
+@c_extern(symbol: "CVPixelBufferGetWidth")
+private func decCvGetWidth(pb: Int): UInt64
+
+@c_extern(symbol: "CVPixelBufferGetHeight")
+private func decCvGetHeight(pb: Int): UInt64
+
+@c_extern(symbol: "CVPixelBufferGetBaseAddressOfPlane")
+private func decCvGetPlaneAddr(pb: Int, plane: UInt64): Int
+
+@c_extern(symbol: "CVPixelBufferGetBytesPerRowOfPlane")
+private func decCvGetPlaneStride(pb: Int, plane: UInt64): UInt64
+
+@c_extern(symbol: "CMVideoFormatDescriptionCreateFromH264ParameterSets", pointer: "ptrs", pointer: "sizes", pointer: "outFmt")
+private func decCmCreateH264Fmt(allocator: Int, count: UInt64, ptrs: [UInt8], sizes: [UInt8],
+    nalLenBytes: Int32, outFmt: inout [UInt8]): Int32
+
+@c_extern(symbol: "CMVideoFormatDescriptionCreateFromHEVCParameterSets", pointer: "ptrs", pointer: "sizes", pointer: "outFmt")
+private func decCmCreateHevcFmt(allocator: Int, count: UInt64, ptrs: [UInt8], sizes: [UInt8],
+    nalLenBytes: Int32, extensions: Int, outFmt: inout [UInt8]): Int32
+
+@c_extern(symbol: "CMBlockBufferCreateWithMemoryBlock", pointer: "outBlock")
+private func decCmCreateBlock(allocator: Int, memBlock: Int, blockLen: UInt64, blockAllocator: Int,
+    customSource: Int, offsetToData: UInt64, dataLen: UInt64, flags: UInt32, outBlock: inout [UInt8]): Int32
+
+@c_extern(symbol: "CMSampleBufferCreateReady", pointer: "sampleSizes", pointer: "outSample")
+private func decCmCreateSample(allocator: Int, dataBuffer: Int, fmtDesc: Int, numSamples: Int,
+    numTimingEntries: Int, timingArray: Int, numSizeEntries: Int, sampleSizes: [UInt8],
+    outSample: inout [UInt8]): Int32
+
+@c_extern(symbol: "VTDecompressionSessionCreate", pointer: "callbackRecord", pointer: "outSession")
+private func decVtCreateSession(allocator: Int, fmtDesc: Int, decSpec: Int, dstAttrs: Int,
+    callbackRecord: [UInt8], outSession: inout [UInt8]): Int32
+
+@c_extern(symbol: "VTDecompressionSessionDecodeFrame", pointer: "flagsOut")
+private func decVtDecodeFrame(session: Int, sample: Int, decodeFlags: UInt32,
+    sourceFrameRefCon: Int, flagsOut: inout [UInt8]): Int32
+
+@c_extern(symbol: "VTDecompressionSessionWaitForAsynchronousFrames")
+private func decVtWaitAsync(session: Int): Int32
+
+@c_extern(symbol: "VTDecompressionSessionInvalidate")
+private func decVtInvalidate(session: Int): Void
+
+// ---- Constants & heap state layout ----
+// State block (88 bytes):
+//   [0]  UInt32 codec (hostCodecH264 / hostCodecHevc)
+//   [4]  UInt32 gotFrame (0/1)
+//   [8]  UInt32 lastWidth
+//   [12] UInt32 lastHeight
+//   [16] UInt32 lastCenterLuma
+//   [20] UInt32 lastChecksum
+//   [24] Int    CMVideoFormatDescriptionRef
+//   [32] Int    VTDecompressionSessionRef
+//   [40] Int    vps ptr, [48] Int vps len
+//   [56] Int    sps ptr, [64] Int sps len
+//   [72] Int    pps ptr, [80] Int pps len
+private let decStateBytes: Int = 88
+private let cvPixFmtNv12VideoRange: UInt32 = 875704438
+private let cfNumberSInt32Type: Int = 3
+
+private struct DecoderForeignGuard {
+    private var active: Bool
+    deinit() {
+        if self.active {
+            decForeignRelease()
+            &self.active = false
+        }
+    }
+}
+
+// Hardware VideoToolbox output callback running on Apple's asynchronous decode thread.
+// On macOS ARM64 (AAPCS64), 24-byte `CMTime` parameters (`pts`, `duration`) are passed
+// indirectly by pointer in x5 and x6.
+@c_callback()
+private func onVtDecodeOutput(refCon: Int, frameRefCon: Int, status: Int32, infoFlags: UInt32,
+    imageBuffer: Int, ptsPtr: Int, durationPtr: Int): Void {
+    if refCon == 0 || status != 0 || imageBuffer == 0 { return }
+    decCvLockBase(pb: imageBuffer, flags: 1)
+    let w = decCvGetWidth(pb: imageBuffer) as UInt32
+    let h = decCvGetHeight(pb: imageBuffer) as UInt32
+    let yPlane = decCvGetPlaneAddr(pb: imageBuffer, plane: 0)
+    let yStride = decCvGetPlaneStride(pb: imageBuffer, plane: 0) as Int
+
+    var sum: UInt64 = 0
+    var samples: UInt32 = 0
+    var hash: UInt32 = 2166136261
+    if yPlane != 0 && w >= 4 && h >= 4 {
+        let y0 = h / 4
+        let y1 = (h * 3) / 4
+        let x0 = w / 4
+        let x1 = (w * 3) / 4
+        var y = y0
+        while y < y1 {
+            let row = yPlane + (y as Int) * yStride
+            var x = x0
+            while x < x1 {
+                let p = decLoadU8(address: row + (x as Int))
+                sum = sum + (p as UInt64)
+                samples = samples + 1
+                hash = hash ^ (p as UInt32)
+                hash = hash * 16777619
+                x = x + 8
+            }
+            y = y + 8
+        }
+    }
+    decCvUnlockBase(pb: imageBuffer, flags: 1)
+
+    let luma: UInt32 = if samples > 0 { (sum / (samples as UInt64)) as UInt32 } else { 0 }
+    decStoreU32(address: refCon + 4, value: 1)
+    decStoreU32(address: refCon + 8, value: w)
+    decStoreU32(address: refCon + 12, value: h)
+    decStoreU32(address: refCon + 16, value: luma)
+    decStoreU32(address: refCon + 20, value: hash)
+}
+
+private func decWriteU32LE(buf: inout [UInt8], offset: Int, v: UInt32) {
+    &buf[offset + 0] = (v & 0xFF) as UInt8
+    &buf[offset + 1] = ((v >> 8) & 0xFF) as UInt8
+    &buf[offset + 2] = ((v >> 16) & 0xFF) as UInt8
+    &buf[offset + 3] = ((v >> 24) & 0xFF) as UInt8
+}
+
+private func decWriteU64LE(buf: inout [UInt8], offset: Int, v: UInt64) {
+    var i = 0
+    while i < 8 {
+        &buf[offset + i] = ((v >> ((i * 8) as UInt64)) & 0xFF) as UInt8
+        i = i + 1
+    }
+}
+
+private func decReadU64LE(buf: [UInt8], offset: Int): UInt64 {
+    var out: UInt64 = 0
+    var i = 0
+    while i < 8 {
+        out = out | ((buf[offset + i] as UInt64) << ((i * 8) as UInt64))
+        i = i + 1
+    }
+    return out
+}
+
+private func decAppendU32BE(buf: inout [UInt8], v: UInt32) {
+    &buf.append(element: ((v >> 24) & 0xFF) as UInt8)
+    &buf.append(element: ((v >> 16) & 0xFF) as UInt8)
+    &buf.append(element: ((v >> 8) & 0xFF) as UInt8)
+    &buf.append(element: (v & 0xFF) as UInt8)
+}
+
+private func decFindStartCode(data: [UInt8], from: Int, outScLen: inout Int): Int {
+    let len = data.count
+    var i = from
+    while i + 3 <= len {
+        if data[i] == 0 && data[i + 1] == 0 {
+            if i + 3 < len && data[i + 2] == 0 && data[i + 3] == 1 {
+                &outScLen = 4
+                return i
+            }
+            if data[i + 2] == 1 {
+                &outScLen = 3
+                return i
+            }
+        }
+        i = i + 1
+    }
+    &outScLen = 0
+    return len
+}
+
+private func decParamEquals(ptr: Int, len: Int, data: [UInt8], start: Int, count: Int): Bool {
+    if ptr == 0 || len != count { return false }
+    var i = 0
+    while i < count {
+        if decLoadU8(address: ptr + i) != data[start + i] { return false }
+        i = i + 1
+    }
+    return true
+}
+
+private func decReplaceParam(state: Int, ptrOff: Int, lenOff: Int, data: [UInt8], start: Int, count: Int): Bool {
+    let oldPtr = decLoadU64(address: state + ptrOff) &as Int
+    let oldLen = decLoadU64(address: state + lenOff) &as Int
+    if decParamEquals(ptr: oldPtr, len: oldLen, data: data, start: start, count: count) {
+        return false
+    }
+    if oldPtr != 0 {
+        decFree(address: oldPtr, size: oldLen)
+    }
+    let fresh = decAlloc(size: count)
+    var i = 0
+    while i < count {
+        let b = data[start + i]
+        var tmp: [UInt8] = [b]
+        decMemcpy(destination: fresh + i, source: decBytesAddress(bytes: &tmp), count: 1)
+        i = i + 1
+    }
+    decStoreU64(address: state + ptrOff, value: fresh &as UInt64)
+    decStoreU64(address: state + lenOff, value: count &as UInt64)
+    return true
+}
+
+private func decRebuildSession(state: Int): Bool {
+    let oldSession = decLoadU64(address: state + 32) &as Int
+    if oldSession != 0 {
+        decVtWaitAsync(session: oldSession)
+        decVtInvalidate(session: oldSession)
+        decCfRelease(obj: oldSession)
+        decStoreU64(address: state + 32, value: 0)
+    }
+    let oldFmt = decLoadU64(address: state + 24) &as Int
+    if oldFmt != 0 {
+        decCfRelease(obj: oldFmt)
+        decStoreU64(address: state + 24, value: 0)
+    }
+
+    let codec = decLoadU32(address: state + 0)
+    let vpsPtr = decLoadU64(address: state + 40) &as Int
+    let vpsLen = decLoadU64(address: state + 48)
+    let spsPtr = decLoadU64(address: state + 56) &as Int
+    let spsLen = decLoadU64(address: state + 64)
+    let ppsPtr = decLoadU64(address: state + 72) &as Int
+    let ppsLen = decLoadU64(address: state + 80)
+
+    var outFmt: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    var fmtStatus: Int32 = -1
+    if codec == hostCodecHevc {
+        if vpsPtr == 0 || spsPtr == 0 || ppsPtr == 0 { return false }
+        var ptrs: [UInt8] = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        var sizes: [UInt8] = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        decWriteU64LE(buf: &ptrs, offset: 0, v: vpsPtr &as UInt64)
+        decWriteU64LE(buf: &ptrs, offset: 8, v: spsPtr &as UInt64)
+        decWriteU64LE(buf: &ptrs, offset: 16, v: ppsPtr &as UInt64)
+        decWriteU64LE(buf: &sizes, offset: 0, v: vpsLen)
+        decWriteU64LE(buf: &sizes, offset: 8, v: spsLen)
+        decWriteU64LE(buf: &sizes, offset: 16, v: ppsLen)
+        fmtStatus = decCmCreateHevcFmt(allocator: 0, count: 3, ptrs: ptrs, sizes: sizes,
+            nalLenBytes: 4, extensions: 0, outFmt: &outFmt)
+    } else {
+        if spsPtr == 0 || ppsPtr == 0 { return false }
+        var ptrs: [UInt8] = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        var sizes: [UInt8] = [
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+        decWriteU64LE(buf: &ptrs, offset: 0, v: spsPtr &as UInt64)
+        decWriteU64LE(buf: &ptrs, offset: 8, v: ppsPtr &as UInt64)
+        decWriteU64LE(buf: &sizes, offset: 0, v: spsLen)
+        decWriteU64LE(buf: &sizes, offset: 8, v: ppsLen)
+        fmtStatus = decCmCreateH264Fmt(allocator: 0, count: 2, ptrs: ptrs, sizes: sizes,
+            nalLenBytes: 4, outFmt: &outFmt)
+    }
+    let fmtDesc = decReadU64LE(buf: outFmt, offset: 0) &as Int
+    if fmtStatus != 0 || fmtDesc == 0 { return false }
+    decStoreU64(address: state + 24, value: fmtDesc &as UInt64)
+
+    let dstAttrs = decCfDictCreateMutable(allocator: 0, capacity: 1,
+        keyCbs: symCfDictKeyCallbacks(), valCbs: symCfDictValCallbacks())
+    var pixFmtBytes: [UInt8] = [0, 0, 0, 0]
+    decWriteU32LE(buf: &pixFmtBytes, offset: 0, v: cvPixFmtNv12VideoRange)
+    let pixNum = decCfNumberCreate(allocator: 0, numType: cfNumberSInt32Type, valuePtr: pixFmtBytes)
+    let pixKey = decLoadU64(address: symCvPixFmtKey()) &as Int
+    decCfDictSetValue(dict: dstAttrs, key: pixKey, value: pixNum)
+    decCfRelease(obj: pixNum)
+
+    // VTDecompressionOutputCallbackRecord: { fnPtr: u64, refCon: i64 }
+    var cbRec: [UInt8] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    let cbAddr = joyeer_intrinsic_c_callback_address(function: onVtDecodeOutput)
+    decWriteU64LE(buf: &cbRec, offset: 0, v: cbAddr &as UInt64)
+    decWriteU64LE(buf: &cbRec, offset: 8, v: state &as UInt64)
+
+    var outSession: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let status = decVtCreateSession(allocator: 0, fmtDesc: fmtDesc, decSpec: 0,
+        dstAttrs: dstAttrs, callbackRecord: cbRec, outSession: &outSession)
+    decCfRelease(obj: dstAttrs)
+    let session = decReadU64LE(buf: outSession, offset: 0) &as Int
+    if status != 0 || session == 0 { return false }
+    decStoreU64(address: state + 32, value: session &as UInt64)
+    return true
+}
+
+private func destroyDecoderState(state: Int) {
+    if state == 0 { return }
+    let session = decLoadU64(address: state + 32) &as Int
+    if session != 0 {
+        decVtWaitAsync(session: session)
+        decVtInvalidate(session: session)
+        decCfRelease(obj: session)
+    }
+    let fmtDesc = decLoadU64(address: state + 24) &as Int
+    if fmtDesc != 0 { decCfRelease(obj: fmtDesc) }
+    let vpsPtr = decLoadU64(address: state + 40) &as Int
+    if vpsPtr != 0 { decFree(address: vpsPtr, size: decLoadU64(address: state + 48) &as Int) }
+    let spsPtr = decLoadU64(address: state + 56) &as Int
+    if spsPtr != 0 { decFree(address: spsPtr, size: decLoadU64(address: state + 64) &as Int) }
+    let ppsPtr = decLoadU64(address: state + 72) &as Int
+    if ppsPtr != 0 { decFree(address: ppsPtr, size: decLoadU64(address: state + 80) &as Int) }
+    decFree(address: state, size: decStateBytes)
+}
+
+public struct DecodedFrameInfo {
+    public let width: UInt32
+    public let height: UInt32
+    public let centerLumaAvg: UInt32
+    public let checksum: UInt32
+}
+
+extension DecodedFrameInfo: Equatable {}
+
+// Noncopyable owner of a macOS hardware VideoToolbox Annex-B decoder.
+// `deinit` drains and invalidates VideoToolbox BEFORE `foreignGuard`'s destructor releases
+// the runtime foreign-callback slot (spec §4.7, §19.11.3).
+public struct MacVideoDecoder {
+    private var state: Int
+    private let foreignGuard: DecoderForeignGuard
+
+    deinit() {
+        if self.state != 0 {
+            destroyDecoderState(state: self.state)
+            &self.state = 0
+        }
+    }
+
+    public borrowing func decodeAnnexB(bytes: [UInt8]): Result<DecodedFrameInfo, HostHalError> {
+        if self.state == 0 { return .Err(.InvalidHandle) }
+        if bytes.count <= 4 { return .Err(.InvalidArgument) }
+        let codec = decLoadU32(address: self.state + 0)
+
+        var avcc: [UInt8] = []
+        var paramsChanged = false
+        var scLen = 0
+        var pos = decFindStartCode(data: bytes, from: 0, outScLen: &scLen)
+        while pos < bytes.count {
+            let nalStart = pos + scLen
+            var nextScLen = 0
+            let nextPos = decFindStartCode(data: bytes, from: nalStart, outScLen: &nextScLen)
+            let nalLen = nextPos - nalStart
+            if nalLen > 0 {
+                let firstByte = bytes[nalStart]
+                var isParam = false
+                if codec == hostCodecHevc {
+                    let nalType = (firstByte >> 1) & 0x3F
+                    if nalType == 32 {
+                        if decReplaceParam(state: self.state, ptrOff: 40, lenOff: 48,
+                            data: bytes, start: nalStart, count: nalLen) {
+                            paramsChanged = true
+                        }
+                        isParam = true
+                    } else if nalType == 33 {
+                        if decReplaceParam(state: self.state, ptrOff: 56, lenOff: 64,
+                            data: bytes, start: nalStart, count: nalLen) {
+                            paramsChanged = true
+                        }
+                        isParam = true
+                    } else if nalType == 34 {
+                        if decReplaceParam(state: self.state, ptrOff: 72, lenOff: 80,
+                            data: bytes, start: nalStart, count: nalLen) {
+                            paramsChanged = true
+                        }
+                        isParam = true
+                    }
+                } else {
+                    let nalType = firstByte & 0x1F
+                    if nalType == 7 {
+                        if decReplaceParam(state: self.state, ptrOff: 56, lenOff: 64,
+                            data: bytes, start: nalStart, count: nalLen) {
+                            paramsChanged = true
+                        }
+                        isParam = true
+                    } else if nalType == 8 {
+                        if decReplaceParam(state: self.state, ptrOff: 72, lenOff: 80,
+                            data: bytes, start: nalStart, count: nalLen) {
+                            paramsChanged = true
+                        }
+                        isParam = true
+                    }
+                }
+                if !isParam {
+                    decAppendU32BE(buf: &avcc, v: nalLen as UInt32)
+                    var k = 0
+                    while k < nalLen {
+                        &avcc.append(element: bytes[nalStart + k])
+                        k = k + 1
+                    }
+                }
+            }
+            pos = nextPos
+            scLen = nextScLen
+        }
+
+        let currentSession = decLoadU64(address: self.state + 32) &as Int
+        if (paramsChanged || currentSession == 0) && !decRebuildSession(state: self.state) {
+            return .Err(.PlatformFailure)
+        }
+        if avcc.count == 0 { return .Err(.InvalidArgument) }
+
+        let fmtDesc = decLoadU64(address: self.state + 24) &as Int
+        let session = decLoadU64(address: self.state + 32) &as Int
+        let avccLen = avcc.count as UInt64
+        let avccAddr = decBytesAddress(bytes: &avcc)
+        let nullAlloc = decLoadU64(address: symCfAllocatorNull()) &as Int
+
+        var outBlock: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        var st = decCmCreateBlock(allocator: 0, memBlock: avccAddr, blockLen: avccLen,
+            blockAllocator: nullAlloc, customSource: 0, offsetToData: 0, dataLen: avccLen,
+            flags: 0, outBlock: &outBlock)
+        let block = decReadU64LE(buf: outBlock, offset: 0) &as Int
+        if st != 0 || block == 0 { return .Err(.PlatformFailure) }
+
+        var sampleSizes: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        decWriteU64LE(buf: &sampleSizes, offset: 0, v: avccLen)
+        var outSample: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        st = decCmCreateSample(allocator: 0, dataBuffer: block, fmtDesc: fmtDesc, numSamples: 1,
+            numTimingEntries: 0, timingArray: 0, numSizeEntries: 1, sampleSizes: sampleSizes,
+            outSample: &outSample)
+        decCfRelease(obj: block)
+        let sample = decReadU64LE(buf: outSample, offset: 0) &as Int
+        if st != 0 || sample == 0 { return .Err(.PlatformFailure) }
+
+        decStoreU32(address: self.state + 4, value: 0)
+        var flagsOut: [UInt8] = [0, 0, 0, 0]
+        st = decVtDecodeFrame(session: session, sample: sample, decodeFlags: 0,
+            sourceFrameRefCon: 0, flagsOut: &flagsOut)
+        if st == 0 {
+            decVtWaitAsync(session: session)
+        }
+        decCfRelease(obj: sample)
+        let gotFrame = decLoadU32(address: self.state + 4)
+        if st != 0 || gotFrame == 0 { return .Err(.PlatformFailure) }
+
+        return .Ok(DecodedFrameInfo(
+            width: decLoadU32(address: self.state + 8),
+            height: decLoadU32(address: self.state + 12),
+            centerLumaAvg: decLoadU32(address: self.state + 16),
+            checksum: decLoadU32(address: self.state + 20)))
+    }
+}
+
+public func createMacVideoDecoder(codec: UInt32 = hostCodecH264): Result<MacVideoDecoder, HostHalError> {
+    if codec != hostCodecH264 && codec != hostCodecHevc { return .Err(.InvalidArgument) }
+    if decForeignAcquire() != 0 { return .Err(.PlatformFailure) }
+    let state = decAlloc(size: decStateBytes)
+    var off = 0
+    while off < decStateBytes {
+        decStoreU64(address: state + off, value: 0)
+        off = off + 8
+    }
+    decStoreU32(address: state + 0, value: codec)
+    return .Ok(MacVideoDecoder(state: state, foreignGuard: DecoderForeignGuard(active: true)))
+}
