@@ -293,6 +293,7 @@ private:
             semantic::SymbolId function);
     void validateNativeSymbols();
     TypeId checkCallbackAddress(const syntax::CallExprSyntax::Ptr& expression);
+    TypeId checkCCallbackAddress(const syntax::CallExprSyntax::Ptr& expression);
     TypeId checkLayoutIntrinsic(const syntax::CallExprSyntax::Ptr& expression, const semantic::Symbol& target);
 
     // statements.cpp

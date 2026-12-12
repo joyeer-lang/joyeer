@@ -30,8 +30,11 @@
 @c_extern(symbol: "joyeer_intrinsic_static_slot")
 private func staticSlot(index: Int): Int
 
-@c_extern(symbol: "joyeer_intrinsic_atomic_add")
-private func atomicAdd(address: Int, delta: Int): Int
+@c_extern(symbol: "joyeer_intrinsic_atomic_load")
+private func atomicLoad(address: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_cmpxchg")
+private func atomicCompareExchange(address: Int, expected: Int, desired: Int): Int
 
 @c_extern(symbol: "joyeer_intrinsic_load_u64")
 private func load64(address: Int): UInt64
@@ -46,7 +49,8 @@ private func symbolAddress(name: String): Int
 private func callVoid1(target: Int, first: Int): Void
 
 private let threadSlot: Int = 11
-private let threadLimit: Int = 256
+private let threadLimit: UInt64 = 256
+private let threadCountMask: UInt64 = 4294967295
 private let stackBytes: Int = 8388608
 private let recordBytes: Int = 128
 private let lockBytes: Int = 64
@@ -342,21 +346,46 @@ private func destroyCondition(condition: Int): Int {
 
 // ---- The exported API ------------------------------------------------------------------------
 
+// Low 32 bits of static slot 11 hold the unjoined Joyeer thread count; the high 32 bits hold
+// active foreign callback sources (decision 0051). CAS preserves the upper half.
+private func acquireThreadSlot(): Bool {
+    let slot = staticSlot(index: threadSlot)
+    var current = atomicLoad(address: slot)
+    while true {
+        let bits = current &as UInt64
+        if (bits & threadCountMask) >= threadLimit { return false }
+        let desired = (bits + 1) &as Int
+        let observed = atomicCompareExchange(address: slot, expected: current, desired: desired)
+        if observed == current { return true }
+        current = observed
+    }
+    return false
+}
+
+private func releaseThreadSlot() {
+    let slot = staticSlot(index: threadSlot)
+    var current = atomicLoad(address: slot)
+    while true {
+        let bits = current &as UInt64
+        if (bits & threadCountMask) == 0 { return }
+        let desired = (bits - 1) &as Int
+        let observed = atomicCompareExchange(address: slot, expected: current, desired: desired)
+        if observed == current { return }
+        current = observed
+    }
+}
+
 // Starts a thread running `entry(argument)`. `thread` is 128 zeroed bytes that must stay valid
 // until the thread is joined.
 @c_export(symbol: "joyeer_thread_start_abi")
 public func threadStartAbi(thread: Int, entry: Int, argument: Int): Int {
     if thread == 0 || entry == 0 { return invalidArgument }
-    let slot = staticSlot(index: threadSlot)
-    if atomicAdd(address: slot, delta: 1) >= threadLimit {
-        atomicAdd(address: slot, delta: 0 - 1)
-        return limitReached
-    }
+    if !acquireThreadSlot() { return limitReached }
     write(address: thread + 8, value: entry)
     write(address: thread + 16, value: argument)
     write(address: thread + 24, value: 0)
     let status = startThread(record: thread)
-    if status != 0 { atomicAdd(address: slot, delta: 0 - 1) }
+    if status != 0 { releaseThreadSlot() }
     return status
 }
 
@@ -365,7 +394,7 @@ public func threadStartAbi(thread: Int, entry: Int, argument: Int): Int {
 public func threadJoinAbi(thread: Int): Int {
     if thread == 0 { return invalidArgument }
     let status = joinThread(record: thread)
-    if status == 0 { atomicAdd(address: staticSlot(index: threadSlot), delta: 0 - 1) }
+    if status == 0 { releaseThreadSlot() }
     return status
 }
 

@@ -13,6 +13,7 @@ namespace joyeer {
 enum class NativeBindingKind {
     cImport,
     cExport,
+    cCallback,
 };
 
 // The source declaration owns the signature; this adds only native linkage.

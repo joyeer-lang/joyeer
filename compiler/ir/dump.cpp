@@ -247,9 +247,13 @@ std::string dump(const Module& module) {
         }
         out << ") -> " << typeName(types, function.resultType);
         if (function.nativeBinding.has_value()) {
-            out << (function.nativeBinding->kind == NativeBindingKind::cImport
-                            ? " c_import \"" : " c_export \"")
-                << escape(function.nativeBinding->symbol) << '"';
+            if (function.nativeBinding->kind == NativeBindingKind::cCallback) {
+                out << " c_callback";
+            } else {
+                out << (function.nativeBinding->kind == NativeBindingKind::cImport
+                                ? " c_import \"" : " c_export \"")
+                    << escape(function.nativeBinding->symbol) << '"';
+            }
             for (const auto pointer : function.nativeBinding->pointerParameters) out << " pointer#" << pointer;
         }
         if (function.isExternal) {
@@ -307,6 +311,7 @@ std::string dump(const Module& module) {
                         out << " in type " << instruction.integerValue;
                         break;
                     case Opcode::functionAddress:
+                    case Opcode::cCallbackAddress:
                         out << " @" << instruction.callee.value_or(invalidFunctionId);
                         break;
                     case Opcode::callIndirect:

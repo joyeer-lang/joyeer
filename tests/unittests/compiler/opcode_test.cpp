@@ -86,6 +86,7 @@ const std::vector<ExpectedRow>& expectedRows() {
         { Opcode::typeHelper, "type_helper", 0, 0, R::always, I::type, M::typeHelperKind, false, true },
         { Opcode::trapIf, "trap_if", 1, 0, R::none, I::message, M::none, false, true },
         { Opcode::slotAddress, "slot_address", 2, 0, R::always, I::type, M::none, false, true },
+        { Opcode::cCallbackAddress, "c_callback_address", 0, 0, R::always, I::none, M::none, false, true },
         { Opcode::stackBlock, "stack_block", 1, 0, R::always, I::type, M::none, false, true },
     };
     return rows;
@@ -93,7 +94,7 @@ const std::vector<ExpectedRow>& expectedRows() {
 
 // Editing the rows changes opcode values: bump `wire::version` with them and update this pin.
 TEST(OpcodeDescriptorTest, EveryOpcodeHasItsPinnedRow) {
-    EXPECT_EQ(joyeer::llvmbackend::wire::version, 29u);
+    EXPECT_EQ(joyeer::llvmbackend::wire::version, 30u);
     const auto rows = opcodeDescriptors();
     const auto& expected = expectedRows();
     ASSERT_EQ(rows.size(), expected.size());

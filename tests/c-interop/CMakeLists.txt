@@ -475,3 +475,89 @@ foreach(profile IN ITEMS Debug Optimized)
     set_tests_properties("JoyeerCInterop.GenericCallbacks${profile}" PROPERTIES
         LABELS "c-interop;native" TIMEOUT 60)
 endforeach()
+
+# Authorized `@c_callback()` adapters and foreign-thread entry registration (spec 19.11).
+find_package(Threads REQUIRED)
+add_library(CInteropForeignCallbacks STATIC native-foreign-callbacks.c)
+target_link_libraries(CInteropForeignCallbacks PRIVATE Threads::Threads)
+set_target_properties(CInteropForeignCallbacks PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+foreach(profile IN ITEMS Debug Optimized OptimizedDebug)
+    if(profile STREQUAL Debug)
+        set(compile_flags -O0 ${joyeer_test_native_debug})
+    elseif(profile STREQUAL OptimizedDebug)
+        set(compile_flags -O2 ${joyeer_test_native_debug})
+    else()
+        set(compile_flags -O2 -g0)
+    endif()
+    set(foreign_cb_exe "${CMAKE_CURRENT_BINARY_DIR}/foreign-callbacks-${profile}${CMAKE_EXECUTABLE_SUFFIX}")
+    set(foreign_cb_args
+        "--module-name;runtime.foreign_callbacks;--runtime-module;runtime.foreign_callbacks;--module-source;runtime.foreign_peer=${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks-peer.joyeer;--runtime-module;runtime.foreign_peer;--link-library;$<TARGET_FILE:CInteropForeignCallbacks>;${compile_flags}")
+    add_test(NAME "JoyeerCInterop.ForeignCallbacks${profile}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+            "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks.joyeer"
+            "-DOUTPUT_FILE=${foreign_cb_exe}"
+            "-DCOMPILER_ARGS=${foreign_cb_args}"
+            "-DEXPECTED_OUTPUT=foreign callbacks passed\n"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+    set_tests_properties("JoyeerCInterop.ForeignCallbacks${profile}" PROPERTIES
+        LABELS "c-interop;native;threads" TIMEOUT 60)
+
+    add_test(NAME "JoyeerCInterop.ForeignCallbacksPanic${profile}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+            "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks.joyeer"
+            "-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/foreign-callbacks-panic-${profile}${CMAKE_EXECUTABLE_SUFFIX}"
+            "-DCOMPILER_ARGS=${foreign_cb_args}"
+            "-DPROGRAM_ARGUMENT_1=panic"
+            "-DEXPECTED_OUTPUT="
+            "-DEXPECTED_EXIT_CODE=1"
+            "-DEXPECTED_ERROR_PATTERN=Joyeer runtime error: foreign callback boom"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+    set_tests_properties("JoyeerCInterop.ForeignCallbacksPanic${profile}" PROPERTIES
+        LABELS "c-interop;native;threads" TIMEOUT 60)
+
+    add_test(NAME "JoyeerCInterop.ForeignCallbacksLeak${profile}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+            "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks.joyeer"
+            "-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/foreign-callbacks-leak-${profile}${CMAKE_EXECUTABLE_SUFFIX}"
+            "-DCOMPILER_ARGS=${foreign_cb_args}"
+            "-DPROGRAM_ARGUMENT_1=leak"
+            "-DEXPECTED_OUTPUT="
+            "-DEXPECTED_EXIT_CODE=1"
+            "-DEXPECTED_ERROR_PATTERN=Joyeer runtime error: 1 foreign callback source[(]s[)] not released"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+    set_tests_properties("JoyeerCInterop.ForeignCallbacksLeak${profile}" PROPERTIES
+        LABELS "c-interop;native;threads" TIMEOUT 60)
+
+    if(JOYEER_LLVM_NM_EXECUTABLE)
+        set(peer_object "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${profile}/foreign-callbacks-peer${CMAKE_C_OUTPUT_EXTENSION}")
+        add_custom_command(OUTPUT "${peer_object}"
+            COMMAND "${CMAKE_COMMAND}" -E make_directory
+                "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/${profile}"
+            COMMAND "$<TARGET_FILE:joyeer>"
+                --module-name runtime.foreign_peer --runtime-module runtime.foreign_peer
+                ${compile_flags} --emit-runtime-object "${peer_object}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks-peer.joyeer"
+            DEPENDS joyeer JoyeerBackend "${CMAKE_CURRENT_SOURCE_DIR}/foreign-callbacks-peer.joyeer"
+            COMMENT "Compiling ${profile} C callback internal-linkage check object"
+            VERBATIM)
+        set_source_files_properties("${peer_object}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+        add_custom_target("CInteropForeignCallbackPeerObj${profile}" ALL DEPENDS "${peer_object}")
+        set(require_internal OFF)
+        if(profile STREQUAL Debug)
+            set(require_internal ON)
+        endif()
+        add_test(NAME "JoyeerCInterop.ForeignCallbackSymbols${profile}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DLLVM_NM=${JOYEER_LLVM_NM_EXECUTABLE}"
+                "-DOBJECT_FILE=${peer_object}"
+                "-DREQUIRE_INTERNAL_CALLBACK_SYMBOL=${require_internal}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/verify-callback-symbols.cmake")
+        set_tests_properties("JoyeerCInterop.ForeignCallbackSymbols${profile}" PROPERTIES
+            LABELS "c-interop;native" TIMEOUT 30)
+    endif()
+endforeach()

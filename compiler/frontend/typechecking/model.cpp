@@ -618,6 +618,14 @@ std::optional<TypeId> TypeCheckedModel::layoutIntrinsicType(const syntax::NodePt
     return found->second;
 }
 
+std::optional<semantic::SymbolId> TypeCheckedModel::cCallbackTarget(const syntax::NodePtr& node) const {
+    const auto id = semanticModelValue->nodeId(node);
+    if (!id.has_value()) return std::nullopt;
+    const auto found = cCallbackTargets.find(*id);
+    if (found == cCallbackTargets.end()) return std::nullopt;
+    return found->second;
+}
+
 const GenericCall* TypeCheckedModel::genericCall(const syntax::NodePtr& node) const {
     const auto id = semanticModelValue->nodeId(node);
     if (!id.has_value()) return nullptr;

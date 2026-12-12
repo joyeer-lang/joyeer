@@ -244,10 +244,11 @@ private:
         bool valid = true;
         const syntax::AttributeSyntax* binding = nullptr;
         bool importing = false;
+        bool callback = false;
         for (const auto& attribute : function.attributes) {
             if (isPlatformAttribute(attribute)) continue;
             const auto name = attribute.name == nullptr ? std::string() : attribute.name->rawValue;
-            if (name != "c_extern" && name != "c_export" && name != "c_data") {
+            if (name != "c_extern" && name != "c_export" && name != "c_data" && name != "c_callback") {
                 report(PlatformDiagnosticId::invalidAnnotation, attribute.span,
                        "unknown annotation '@" + name + "'");
                 valid = false;
@@ -260,8 +261,18 @@ private:
                 continue;
             }
             binding = &attribute;
-            importing = name != "c_export";
-            valid = checkSymbolArgument(attribute) && valid;
+            callback = name == "c_callback";
+            importing = name == "c_extern" || name == "c_data";
+            if (callback) {
+                if (!attribute.arguments.empty()) {
+                    report(PlatformDiagnosticId::invalidAnnotation, attribute.span,
+                           "@c_callback() takes no arguments",
+                           "write @c_callback() with empty parentheses");
+                    valid = false;
+                }
+            } else {
+                valid = checkSymbolArgument(attribute) && valid;
+            }
         }
         if (binding == nullptr) {
             if (function.body == nullptr) {
@@ -280,7 +291,10 @@ private:
         if ((importing && function.body != nullptr) || (!importing && function.body == nullptr)) {
             report(PlatformDiagnosticId::invalidAnnotation, function.span,
                    importing ? "@c_extern must not have a function body"
-                             : "@c_export requires a function body");
+                             : (callback ? "@c_callback() requires a function body"
+                                         : "@c_export requires a function body"),
+                   callback ? std::string("add a function body '{ ... }' to the '@c_callback()' declaration")
+                            : std::string());
             valid = false;
         }
         if (function.returnType == nullptr) {

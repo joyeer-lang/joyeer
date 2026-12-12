@@ -81,12 +81,14 @@ void FunctionVerifier::verifyNativeBinding() {
         return found != types.end() && found->second->kind == kind;
     };
     const bool importing = binding.kind == NativeBindingKind::cImport;
-    bool valid = (importing || binding.kind == NativeBindingKind::cExport) &&
-            function.runtimeContext && isCIdentifier(binding.symbol) &&
+    const bool callback = binding.kind == NativeBindingKind::cCallback;
+    bool valid = (importing || binding.kind == NativeBindingKind::cExport || callback) &&
+            function.runtimeContext &&
+            (callback ? binding.symbol.empty() : isCIdentifier(binding.symbol)) &&
             function.isExternal == importing &&
             !(function.isRootModule && function.name == "main") &&
             (!function.coreContext || function.runtimeContext) &&
-            (importing || !isCEntrySymbol(binding.symbol) ||
+            (binding.kind != NativeBindingKind::cExport || !isCEntrySymbol(binding.symbol) ||
              (function.coreContext && isCoreEntrySymbol(binding.symbol)));
     const auto scalar = [&](TypeId id) {
         return types.contains(id) && typing::isNativeScalar(types.at(id)->kind);
@@ -98,7 +100,7 @@ void FunctionVerifier::verifyNativeBinding() {
              hasKind(function.resultType, typing::TypeKind::integer) &&
              !isCEntrySymbol(binding.symbol) && !intrinsic::reserved(binding.symbol));
     valid &= (scalarResult || hasKind(function.resultType, typing::TypeKind::voidType) ||
-               hasKind(function.resultType, typing::TypeKind::never)) &&
+               (!callback && hasKind(function.resultType, typing::TypeKind::never))) &&
             function.returnsValue == scalarResult;
     const auto bufferKind = [&](TypeId id) {
         return typing::nativeBufferKind(id, [&](TypeId value) {
@@ -136,7 +138,7 @@ void FunctionVerifier::verifyNativeBinding() {
                 !parameter.isConsuming && !parameter.acceptsAnyType;
         valid &= borrowed || output;
     }
-    if (intrinsic::reserved(binding.symbol)) {
+    if (!callback && intrinsic::reserved(binding.symbol)) {
         // A compiler intrinsic must be a known import with exactly its signature.
         const auto* descriptor = intrinsic::find(binding.symbol);
         std::vector<typing::TypeKind> kinds;
@@ -156,6 +158,7 @@ void FunctionVerifier::verifyNativeBinding() {
         report(VerificationErrorId::invalidInstruction, functionId, {}, {},
                "invalid or unauthorized C binding; expected scalar ABI or supported C import buffers");
     }
+    if (callback) return;
     const auto [previous, inserted] = context.nativeSymbols.emplace(binding.symbol, &function);
     if (!inserted) {
         const auto& other = *previous->second;

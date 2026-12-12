@@ -54,6 +54,7 @@ private:
     std::unordered_map<std::string, llvm::Value*> panicMessages;
     std::unordered_map<ir::FunctionId, const ir::Function*> sourceFunctions;
     std::unordered_map<ir::FunctionId, llvm::Function*> functions;
+    std::unordered_map<ir::FunctionId, llvm::Function*> nativeCallbacks;
     std::unordered_map<ir::ValueId, ir::Value> values;
     std::unordered_map<ir::ValueId, llvm::Value*> operands;
     std::unordered_map<ir::BlockId, llvm::BasicBlock*> blocks;
@@ -109,6 +110,7 @@ private:
     std::vector<std::pair<ir::TypeId, ir::ValueCategory>> signatureParameters(ir::TypeId functionType);
     llvm::Function* declareFunction(const ir::Function& function);
     llvm::Function* declareNativeFunction(const ir::Function& function);
+    llvm::Function* declareNativeCallback(const ir::Function& function);
     llvm::Function* declareDarwinFcntl();
     llvm::Function* declareDarwinOpenAt();
     // The external global behind a `@c_data` binding; declared once per symbol.
@@ -137,6 +139,7 @@ private:
     // Functions/instructions preserve SSA IDs while LLVM owns the actual values.
     void emitFunction(const ir::Function& function);
     void emitNativeExport(const ir::Function& function);
+    void emitNativeCallback(const ir::Function& function);
     bool emitInstruction(const ir::Instruction& instruction);
     void emitEntry();
     void trap(llvm::Value* condition, std::string_view message);

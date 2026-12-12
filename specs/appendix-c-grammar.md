@@ -190,16 +190,20 @@ attribute         ::= '@' identifier '(' [ attribute_arg , ... ] ')'
 attribute_arg     ::= [ identifier ':' ] expression
 ```
 
-Each annotation fixes its own argument shape: `@c_extern` and `@c_export`
-take one `symbol:` string literal ([§19](19-c-interop.md)); `@platform` takes
+Each annotation fixes its own argument shape: `@c_extern`, `@c_export`, and
+`@c_data` take one `symbol:` string literal ([§19](19-c-interop.md));
+provisional `@c_callback()` takes no arguments ([§19.11](19-c-interop.md#1911-c-callbacks-and-foreign-thread-entry));
+`@platform` takes
 one or more unlabelled platform names ([§11.5](11-annotations.md#115-platform)),
 the one place an annotation argument is unlabelled. An argument of any other
 shape is rejected by the annotation that owns it.
 
 **C declaration constraints (§19).** A missing function body is valid only
-for `@c_extern`, which must not have a body. Every other function, including
-`@c_export`, requires one. Both C annotations require an explicit result
-type and exactly one `symbol:` string-literal argument. Placement,
+for `@c_extern` and `@c_data`, which must not have a body. Every other function,
+including `@c_export` and `@c_callback()`, requires one. All C annotations
+require an explicit result type; `@c_extern`, `@c_export`, and `@c_data` require
+exactly one `symbol:` string-literal argument, while `@c_callback()` takes no
+arguments. Placement,
 authorization, allowed parameter effects, defaults, and scalar ABI types
 are checked by [§19](19-c-interop.md); the optional grammar components do
 not relax those rules. Parameter labels and optional internal names have

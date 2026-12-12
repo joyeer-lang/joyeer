@@ -1,0 +1,61 @@
+// Foreign-thread C callback registration (decision 0051, spec §19.11.3).
+// Lives in its own archive member so programs that never register foreign callbacks
+// do not link it. Packs the active foreign callback source count in the high 32 bits
+// of static slot 11 while unjoined Joyeer threads occupy the low 32 bits, keeping
+// `locks.joyeer` (`threadsActive`) and `channels.joyeer` (deadlock check) to one
+// 64-bit atomic load with zero single-threaded overhead and zero two-slot tearing.
+//
+// This is a runtime core unit: scalars and addresses held as `Int` only (decision 0009, D3).
+
+@c_extern(symbol: "joyeer_intrinsic_static_slot")
+private func staticSlot(index: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_load")
+private func atomicLoad(address: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_cmpxchg")
+private func atomicCompareExchange(address: Int, expected: Int, desired: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_literal_address")
+private func literalAddress(text: String): Int
+
+@c_extern(symbol: "joyeer_panic")
+private func panic(message: Int): Never
+
+private let concurrencySlot: Int = 11
+private let foreignLimit: UInt64 = 65536
+private let foreignStep: UInt64 = 4294967296
+private let limitReached: Int = 0 - 1073741824
+
+@c_export(symbol: "joyeer_runtime_foreign_callback_acquire")
+public func foreignCallbackAcquire(): Int {
+    let slot = staticSlot(index: concurrencySlot)
+    var current = atomicLoad(address: slot)
+    while true {
+        let bits = current &as UInt64
+        let count = bits >> 32
+        if count >= foreignLimit { return limitReached }
+        let desired = (bits + foreignStep) &as Int
+        let observed = atomicCompareExchange(address: slot, expected: current, desired: desired)
+        if observed == current { return 0 }
+        current = observed
+    }
+    return 0
+}
+
+@c_export(symbol: "joyeer_runtime_foreign_callback_release")
+public func foreignCallbackRelease(): Void {
+    let slot = staticSlot(index: concurrencySlot)
+    var current = atomicLoad(address: slot)
+    while true {
+        let bits = current &as UInt64
+        let count = bits >> 32
+        if count == 0 {
+            panic(message: literalAddress(text: "foreign callback release underflow"))
+        }
+        let desired = (bits - foreignStep) &as Int
+        let observed = atomicCompareExchange(address: slot, expected: current, desired: desired)
+        if observed == current { return }
+        current = observed
+    }
+}

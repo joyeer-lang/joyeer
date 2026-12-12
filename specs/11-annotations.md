@@ -22,7 +22,8 @@ annotation, not a declaration `attribute`.
 Each annotation fixes its own argument shape and rejects any other:
 `@c_extern`, `@c_export` and `@c_data`
 each take one `symbol:` string literal, `@c_extern` may add `pointer:` arguments
-naming bare-pointer parameters (§19.4.4), and `@platform` takes unlabelled
+naming bare-pointer parameters (§19.4.4), `@c_callback()` takes no arguments
+(provisional, §19.11), and `@platform` takes unlabelled
 platform names. Attribute placement and arguments are checked against the named
 annotation's rules; this production does not authorize unknown annotations or
 silently ignored metadata. It does not include the proposed shorthand or
@@ -71,8 +72,9 @@ engine; see the [verification boundary](09-contracts.md#96-verification-boundary
 
 ### 11.4 C binding annotations
 
-`@c_extern(symbol: "...")` and `@c_export(symbol: "...")` use the named
-argument production above. Their authorization, declaration, symbol, type,
+`@c_extern(symbol: "...")`, `@c_export(symbol: "...")`, `@c_data(symbol: "...")`,
+and provisional `@c_callback()` use the parenthesized attribute production
+above. Their authorization, declaration, symbol, type,
 and ABI rules have one normative source: [§19 C Interoperation](19-c-interop.md).
 They select C ABI without an `abi` argument and must not be ignored as
 tooling-only metadata. Implementing them does not require implementing
@@ -149,14 +151,17 @@ Variants may be `main`, in which case §3.2.6 applies to the selected one.
 
 **Restrictions.** `@platform` is valid only on top-level functions, not on
 methods, types, fields, constants, or imports, and appears at most once per
-function. It may be combined with `@c_extern`, `@c_export` and `@c_data` in either
+function. It may be combined with `@c_extern`, `@c_export`, `@c_data`, and
+provisional `@c_callback()` in either
 order; their rules in [§19](19-c-interop.md) apply to the selected variant, so
-disjoint variants may name the same C symbol. Selecting a platform grants no
+disjoint variants may name the same C symbol (and variants of the same name may
+differ in carrying a C annotation). Selecting a platform grants no
 native-binding authorization. On every variant, selected or not, the compiler
 checks that other annotations beside `@platform` are known, that a function
-without a body carries `@c_extern` or `@c_data`, and, for a C annotation, its `symbol:`
-argument, body rule, explicit result type, and runtime authorization of the
-unit. Parameter and result type admissibility ([§19.4](19-c-interop.md)) is
+without a body carries `@c_extern` or `@c_data`, and, for a C annotation, its
+argument shape (`symbol:` for `@c_extern`/`@c_export`/`@c_data`, no arguments
+for `@c_callback()`), body rule, explicit result type, and runtime authorization
+of the unit. Parameter and result type admissibility ([§19.4](19-c-interop.md)) is
 checked only on the selected variant.
 
 **Diagnostics.** `platform.invalid-annotation` (empty, labelled,

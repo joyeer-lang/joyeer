@@ -2,10 +2,15 @@
 
 > **Status:** authorized scalar imports/exports implement every representation
 > in [§19.4](../../specs/19-c-interop.md#194-c-scalar-representations).
-> Imports also support the restricted buffer ABI below. Platform acceptance
-> is recorded separately below. See [§19.10](../../specs/19-c-interop.md#1910-scoped-native-memory)
-> for the explicit wrapper contracts. General native addresses/output pointers, C aggregates,
-> callbacks, variadic calls, and public user FFI remain unsupported.
+> Imports also support the restricted buffer ABI below, and authorized units
+> support provisional internal-linkage C callbacks and foreign-thread entry
+> ([§19.11](../../specs/19-c-interop.md#1911-c-callbacks-and-foreign-thread-entry),
+> [decision 0051](../decisions/0051-c-callbacks-and-foreign-threads.md)).
+> Platform acceptance is recorded separately below. See
+> [§19.10](../../specs/19-c-interop.md#1910-scoped-native-memory)
+> for the explicit wrapper contracts. General native addresses/output pointers,
+> C aggregates, public typed C function pointers, variadic calls, and public
+> user FFI remain unsupported.
 
 ## 1. Current scalar boundary
 
@@ -13,6 +18,8 @@
 |---|---|
 | Import | `@c_extern(symbol: "...")` on a bodyless top-level function |
 | Export | `@c_export(symbol: "...")` on a top-level Joyeer definition |
+| Data symbol | `@c_data(symbol: "...")` on a bodyless `func name(): Int` |
+| Callback (provisional) | `@c_callback()` on a top-level Joyeer definition (internal C adapter, §19.11) + `joyeer_intrinsic_c_callback_address(function:)` + `joyeer_runtime_foreign_callback_acquire`/`release` |
 | Native parameters | Borrowing scalars; imports additionally accept the buffer forms below |
 | Native result | Any supported scalar, or explicit `Void` / `()` mapping to C `void` |
 | Empty parameter list | A fixed C11 `(void)` prototype |

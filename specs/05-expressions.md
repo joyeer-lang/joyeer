@@ -238,9 +238,9 @@ states the reason):
 
 - methods, declared and synthesized initializers, and enum cases;
 - the compiler-known builtins (`print`, `byteToInt`,
-  `byteToString`) and the runtime intrinsics (§19.4.5); a user declaration
+  `byteToString`) and the runtime intrinsics (§19.4.5, §19.11.2, §20.12.5); a user declaration
   that shadows a builtin is an ordinary function and is a value;
-- `@c_extern` and `@c_data` declarations (§19.5);
+- `@c_extern`, `@c_data`, and provisional `@c_callback()` declarations (§19.5, §19.11.1);
 - the root module's `main` (§3.2.6); a dependency's `main` is ordinary.
 
 The prelude `spawn` and `channel` are generic source-library functions (§21), not builtin functions;

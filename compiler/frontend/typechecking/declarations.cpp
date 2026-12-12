@@ -300,7 +300,7 @@ void TypeCheckingBuilder::resolveGenericParameters(
     }
     for (const auto& attribute : declaration->attributes) {
         const auto name = attribute.name == nullptr ? std::string() : attribute.name->rawValue;
-        if (name == "c_extern" || name == "c_export" || name == "c_data") {
+        if (name == "c_extern" || name == "c_export" || name == "c_data" || name == "c_callback") {
             report(TypeCheckingDiagnosticId::genericNativeBinding, clause,
                    "a C binding cannot declare type parameters (spec 20.7)",
                    "write a non-generic binding and call it from generic code");

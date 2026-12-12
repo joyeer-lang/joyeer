@@ -315,6 +315,8 @@ const char* diagnosticName(TypeCheckingDiagnosticId id) {
             return "type-checking.invalid-numeric-literal";
         case TypeCheckingDiagnosticId::managedTypeInCoreUnit:
             return "type-checking.managed-type-in-core-unit";
+        case TypeCheckingDiagnosticId::invalidCCallbackTarget:
+            return "type-checking.invalid-c-callback-target";
     }
     return "type-checking.unknown";
 }

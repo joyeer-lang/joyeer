@@ -60,6 +60,8 @@ std::optional<TypeId> TypeCheckingBuilder::functionValueType(const syntax::ExprP
             reason = "it is a '@c_data' declaration, which names an address and calls nothing";
         } else if (binding != nullptr && binding->kind == NativeBindingKind::cImport) {
             reason = "it is a '@c_extern' declaration, which uses the C calling convention";
+        } else if (binding != nullptr && binding->kind == NativeBindingKind::cCallback) {
+            reason = "it is a '@c_callback()' declaration, which uses the C calling convention";
         } else if (symbol->isRootModule && symbol->name == "main") {
             reason = "it is the program entry point";
         } else if (model->genericParameters(*referenced) != nullptr) {
@@ -78,12 +80,23 @@ std::optional<TypeId> TypeCheckingBuilder::functionValueType(const syntax::ExprP
         return model->typeContext.errorType();
     }
     if (!reason.empty()) {
+        const auto* binding = model->nativeBinding(*referenced);
+        const bool isCallback = binding != nullptr && binding->kind == NativeBindingKind::cCallback;
+        const bool runtimeHere = model->semanticModelValue->isRuntimeSource(expression->span);
+        const bool sameModule = symbol->moduleId == model->semanticModelValue->moduleOf(expression->span);
         report(TypeCheckingDiagnosticId::notAFunctionValue, expression->span,
                "'" + symbol->name + "' cannot be used as a function value: " + reason,
                symbol->kind == semantic::SymbolKind::method
                        ? std::optional<std::string>("call it, or write a top-level function that calls it and use that")
                        : symbol->kind == semantic::SymbolKind::function && symbol->name == "main"
                        ? std::optional<std::string>("move the work into another top-level function and use that")
+                       : isCallback
+                       ? std::optional<std::string>(
+                                 !runtimeHere ? "use a checked Joyeer wrapper"
+                                              : sameModule
+                                                        ? "use joyeer_intrinsic_c_callback_address(function: " +
+                                                                  symbol->name + ") to obtain its C address, or call it directly"
+                                                        : "call it directly")
                        : std::optional<std::string>("call it, or use a top-level Joyeer function"));
         return model->typeContext.errorType();
     }

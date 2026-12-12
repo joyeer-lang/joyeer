@@ -152,12 +152,14 @@ inline constexpr std::array<Descriptor, 30> table {{
       { TypeKind::string, TypeKind::error, TypeKind::error }, 1, false },
 }};
 
-// The layout intrinsics (spec 20.12.5) are compiler-known generic functions, not `` imports.
+// The layout intrinsics (spec 20.12.5) and C-callback address intrinsic (spec 19.11.2) are
+// compiler-known functions, not `@c_extern` imports.
 [[nodiscard]] inline bool isLayoutIntrinsic(std::string_view name) {
     return name == "joyeer_intrinsic_size_of" || name == "joyeer_intrinsic_align_of" ||
            name == "joyeer_intrinsic_move_in" || name == "joyeer_intrinsic_move_out" ||
            name == "joyeer_intrinsic_destroy_at" || name == "joyeer_intrinsic_stack_slot" ||
            name == "joyeer_intrinsic_needs_destroy" || name == "joyeer_intrinsic_callback_address" ||
+           name == "joyeer_intrinsic_c_callback_address" ||
            name == "joyeer_intrinsic_clone_at" || name == "joyeer_intrinsic_destroy_range" ||
            name == "joyeer_intrinsic_clone_callback" || name == "joyeer_intrinsic_destroy_callback" ||
            name == "joyeer_intrinsic_slot_address" || name == "joyeer_intrinsic_stack_block" ||

@@ -131,6 +131,20 @@ void Builder::emitNativeExport(const ir::Function& function) {
     builder.SetCurrentDebugLocation(nullptr);
 }
 
+void Builder::emitNativeCallback(const ir::Function& function) {
+    auto* entry = nativeCallbacks.at(function.id);
+    auto* target = functions.at(function.id);
+    artificialWrapperDebug(entry, function.debugLocation.has_value() ? function.debugLocation->span.sourceId : 0u);
+    builder.SetInsertPoint(llvm::BasicBlock::Create(context(), "entry", entry));
+    std::vector<llvm::Value*> arguments;
+    for (auto& argument : entry->args()) arguments.push_back(&argument);
+    auto* result = builder.CreateCall(target, arguments);
+    if (function.returnsValue) builder.CreateRet(result);
+    else builder.CreateRetVoid();
+    subprogram = nullptr;
+    builder.SetCurrentDebugLocation(nullptr);
+}
+
 bool Builder::emitInstruction(const ir::Instruction& instruction) {
     const auto argument = [&](size_t index) { return operand(instruction.operands.at(index)); };
     llvm::Value* result = nullptr;
@@ -209,6 +223,10 @@ bool Builder::emitInstruction(const ir::Instruction& instruction) {
         case Opcode::call: result = emitCall(instruction); break;
         case Opcode::functionAddress:
             result = functions.at(*instruction.callee);
+            break;
+        case Opcode::cCallbackAddress:
+            result = builder.CreatePtrToInt(
+                    nativeCallbacks.at(*instruction.callee), builder.getInt64Ty(), temporary());
             break;
         case Opcode::typeSize:
         case Opcode::typeAlignment: {

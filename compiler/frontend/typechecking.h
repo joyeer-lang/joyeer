@@ -339,6 +339,8 @@ enum class TypeCheckingDiagnosticId {
     invalidCollectElement,
     // String interpolation (decision 0046).
     invalidInterpolationOperand,
+    // C callbacks (decision 0051, spec 19.11.2).
+    invalidCCallbackTarget,
 };
 
 // Classification of an expression statement inside a `@collect` trailing block (decision 0042).
@@ -518,6 +520,8 @@ public:
     // The type argument of the layout intrinsic call `node` (spec 20.12.5), as written; it may mention
     // type parameters that each instance substitutes.
     [[nodiscard]] std::optional<TypeId> layoutIntrinsicType(const syntax::NodePtr& node) const;
+    // The validated `@c_callback()` function targeted by a `joyeer_intrinsic_c_callback_address` call (spec 19.11.2).
+    [[nodiscard]] std::optional<semantic::SymbolId> cCallbackTarget(const syntax::NodePtr& node) const;
     // The generic call `node` makes, or null.
     [[nodiscard]] const GenericCall* genericCall(const syntax::NodePtr& node) const;
     // The witness of `requirement` for the concrete `type`, or nullopt without a conformance.
@@ -528,8 +532,9 @@ public:
     [[nodiscard]] std::optional<size_t> instanceIndex(
             semantic::SymbolId function, const std::vector<TypeId>& arguments) const;
     [[nodiscard]] std::string functionDisplayName(semantic::SymbolId function) const;
-    // Where the program starts a task and where it calls System's `runProcess` (spec 21.6).
+    // Where the program starts a task, uses foreign C callbacks, and where it calls System's `runProcess` (spec 21.6, 19.11.3).
     [[nodiscard]] const std::vector<SourceSpan>& spawnCalls() const { return spawnCallSpans; }
+    [[nodiscard]] const std::vector<SourceSpan>& foreignCallbackUses() const { return foreignCallbackUseSpans; }
     [[nodiscard]] const std::vector<SourceSpan>& processLaunchUses() const { return processLaunchUseSpans; }
 
 private:
@@ -546,8 +551,9 @@ private:
 
     semantic::SemanticModel::Ptr semanticModelValue;
     mutable TypeContext typeContext;
-    // Where the program starts a task and calls System's `runProcess`; the two cannot meet (spec 21.6).
+    // Where the program starts a task, uses foreign C callbacks, and calls System's `runProcess` (spec 21.6, 19.11.3).
     std::vector<SourceSpan> spawnCallSpans;
+    std::vector<SourceSpan> foreignCallbackUseSpans;
     std::vector<SourceSpan> processLaunchUseSpans;
     std::unordered_map<semantic::NodeId, TypeId> nodeTypes;
     std::unordered_map<semantic::SymbolId, TypeId> symbolTypes;
@@ -561,6 +567,7 @@ private:
     std::unordered_map<semantic::NodeId, CollectBlockInfo> collectBlocks;
     std::unordered_map<semantic::NodeId, CollectItemKind> collectItems;
     std::unordered_map<semantic::NodeId, TypeId> layoutIntrinsicTypes;
+    std::unordered_map<semantic::NodeId, semantic::SymbolId> cCallbackTargets;
     std::unordered_set<semantic::NodeId> discardedValues;
     // A validated role-bound collection declaration (decisions 0025, 0026, 0027): its structure role, the type
     // parameters it owns elements of, in declaration order, and the method of each method role the compiler calls.

@@ -67,7 +67,7 @@ void TypeCheckingBuilder::resolveNativeBinding(
             }
             continue;
         }
-        if (name != "c_extern" && name != "c_export" && name != "c_data") {
+        if (name != "c_extern" && name != "c_export" && name != "c_data" && name != "c_callback") {
             report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
                    "unknown annotation '@" + name + "'");
             continue;
@@ -75,6 +75,19 @@ void TypeCheckingBuilder::resolveNativeBinding(
         if (binding.has_value()) {
             report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
                    "a function may have only one C binding annotation");
+            continue;
+        }
+        if (name == "c_callback") {
+            binding = NativeBinding {
+                NativeBindingKind::cCallback,
+                {},
+                attribute.span,
+            };
+            if (!attribute.arguments.empty()) {
+                report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
+                       "@c_callback() takes no arguments",
+                       "write @c_callback() with empty parentheses");
+            }
             continue;
         }
         binding = NativeBinding {
@@ -148,11 +161,15 @@ void TypeCheckingBuilder::resolveNativeBinding(
                "C bindings require an explicitly selected runtime compilation unit");
     }
     const bool importing = binding->kind == NativeBindingKind::cImport;
+    const bool callback = binding->kind == NativeBindingKind::cCallback;
     const bool hasBody = declaration->body != nullptr;
     if ((importing && hasBody) || (!importing && !hasBody)) {
         report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->span,
                importing ? "@c_extern must not have a function body"
-                         : "@c_export requires a function body");
+                         : (callback ? "@c_callback() requires a function body"
+                                     : "@c_export requires a function body"),
+               callback ? std::optional<std::string>("add a function body '{ ... }' to the '@c_callback()' declaration")
+                        : std::nullopt);
     }
     if (declaration->returnType == nullptr) {
         report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->span,
@@ -176,10 +193,11 @@ void TypeCheckingBuilder::resolveNativeBinding(
     const auto* symbol = model->semanticModelValue->symbol(function);
     // Only a core unit (spec 19.4.6) may export the platform's program entry
     // point; every other startup symbol, and every other unit, may not.
-    const bool coreEntry = !importing && isCoreEntrySymbol(binding->symbol) &&
+    const bool coreEntry = binding->kind == NativeBindingKind::cExport &&
+            isCoreEntrySymbol(binding->symbol) &&
             model->semanticModelValue->isCoreSource(declaration->span);
     if ((symbol->isRootModule && symbol->name == "main") ||
-        (!importing && isCEntrySymbol(binding->symbol) && !coreEntry)) {
+        (binding->kind == NativeBindingKind::cExport && isCEntrySymbol(binding->symbol) && !coreEntry)) {
         report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->span,
                "C bindings must not replace a toolchain executable entry point");
     }
@@ -210,16 +228,25 @@ void TypeCheckingBuilder::resolveNativeBinding(
                    "String, [UInt8], [String], [[UInt8]] and initializing String, [UInt8], [String]");
         }
     }
-    // Never marks a C function that does not return (an import such as exit),
-    // or an export that does not (the runtime's panic).
-    if (!isNativeScalar(model->typeContext.type(signature.result)->kind) &&
+    // Never marks a C import or export that does not return; @c_callback() does not admit Never
+    // because C11 _Noreturn is not part of a C function-pointer type (spec 19.11.1).
+    const auto resultKind = model->typeContext.type(signature.result)->kind;
+    if (!isNativeScalar(resultKind) &&
         signature.result != model->typeContext.voidType() &&
-        model->typeContext.type(signature.result)->kind != TypeKind::never) {
+        (callback || resultKind != TypeKind::never)) {
         report(TypeCheckingDiagnosticId::unsupportedNativeSignature,
                declaration->returnType == nullptr ? declaration->span : declaration->returnType->span,
-               "C bindings require a scalar or Void result");
+               callback && resultKind == TypeKind::never
+                       ? "@c_callback() requires a scalar or Void result; 'Never' is not admitted (spec 19.11.1)"
+                       : "C bindings require a scalar or Void result");
     }
-    if (intrinsic::reserved(binding->symbol)) {
+    if (importing && !binding->dataSymbol &&
+        binding->symbol == "joyeer_runtime_foreign_callback_acquire") {
+        // Declaring foreign-callback registration enables foreign OS threads, so System process
+        // launch is forbidden program-wide (spec 19.11.3).
+        model->foreignCallbackUseSpans.push_back(binding->span);
+    }
+    if (!callback && intrinsic::reserved(binding->symbol)) {
         // A reserved symbol names a compiler intrinsic (§19.4.5): it must be
         // a known one, imported, with exactly its signature.
         std::vector<TypeKind> kinds;
@@ -250,7 +277,8 @@ void TypeCheckingBuilder::validateNativeSymbols() {
     std::unordered_set<std::string> conflicting;
     for (const auto& symbol : model->semanticModelValue->symbols()) {
         const auto* binding = model->nativeBinding(symbol.id);
-        if (binding == nullptr) continue;
+        // @c_callback() emits an internal-linkage adapter with no external C symbol (spec 19.11.1).
+        if (binding == nullptr || binding->kind == NativeBindingKind::cCallback) continue;
         const auto [previous, inserted] = declarations.emplace(binding->symbol, symbol.id);
         if (!inserted && model->nativeBinding(previous->second)->dataSymbol != binding->dataSymbol) {
             if (conflicting.insert(binding->symbol).second) {
@@ -356,20 +384,87 @@ TypeId TypeCheckingBuilder::checkCallbackAddress(const syntax::CallExprSyntax::P
     return model->typeContext.intType();
 }
 
+TypeId TypeCheckingBuilder::checkCCallbackAddress(const syntax::CallExprSyntax::Ptr& expression) {
+    const auto error = model->typeContext.errorType();
+    const auto suppressArgs = [&]() {
+        for (const auto& argument : expression->arguments) {
+            if (argument != nullptr) suppressDeferredReferences(argument->value);
+        }
+    };
+    if (!expression->typeArguments.empty()) {
+        report(TypeCheckingDiagnosticId::invalidTypeArgument, expression->span,
+               "'joyeer_intrinsic_c_callback_address' takes no type arguments",
+               "write joyeer_intrinsic_c_callback_address(function: callbackName)");
+        suppressArgs();
+        return error;
+    }
+    if (expression->arguments.size() != 1) {
+        suppressArgs();
+        return error;
+    }
+    checkArgumentAccess(syntax::AccessEffect::borrowing, *expression->arguments.front());
+    auto entry = expression->arguments[0]->value;
+    while (entry != nullptr && entry->kind == syntax::Kind::parenthesizedExpr) {
+        entry = std::static_pointer_cast<syntax::ParenthesizedExprSyntax>(entry)->expression;
+    }
+    if (entry != nullptr) suppressDeferredReferences(entry);
+    const auto named = entry != nullptr &&
+            (entry->kind == syntax::Kind::nameExpr || entry->kind == syntax::Kind::memberExpr)
+            ? model->referencedSymbol(entry) : std::optional<semantic::SymbolId>();
+    const auto* target = named.has_value() ? model->semanticModelValue->symbol(*named) : nullptr;
+    const auto* binding = named.has_value() ? model->nativeBinding(*named) : nullptr;
+    const auto callerModule = model->semanticModelValue->moduleOf(expression->span);
+    if (target == nullptr || target->kind != semantic::SymbolKind::function ||
+        binding == nullptr || binding->kind != NativeBindingKind::cCallback ||
+        model->genericParameters(target->id) != nullptr ||
+        target->moduleId != callerModule) {
+        const bool wrongModule = target != nullptr && target->kind == semantic::SymbolKind::function &&
+                binding != nullptr && binding->kind == NativeBindingKind::cCallback &&
+                target->moduleId != callerModule;
+        report(TypeCheckingDiagnosticId::invalidCCallbackTarget,
+               entry == nullptr ? expression->span : entry->span,
+               wrongModule
+                       ? "'joyeer_intrinsic_c_callback_address' requires a '@c_callback()' function declared in the same module (spec 19.11.2)"
+                       : "'joyeer_intrinsic_c_callback_address' requires a named '@c_callback()' top-level function in the same module (spec 19.11.2)",
+               "annotate a non-generic top-level function in this module with '@c_callback()' and pass its name");
+        return error;
+    }
+    model->cCallbackTargets[*model->semanticModelValue->nodeId(expression)] = target->id;
+    model->foreignCallbackUseSpans.push_back(expression->span);
+    model->nodeTypes[*model->semanticModelValue->nodeId(entry)] = model->typeContext.intType();
+    return model->typeContext.intType();
+}
+
 // `joyeer_intrinsic_size_of<T>()` and the other four layout intrinsics (spec 20.12.5). They exist
 // only in a toolchain-authorized unit; the type argument is recorded for lowering, which
 // substitutes it per instance.
 TypeId TypeCheckingBuilder::checkLayoutIntrinsic(const syntax::CallExprSyntax::Ptr& expression, const semantic::Symbol& target) {
     const auto error = model->typeContext.errorType();
     const auto& name = target.name;
+    const auto suppressCall = [&]() {
+        if (expression->trailingBlock != nullptr) suppressDeferredReferences(expression->trailingBlock);
+        for (const auto& argument : expression->arguments) {
+            if (argument != nullptr) suppressDeferredReferences(argument->value);
+        }
+    };
     if (!model->semanticModelValue->isRuntimeSource(expression->span) &&
         !model->semanticModelValue->isPreludeSource(expression->span)) {
         report(TypeCheckingDiagnosticId::unauthorizedIntrinsic, expression->span,
                "'" + name + "' is available only in a toolchain-authorized runtime unit",
                "write a checked Joyeer wrapper in a unit selected with --runtime-module");
+        suppressCall();
+        return error;
+    }
+    if (expression->trailingBlock != nullptr) {
+        report(TypeCheckingDiagnosticId::unexpectedTrailingBlock,
+               expression->trailingBlock->span,
+               "this call target does not accept a trailing '@collect' block (spec 5.6.2)",
+               "only a function or method whose final parameter is annotated '@collect' accepts a trailing block");
+        suppressCall();
         return error;
     }
     if (name == "joyeer_intrinsic_callback_address") return checkCallbackAddress(expression);
+    if (name == "joyeer_intrinsic_c_callback_address") return checkCCallbackAddress(expression);
     if (expression->typeArguments.size() != 1) {
         report(TypeCheckingDiagnosticId::invalidTypeArgument, expression->span,
                "'" + name + "' takes exactly one explicit type argument",

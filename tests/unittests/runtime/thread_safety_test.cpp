@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -336,6 +337,155 @@ TEST(RuntimeThreadSafetyDeathTest, ANestedPanicInASingleThreadStillExits) {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     // No thread was ever started, so a second panic cannot park: it exits, as it always did.
     EXPECT_EXIT(joyeer_panic("single"), testing::ExitedWithCode(1), "Joyeer runtime error: single");
+}
+
+// ---- Foreign-thread callback registration (spec: 19-c-interop.md §19.11.3) --------------------
+
+TEST_F(RuntimeThreadSafetyTest, ForeignCallbackAcquireReleaseAndLimitAreIndependentOfTasks) {
+    // spec: 19-c-interop.md §19.11.3
+    for (int i = 0; i < 300; ++i) {
+        ASSERT_EQ(joyeer_runtime_foreign_callback_acquire(), 0);
+    }
+    // 300 active foreign callback sources must not consume the 256-task budget.
+    auto threads = makeThreads(4);
+    std::vector<ChurnArgument> args;
+    for (int i = 0; i < 4; ++i) args.push_back({ i, 200 });
+    std::vector<void*> raw;
+    for (auto& a : args) raw.push_back(&a);
+    startAll(threads, churn, raw);
+    joinAll(threads);
+    for (int i = 0; i < 300; ++i) {
+        joyeer_runtime_foreign_callback_release();
+    }
+    EXPECT_EQ(joyeer_runtime_active_allocations(), before);
+}
+
+TEST_F(RuntimeThreadSafetyTest, ForeignCallbackAcquireEnforcesMaxLimit) {
+    // spec: 19-c-interop.md §19.11.3
+    for (int i = 0; i < JOYEER_MAX_FOREIGN_CALLBACKS; ++i) {
+        ASSERT_EQ(joyeer_runtime_foreign_callback_acquire(), 0) << "at " << i;
+    }
+    EXPECT_EQ(joyeer_runtime_foreign_callback_acquire(), JOYEER_FOREIGN_CALLBACK_LIMIT);
+    // Failed acquire must not corrupt the count: releasing all MAX succeeds cleanly.
+    for (int i = 0; i < JOYEER_MAX_FOREIGN_CALLBACKS; ++i) {
+        joyeer_runtime_foreign_callback_release();
+    }
+    ASSERT_EQ(joyeer_runtime_foreign_callback_acquire(), 0);
+    joyeer_runtime_foreign_callback_release();
+}
+
+TEST_F(RuntimeThreadSafetyTest, ForeignOsThreadsAllocateAndPrintSafelyWithoutJoyeerSpawn) {
+    // spec: 19-c-interop.md §19.11.3
+    ASSERT_EQ(joyeer_runtime_foreign_callback_acquire(), 0);
+    constexpr int writers = 4;
+    constexpr int lines = 500;
+    Capture capture;
+    capture.begin();
+    std::vector<std::thread> foreignThreads;
+    for (int index = 0; index < writers; ++index) {
+        foreignThreads.emplace_back([index]() {
+            char line[121];
+            std::memset(line, 'A' + index, 120);
+            for (int n = 0; n < lines; ++n) {
+                void* blk = joyeer_alloc(64);
+                std::memset(blk, index, 64);
+                joyeer_print_string_abi(reinterpret_cast<const uint8_t*>(line), 120);
+                joyeer_free(blk, 64);
+            }
+        });
+    }
+    for (auto& t : foreignThreads) t.join();
+    const std::string output = capture.end();
+    joyeer_runtime_foreign_callback_release();
+
+    ASSERT_EQ(output.size(), static_cast<size_t>(writers) * lines * 121);
+    int counts[writers] = {};
+    for (size_t pos = 0; pos < output.size(); pos += 121) {
+        const char first = output[pos];
+        ASSERT_GE(first, 'A');
+        ASSERT_LT(first, 'A' + writers);
+        for (size_t off = 0; off < 120; ++off) ASSERT_EQ(output[pos + off], first);
+        ASSERT_EQ(output[pos + 120], '\n');
+        ++counts[first - 'A'];
+    }
+    for (const int count : counts) EXPECT_EQ(count, lines);
+    EXPECT_EQ(joyeer_runtime_active_allocations(), before);
+}
+
+TEST(RuntimeThreadSafetyDeathTest, ForeignCallbackReleaseUnderflowPanics) {
+    // spec: 19-c-interop.md §19.11.3
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+            joyeer_runtime_foreign_callback_release(),
+            testing::ExitedWithCode(1),
+            "Joyeer runtime error: foreign callback release underflow");
+}
+
+void parkUntilFlag(void* raw) {
+    auto* stop = static_cast<std::atomic<int>*>(raw);
+    while (stop->load() == 0) {}
+}
+
+TEST(RuntimeThreadSafetyDeathTest, ForeignCallbackUnderflowWithLiveJoyeerThreadPanics) {
+    // spec: 19-c-interop.md §19.11.3
+    // High 32 bits == 0 while low 32 bits == 1.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+            {
+                std::atomic<int> stop { 0 };
+                auto threads = makeThreads(1);
+                if (joyeer_thread_start_abi(&threads[0], parkUntilFlag, &stop) != 0) std::_Exit(2);
+                joyeer_runtime_foreign_callback_release();
+                stop.store(1);
+                joyeer_thread_join_abi(&threads[0]);
+                std::_Exit(3);
+            },
+            testing::ExitedWithCode(1),
+            "Joyeer runtime error: foreign callback release underflow");
+}
+
+TEST_F(RuntimeThreadSafetyTest, PackedSlot11HandlesConcurrentForeignAndJoyeerThreadChurn) {
+    // spec: 19-c-interop.md §19.11.3
+    std::atomic<bool> failed { false };
+    std::vector<std::thread> foreignRacers;
+    for (int i = 0; i < 4; ++i) {
+        foreignRacers.emplace_back([&]() {
+            for (int r = 0; r < 1000; ++r) {
+                if (joyeer_runtime_foreign_callback_acquire() != 0) {
+                    failed.store(true);
+                    return;
+                }
+                joyeer_runtime_foreign_callback_release();
+            }
+        });
+    }
+    for (int round = 0; round < 30; ++round) {
+        auto threads = makeThreads(4);
+        std::vector<ChurnArgument> args;
+        for (int i = 0; i < 4; ++i) args.push_back({ i, 10 });
+        std::vector<void*> raw;
+        for (auto& a : args) raw.push_back(&a);
+        startAll(threads, churn, raw);
+        joinAll(threads);
+    }
+    for (auto& t : foreignRacers) t.join();
+    EXPECT_FALSE(failed.load());
+    EXPECT_EQ(joyeer_runtime_active_allocations(), before);
+}
+
+TEST(RuntimeThreadSafetyDeathTest, ForeignThreadPanicExitsOnceCleanly) {
+    // spec: 19-c-interop.md §19.11.3
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    EXPECT_EXIT(
+            {
+                if (joyeer_runtime_foreign_callback_acquire() != 0) std::_Exit(2);
+                joyeer_print_int(77);
+                std::thread worker([]() { joyeer_panic("foreign boom"); });
+                worker.join();
+                std::_Exit(3);
+            },
+            testing::ExitedWithCode(1),
+            "^Joyeer runtime error: foreign boom\n$");
 }
 
 } // namespace

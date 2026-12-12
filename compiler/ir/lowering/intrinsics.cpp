@@ -35,6 +35,22 @@ std::optional<ir::Value> Builder::lowerLayoutIntrinsic(
         return emitValue(ir::Opcode::pointerToInteger, model->types().intType(), ir::ValueCategory::value,
                          { address.id }, expression->span);
     }
+    if (name == "joyeer_intrinsic_c_callback_address") {
+        const auto target = model->cCallbackTarget(expression);
+        const auto callee = target.has_value() ? demandFunction(*target) : std::optional<ir::FunctionId>();
+        if (!callee.has_value()) {
+            report(DiagnosticId::missingSymbol, expression->span,
+                   "C callback address has no lowered '@c_callback()' function");
+            return std::nullopt;
+        }
+        auto instruction = makeInstruction(ir::Opcode::cCallbackAddress, expression->span);
+        instruction.callee = *callee;
+        instruction.result = makeValue(model->types().intType(), ir::ValueCategory::value);
+        const auto result = *instruction.result;
+        emit(std::move(instruction));
+        recordValue(result, ValueOwnership::trivial);
+        return result;
+    }
     const auto written = model->layoutIntrinsicType(expression);
     if (!written.has_value()) {
         report(DiagnosticId::unsupportedSyntax, expression->span, "'" + name + "' needs one type argument");

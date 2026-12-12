@@ -1,0 +1,26 @@
+// Peer authorized module declaring a private `@c_callback()` with the same
+// Joyeer name as `foreign-callbacks.joyeer` to verify internal linkage and
+// absence of exported C symbols (spec: 19-c-interop.md §19.11.1).
+
+@c_extern(symbol: "cinterop_call_struct_cb", pointer: "record")
+private func callStructCallback(record: [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func addressOf(bytes: inout [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_store_u64")
+private func store64(address: Int, value: UInt64): Void
+
+@c_callback()
+private func onEvent(userData: Int, value: Int): Int {
+    return userData * 10 + value
+}
+
+public func invokePeerCallback(seed: Int): Int {
+    var record: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let base = addressOf(bytes: &record)
+    let fn = joyeer_intrinsic_c_callback_address(function: onEvent)
+    store64(address: base, value: fn &as UInt64)
+    store64(address: base + 8, value: seed &as UInt64)
+    return callStructCallback(record: record)
+}

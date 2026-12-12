@@ -257,6 +257,15 @@ TypeId TypeCheckingBuilder::checkCall(
     }
     if (semanticTarget != nullptr && semanticTarget->kind == semantic::SymbolKind::builtinFunction &&
         intrinsic::isLayoutIntrinsic(semanticTarget->name)) {
+        if (receiverMarker != ReceiverMarker::none) {
+            report(receiverMarker == ReceiverMarker::consume
+                           ? TypeCheckingDiagnosticId::invalidConsumeArgument
+                           : TypeCheckingDiagnosticId::invalidAccessMarker,
+                   expression->callee->span,
+                   receiverMarker == ReceiverMarker::inout
+                           ? "non-mutating call must not use '&' on the receiver"
+                           : "non-consuming call must not use 'consume' on the receiver");
+        }
         return checkLayoutIntrinsic(expression, *semanticTarget);
     }
     if (semanticTarget != nullptr && semanticTarget->kind == semantic::SymbolKind::method) {

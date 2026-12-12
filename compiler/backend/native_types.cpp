@@ -104,7 +104,9 @@ std::vector<Diagnostic> Builder::build() {
         for (const auto& function : source.functions) {
             if (!function.nativeBinding.has_value()) continue;
             const auto& binding = *function.nativeBinding;
-            if (binding.dataSymbol) {
+            if (binding.kind == NativeBindingKind::cCallback) {
+                nativeCallbacks.emplace(function.id, declareNativeCallback(function));
+            } else if (binding.dataSymbol) {
                 declareDataSymbol(binding.symbol);
             } else if (const auto* descriptor = intrinsic::find(binding.symbol); descriptor != nullptr) {
                 if (descriptor->operation == intrinsic::Operation::darwinFcntlInt) declareDarwinFcntl();
@@ -131,9 +133,11 @@ std::vector<Diagnostic> Builder::build() {
         }
         if (diagnostics.empty()) {
             for (const auto& function : source.functions) {
-                if (function.nativeBinding.has_value() &&
-                    function.nativeBinding->kind == NativeBindingKind::cExport) {
+                if (!function.nativeBinding.has_value()) continue;
+                if (function.nativeBinding->kind == NativeBindingKind::cExport) {
                     emitNativeExport(function);
+                } else if (function.nativeBinding->kind == NativeBindingKind::cCallback) {
+                    emitNativeCallback(function);
                 }
             }
             if (!source.isRuntimeObject) emitEntry();
@@ -451,6 +455,38 @@ llvm::Function* Builder::declareNativeFunction(const ir::Function& function) {
     auto* result = unit(function.resultType) ? builder.getVoidTy() : llvmType(function.resultType);
     return declareCFunction(function.nativeBinding->symbol, result, parameters,
             kinds, type(function.resultType).kind);
+}
+
+llvm::Function* Builder::declareNativeCallback(const ir::Function& function) {
+    std::vector<llvm::Type*> parameters;
+    std::vector<typing::TypeKind> kinds;
+    for (const auto& parameter : function.parameters) {
+        parameters.push_back(llvmType(parameter.value.type));
+        kinds.push_back(type(parameter.value.type).kind);
+    }
+    auto* result = unit(function.resultType) ? builder.getVoidTy() : llvmType(function.resultType);
+    const auto resultKind = type(function.resultType).kind;
+    auto* signature = llvm::FunctionType::get(result, parameters, false);
+    const llvm::Triple& target = targetTriple;
+    llvm::AttributeList attributes;
+    const auto returnExtension = cExtension(target, result, typing::isSignedInteger(resultKind));
+    if (returnExtension != llvm::Attribute::None) {
+        attributes = attributes.addRetAttribute(context(), returnExtension);
+    }
+    for (unsigned index = 0; index < parameters.size(); ++index) {
+        const auto extension = cExtension(target, parameters[index], typing::isSignedInteger(kinds[index]));
+        if (extension != llvm::Attribute::None) {
+            attributes = attributes.addParamAttribute(context(), index, extension);
+        }
+    }
+    auto* entry = llvm::Function::Create(
+            signature,
+            llvm::GlobalValue::InternalLinkage,
+            "joyeer.c_callback." + std::to_string(function.id),
+            module());
+    entry->setCallingConv(llvm::CallingConv::C);
+    entry->setAttributes(attributes);
+    return entry;
 }
 
 llvm::Function* Builder::declareDarwinFcntl() {

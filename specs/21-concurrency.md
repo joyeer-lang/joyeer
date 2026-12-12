@@ -50,7 +50,7 @@ The call has type `JoinHandle<R>`, where `R` is the function's result type (`Voi
 The function must be:
 
 - a top-level function (not any method);
-- not `@c_extern` or `@c_export` (§19), and not the root module's `main` (§3.2.6)
+- not `@c_extern`, `@c_export`, `@c_data`, or `@c_callback()` (§19), and not the root module's `main` (§3.2.6)
   (`spawn-target-unsupported`);
 - declared with **exactly one parameter**, and that parameter is `consuming` (§4.2)
   (`spawn-target-parameters`). A `borrowing`, `inout` or `initializing` parameter is rejected because a
@@ -192,7 +192,7 @@ Type checking unless noted.
 | ID | Rejects |
 |---|---|
 | `spawn-target-not-function` | `function:` is not a name that resolves to a function (a variable, an expression) |
-| `spawn-target-unsupported` | the target is a method, `@c_extern`/`@c_export` or `main` |
+| `spawn-target-unsupported` | the target is a method, `@c_extern`/`@c_export`/`@c_data`/`@c_callback()` or `main` |
 | `spawn-target-parameters` | the target does not have exactly one parameter, or it is not `consuming` |
 | `spawn-target-never` | the target returns `Never` |
 | `name-resolution.argument-out-of-order`, `argument-count-mismatch`, `unexpected-argument-label` | wrong labels, order, or a missing or extra argument of `spawn` |
@@ -303,7 +303,7 @@ or reserve a value. Without an intervening receive, a call to `receive()` on
 the selected end does not wait for data or closure. A drained closed channel
 stays ready, so a caller must handle `receive()` returning `.Err(.Closed)`.
 The selection does not promise fairness or an atomic snapshot across queues.
-An invalid count traps, as does a call that would sleep with no unjoined thread.
+An invalid count traps, as does a call that would sleep with no unjoined thread and no active foreign callback source (§19.11.3).
 
 #### 21.9.4 Closing
 
@@ -331,7 +331,7 @@ check at exit reports it; the language does not detect it.
 A program can deadlock: every thread blocked, a cycle of full channels, or a `join` of a task waiting on an
 end the joiner still holds (the sender its loop receives from, or the receiver a blocked producer needs).
 Close that end (by consuming it) before the join. The language does not detect this, with one exception: a
-single-threaded program (no unjoined thread) that would wait traps with `channel deadlock: nothing can
+single-threaded program (no unjoined thread and no active foreign callback source, §19.11.3) that would wait traps with `channel deadlock: nothing can
 wake this thread`. A channel of capacity `n` holds at most `n` values.
 
 #### 21.9.6 Diagnostics

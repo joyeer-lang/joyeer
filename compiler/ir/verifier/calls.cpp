@@ -161,6 +161,39 @@ void FunctionVerifier::verifyFunctionAddress(const InstructionSite& site) {
     }
 }
 
+void FunctionVerifier::verifyCCallbackAddress(const InstructionSite& site) {
+    const auto& block = site.block;
+    const auto& instruction = site.instruction;
+    const auto location = site.location;
+    if (!site.shapeMatches) return;
+    if (site.unauthorized) {
+        report(VerificationErrorId::callMismatch, functionId, block.id, location,
+               "c_callback_address requires runtime authorization");
+        return;
+    }
+    if (!site.knownCallee) {
+        report(VerificationErrorId::invalidReference, functionId, block.id, location,
+               "c_callback_address references an unknown function");
+        return;
+    }
+    const auto& callee = *functions.at(*instruction.callee);
+    const auto* resultType = instruction.result.has_value() &&
+                    types.contains(instruction.result->type)
+            ? types.at(instruction.result->type)
+            : nullptr;
+    if (callee.isExternal || !callee.nativeBinding.has_value() ||
+        callee.nativeBinding->kind != NativeBindingKind::cCallback ||
+        !callee.runtimeContext) {
+        report(VerificationErrorId::callMismatch, functionId, block.id, location,
+               "c_callback_address requires a defined '@c_callback()' function");
+    }
+    if (resultType == nullptr || resultType->kind != typing::TypeKind::integer ||
+        instruction.result->category != ValueCategory::value) {
+        report(VerificationErrorId::typeMismatch, functionId, block.id, location,
+               "c_callback_address must produce an Int value");
+    }
+}
+
 // A call through a function value matches its function type.
 void FunctionVerifier::verifyIndirectCall(const InstructionSite& site) {
     const auto& block = site.block;
