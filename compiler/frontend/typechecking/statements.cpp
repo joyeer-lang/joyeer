@@ -491,7 +491,7 @@ void TypeCheckingBuilder::checkDefaultExpressionAccessibility(
         }
         if (effectiveVisibility == syntax::Visibility::public_) {
             const auto* binding = model->nativeBinding(id);
-            if (binding != nullptr && binding->kind == NativeBindingKind::cImport) {
+            if (binding != nullptr) {
                 report(TypeCheckingDiagnosticId::inaccessibleDefaultExpression, span,
                        "default expression of public " + ownerDescription +
                                " cannot directly call native binding '" + target->name + "'",
@@ -551,7 +551,9 @@ void TypeCheckingBuilder::checkParameterDefaults(
             function->attributes.end(),
             [](const syntax::AttributeSyntax& attr) {
                 return attr.name != nullptr &&
-                        (attr.name->rawValue == "c_extern" || attr.name->rawValue == "c_export");
+                        (attr.name->rawValue == "c_extern" || attr.name->rawValue == "c_export" ||
+                         attr.name->rawValue == "c_callback" || attr.name->rawValue == "c_indirect" ||
+                         attr.name->rawValue == "c_data");
             });
     const bool isNative = model->nativeBinding(functionSymbol) != nullptr || hasNativeAttr;
     const bool isRootMain = !function->isMethod() &&

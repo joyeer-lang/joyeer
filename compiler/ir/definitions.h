@@ -91,6 +91,8 @@ struct StructureDefinition {
     // The method that copies such a struct (a function borrowing its value and returning the struct).
     // Present exactly when the instance is copyable; without it the struct is noncopyable.
     std::optional<FunctionId> copier;
+    // Authorized `@c_struct()` C11 POD aggregate (decision 0052, spec 19.12).
+    bool isCStruct = false;
 };
 
 inline constexpr const char* liveFieldName = "$live";

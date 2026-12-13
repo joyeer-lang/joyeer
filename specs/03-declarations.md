@@ -70,8 +70,9 @@ block           ::= '{' statement* '}'
 `attribute` is defined in [§11](11-annotations.md) and
 [Appendix C](appendix-c-grammar.md).
 The optional body in this production is constrained semantically: only a
-`@c_extern` declaration may omit it, and that declaration must omit it.
-All other functions, including `@c_export`, require a body. The restricted
+`@c_extern`, `@c_data`, or provisional `@c_indirect()` declaration may omit it,
+and those declarations must omit it. All other functions, including `@c_export`
+and `@c_callback()`, require a body. The restricted
 C binding rules, including authorization and explicit result types, are
 specified in [§19](19-c-interop.md), not implied by the grammar alone.
 
@@ -181,7 +182,7 @@ which initializes `self` field-by-field, §3.7).
 A `borrowing` or `consuming` parameter of a function, method, or `init` may
 declare a default expression with `= expression` (§3.2 grammar). Defaults are
 not permitted on `inout` or `initializing` parameters, `subscript` parameters,
-`@c_extern` or `@c_export` declarations (§19.2), `protocol` requirements
+C binding declarations (§19.2), `protocol` requirements
 (§20.2), or the root `main` entry point (§3.2.6). A `borrowing` parameter of
 linear type (§4.1.1) may not declare a default.
 
@@ -200,7 +201,7 @@ connect(host: "localhost", timeout: 5)        // port = 8080
   parameter's declared type as its expected type (without a `consume` marker).
   It may not use `return`, `break`, `continue`, or postfix `?`. Every symbol it
   references must be at least as accessible as the callable's effective
-  visibility (§12.2); a `public` default may not directly call `@c_extern`
+  visibility (§12.2); a `public` default may not directly call C
   bindings or layout intrinsics (§19.1, §20.12.5). Direct or indirect cycles of
   omitted default expressions are compile-time errors.
 - **Call-site matching and evaluation.** Callers may omit any subset of
@@ -242,8 +243,10 @@ statuses observed from other processes.
 
 #### 3.2.7 C binding declarations
 
-`@c_extern(symbol: "...")` and `@c_export(symbol: "...")` attach native
-import/export semantics to the source function signature. Their complete
+`@c_extern(symbol: "...")`, `@c_export(symbol: "...")`, `@c_data(symbol: "...")`,
+provisional `@c_callback()`, and provisional `@c_indirect(...)` attach native
+C ABI semantics to a top-level function signature (and provisional `@c_struct()`
+attaches C11 layout to a top-level `struct`). Their complete
 rules, including body presence, scalar types, labels, symbol identity,
 visibility, diagnostics, and linking responsibilities, are specified in
 [§19](19-c-interop.md). They do not create ordinary bodyless prototypes,
@@ -264,7 +267,7 @@ when:
 
 `@collect` takes no parenthesized arguments (`@collect(...)`, repeated `@collect`,
 or any other `@name` on a parameter is `parser.unsupported-syntax`). It is not
-permitted on non-final parameters, `subscript` parameters, `@c_extern`/`@c_export`
+permitted on non-final parameters, `subscript` parameters, C binding
 declarations (§19.2), root `main` (§3.2.6), `protocol` requirements (§20.2,
 `type-checking.invalid-protocol-member`), struct stored fields, enum payloads,
 or function types (§2.3.1). A protocol conformance witness (§20.3) may declare
@@ -284,7 +287,8 @@ Struct construction uses call syntax `Point(x:1, y:2)`.
 The record-literal form `Point { x:1, y:2 }` is reserved (⏳).
 
 ```
-struct_decl     ::= [ visibility ] 'struct' identifier [ generic_params ]
+struct_decl     ::= attribute* [ visibility ] [ 'linear' ] 'struct' identifier
+                    [ generic_params ]
                     '{' struct_member* '}'
 
 struct_member   ::= binding

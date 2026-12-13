@@ -162,6 +162,23 @@ func planModule(project: borrowing Project, options: borrowing CliOptions,
             &nativeLinkArguments.append(element: "--link-lib")
             &nativeLinkArguments.append(element: library)
         }
+        var seenFrameworks: [String] = []
+        var fwIdx = 0
+        while fwIdx < closure.count {
+            let fwNode = closure[fwIdx]
+            for fw in project.modules[fwNode].spec.nativeFrameworks {
+                var exists = false
+                for seen in seenFrameworks {
+                    if seen == fw { exists = true }
+                }
+                if !exists {
+                    &seenFrameworks.append(element: fw)
+                    &nativeLinkArguments.append(element: "--link-framework")
+                    &nativeLinkArguments.append(element: fw)
+                }
+            }
+            fwIdx = fwIdx + 1
+        }
     }
     return .Ok(BuildPlan(moduleName: name, outputName: project.modules[moduleIndex].spec.output,
         modules: modules, nativeLinkArguments: nativeLinkArguments, profile: profile, native: native,

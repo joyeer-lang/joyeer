@@ -5,10 +5,13 @@ the broader language design. It does not introduce a public pointer or
 general-purpose unsafe system.
 
 **Implementation status:** the authorized native implementation supports
-`@c_extern`, `@c_export`, and `@c_data`, bodyless imports, C-callable scalar
-exports, all §19.4 scalar mappings, restricted buffer imports (§19.4.3), bare
-byte pointers (§19.4.4), compiler intrinsics (§19.4.5), and core-unit rules
-(§19.4.7).
+`@c_extern`, `@c_export`, `@c_data`, and provisional `@c_callback()` (§19.11),
+bodyless imports, C-callable scalar exports, all §19.4 scalar mappings,
+restricted buffer imports (§19.4.3), bare byte pointers (§19.4.4), compiler
+intrinsics (§19.4.5, §19.11.2), core-unit rules (§19.4.7), and runtime
+foreign-thread callback registration (§19.11.3). Provisional `@c_struct()`
+(§19.12) and `@c_indirect()` (§19.13) are specified below and not yet
+implemented.
 The example in §19.2 requires an explicitly authorized compilation context;
 it is not an ordinary application program. Native platform acceptance is
 recorded in the [C binding implementation](../docs/impl/c-interop.md).
@@ -50,16 +53,25 @@ func runtimeIdentity(value: Int): Int {
 | Annotation | Definition provider | Function body |
 |---|---|---|
 | `@c_extern` | A native link input | Must be absent |
-| `@c_export` | The annotated Joyeer function | Required |
+| `@c_export` | The annotated Joyeer function (external C symbol) | Required |
+| `@c_data` | A native data symbol (§19.4.7) | Must be absent |
+| `@c_callback` | The annotated Joyeer function (internal C adapter, provisional, §19.11) | Required |
+| `@c_indirect` | Indirect C call through first `Int` address argument (provisional, §19.13) | Must be absent |
 
-These annotations precede any visibility modifier on a top-level free
-function declaration (§3.2). They are not permitted on methods, initializers,
-accessors, types, fields, or bindings. A declaration may have exactly one C
-binding annotation: repeats and combining the two are errors.
+These function annotations precede any visibility modifier on a top-level free
+function declaration (§3.2). Provisional `@c_struct()` precedes any visibility
+modifier on a top-level `struct` declaration (§19.12). They are not permitted on
+methods, initializers, accessors, enums, protocols, fields, or bindings. A
+declaration may have at most one C binding annotation: repeats and combining any
+two are errors.
 
-Each annotation requires a first named argument, `symbol:`, whose value
-is a nonempty string literal. A `@c_extern` may then add `pointer:` arguments,
-each a string literal naming one of its `[UInt8]` parameters (§19.4.4). Expressions,
+`@c_extern`, `@c_export`, and `@c_data` each require a first named argument,
+`symbol:`, whose value is a nonempty string literal. A `@c_extern` may then add
+`pointer:` arguments, each a string literal naming one of its `[UInt8]`
+parameters (§19.4.4). `@c_callback()` and `@c_struct()` take no arguments
+(§19.11, §19.12). `@c_indirect()` takes no `symbol:` argument and may take
+`pointer:` arguments naming `[UInt8]` parameters after its first parameter
+(§19.13). Expressions,
 inferred names, omitted arguments, duplicate `symbol:` arguments, and other
 arguments, including `abi`, `library`, or a repeated signature, are errors. The decoded symbol must be an ASCII C
 identifier: `[A-Za-z_][A-Za-z0-9_]*`. Embedded NUL, whitespace, and platform
@@ -67,14 +79,17 @@ linker decorations are not allowed.
 
 Parameter types and the result type must be explicit. A unit result may be
 written `: Void` or `: ()`, but it may not be omitted on a C binding. Parameter
-names and labels follow §3.2.1. Scalar parameters use default or explicit
-`borrowing`; imports may also use the buffer access forms in §19.4.3.
+names and labels follow §3.2.1. Scalar and provisional `@c_struct()` (§19.12)
+parameters use default or explicit `borrowing`; `@c_extern` imports and
+provisional `@c_indirect()` calls (§19.13) may also use the buffer access forms
+in §19.4.3 and §19.4.4.
 Defaults for argument values are not admitted. The function must satisfy
-the signature rules in §19.4 and §19.5.
+the signature rules in §19.4, §19.5, §19.12, and §19.13.
 
-A bodyless declaration is valid only with `@c_extern`; an empty `{}` is
-still a body and is invalid on an import. Ordinary functions and
-`@c_export` definitions require bodies. The declaration and attribute
+A bodyless declaration is valid only with `@c_extern`, `@c_data`, or
+provisional `@c_indirect()`; an empty `{}` is
+still a body and is invalid on an import or indirect call. Ordinary functions,
+`@c_export`, and `@c_callback()` definitions require bodies. The declaration and attribute
 productions are consolidated in [Appendix C](appendix-c-grammar.md).
 
 ### 19.3 Source calls and native symbols
@@ -201,10 +216,11 @@ an arbitrary integer truth convention.
 
 #### 19.4.3 Restricted buffer imports
 
-`@c_extern` additionally admits borrowing `String`, `[UInt8]`, `[String]`,
+`@c_extern` (and provisional `@c_indirect()`, §19.13) additionally admits borrowing `String`, `[UInt8]`, `[String]`,
 and `[[UInt8]]`, and initializing `String`, `[UInt8]`, and `[String]`.
 These are explicit adapter conventions, not general C aggregate or pointer
-types. Results and `@c_export` signatures remain scalar/`Void` only.
+types. Results and `@c_export` / `@c_callback()` signatures remain scalar,
+`Void`, or provisional `@c_struct()` (§19.12) only.
 The array forms refer to the `array_type` role and its element type, never to the spelling
 `Array` or to an arbitrary three-word struct. The same identity governs native entry arguments
 `main(args: [String]): Int`, `String.utf8()` and the byte-pointer intrinsic below.
@@ -233,7 +249,7 @@ or general aggregate FFI in this extension.
 
 #### 19.4.4 Bare byte pointers
 
-An import may pass a `[UInt8]` parameter as a bare data pointer, with no count.
+A `@c_extern` import (or provisional `@c_indirect()` call, §19.13) may pass a `[UInt8]` parameter as a bare data pointer, with no count.
 The annotation names it: `@c_extern(symbol: "ReadFile", pointer: "buffer")`
 names the parameter whose label is `buffer`. Each `pointer:` argument names a
 distinct parameter, and the parameter must be a `[UInt8]` that is borrowing or
@@ -306,8 +322,8 @@ function values (§5.6.1).
 | `joyeer_intrinsic_string_count` | `(text: String) -> Int` | The byte count of `text` |
 
 The generic layout intrinsics (`joyeer_intrinsic_size_of`, `_align_of`,
-`_move_in`, `_move_out`, `_destroy_at`, `_stack_slot`, `_needs_destroy`, `_callback_address`) are a separate family: they are not
-`@c_extern` imports and need no declaration (§20.12.5).
+`_move_in`, `_move_out`, `_destroy_at`, `_stack_slot`, `_needs_destroy`, `_callback_address`) and the C-callback address intrinsic (`joyeer_intrinsic_c_callback_address`, §19.11.2) are separate compiler-known families: they are not
+`@c_extern` imports and need no declaration (§20.12.5, §19.11.2).
 
 Non-atomic loads and stores need no alignment. The atomic operations require
 initialized, live, 8-byte-aligned storage, writable for operations that
@@ -332,19 +348,26 @@ so a runtime unit that needs it uses a target-provided native binding.
 
 A **core unit**, selected with `--runtime-core-module <name>` (which implies
 `--runtime-module`), may use only `Bool`, the integer and floating types, `Void`,
-`Never`, function types (§2.3.1) built from those, and top-level scalar
-constants. `String`, arrays, dictionaries,
-`Optional`, `Result` (ordinary prelude enums, §2.4, §2.5), other enums, structs, `print` and string literals (other than as
+`Never`, provisional `@c_struct()` types (§19.12), function types (§2.3.1) built
+from those, and top-level scalar constants. `String`, arrays, dictionaries,
+`Optional`, `Result` (ordinary prelude enums, §2.4, §2.5), other enums,
+non-`@c_struct()` structs, `print` and string literals (other than as
 the argument of the constant-data intrinsic) are reported as
 `type-checking.managed-type-in-core-unit`, because each lowers to a call into the
 runtime that the core unit is itself part of. None of this changes ordinary
 programs.
 
-A C binding in any runtime unit may have the result type `Never`. On an import
+A `@c_extern`, `@c_export`, or provisional `@c_indirect()` binding in any
+runtime unit may have the result type `Never`. On an import or indirect call
 it declares a C function that does not return (`exit`); the call is followed by
-unreachable code and the declaration is `noreturn`. On an export it declares a
+unreachable code and the declaration/call is `noreturn`. On an export it declares a
 Joyeer function that never returns (the runtime's panic); the C-callable entry is
-`noreturn` and does not return even if the body is mis-typed.
+`noreturn` and does not return even if the body is mis-typed. `@c_callback()`
+does not admit `Never` as a result type because C11 `_Noreturn` is not part of a
+C function-pointer type (§19.11.1). Core units may also declare `@c_callback()`
+functions, `@c_struct()` types, and `@c_indirect()` functions (with scalar /
+`@c_struct()` / `Void` / `Never` signatures; managed buffers remain rejected as
+`managed-type-in-core-unit`), and call `joyeer_intrinsic_c_callback_address`.
 
 A **data symbol** is declared with `@c_data(symbol: "name")` on a bodyless
 `func addressName(): Int` with no parameters: the function's value is the address
@@ -369,18 +392,22 @@ Windows.
 All types and parameter effects not admitted by §19.4 are rejected at this
 boundary. In particular:
 
-- `Void` and `Never` parameters have no admitted C representation. `Void` and `Never` are admitted as results (§19.4.7).
+- `Void` and `Never` parameters have no admitted C representation. `Void` is admitted as a result on every C binding; `Never` is admitted as a result on `@c_extern`, `@c_export`, and provisional `@c_indirect()` (§19.4.7, §19.13), not on `@c_callback()` (§19.11.1).
 - `consuming` parameters are not substitutes for ownership transfer, and
   `inout` is admitted only for a `[UInt8]` named by `pointer:` (§19.4.4).
   `initializing` is restricted to §19.4.3's outputs.
-- Other array forms, dictionaries, tuples, ordinary structs and enums,
-  `Optional`, and `Result` have no implicit C ABI representation.
+- Other array forms, dictionaries, tuples, enums, `Optional`, `Result`, and
+  ordinary (non-`@c_struct()`) structs have no implicit C ABI representation.
+  Authorized `@c_struct()` aggregates are admitted by value under provisional
+  §19.12.
 - Neither `T?` nor `Optional<T>` denotes a nullable C value or address.
 - Function values (§5.6.1) use the Joyeer calling convention and are not C
-  function pointers; a function type is not admitted in a C binding. C
-  callbacks, variadic or unprototyped functions, C
-  aggregates by value, unions, bit-fields, `long double`, complex numbers,
-  vectors, and wider integers are not admitted.
+  function pointers; a function type is not admitted in a C binding. General
+  typed C function-pointer parameters, variadic or unprototyped functions,
+  unions, bit-fields, `long double`, complex numbers,
+  vectors, and wider integers are not admitted. Authorized units may instead
+  declare internal C-ABI callbacks (§19.11), by-value C POD structs (§19.12),
+  and typed indirect C calls (§19.13).
 - Native addresses and opaque handles that are actually pointers may not
   be disguised as `Int`, `UInt`, or another integer type. A native API whose
   handle is genuinely an integer may use its exact scalar representation;
@@ -412,11 +439,18 @@ Neither direction permits a C++ exception, `longjmp`, or other nonlocal
 unwinding across Joyeer frames. Recoverable failures use the declared scalar
 protocol and explicit wrappers. A Joyeer panic retains its defined fatal
 behavior; it must not become a fabricated C success value or an exception
-escaping into C. Callbacks and asynchronous retention require separate designs. Entry from a
-foreign thread does too, with one exception: a function the runtime exports as a thread
-trampoline may be entered by a thread the runtime created through its thread API
-([decision 0016](../docs/decisions/0016-thread-primitives.md)). Such a thread may allocate, print and
-panic (decision 0017), and nothing unwinds across the thread boundary.
+escaping into C. Asynchronous retention of managed Joyeer buffers remains
+forbidden (§19.10). Entry from a foreign thread is permitted only under two
+explicit protocols:
+
+1. A function the runtime exports as a thread trampoline may be entered by a
+   thread the runtime created through its thread API
+   ([decision 0016](../docs/decisions/0016-thread-primitives.md)). Such a thread
+   may allocate, print and panic ([decision 0017](../docs/decisions/0017-runtime-thread-safety.md)),
+   and nothing unwinds across the thread boundary.
+2. An authorized `@c_callback()` function may be entered from a foreign OS
+   thread while a runtime foreign-callback registration is active under the
+   provisional rules in §19.11.
 
 The private Windows `System` read queue ([decision 0032](../docs/decisions/0032-tcp-read-queue.md))
 passes addresses of its own fixed native records as scalar arguments to
@@ -438,8 +472,9 @@ and any required archive extraction or dynamic-export policy. Neither
 annotation locates a library, compiles C, imports a header, or adds a native
 dependency to a module manifest.
 
-Toolchains may accept a concrete library artifact or a logical library name
-and search directories. Such inputs are build configuration, not part of a
+Toolchains may accept a concrete library artifact, a logical library name and
+search directories, or platform framework names (such as Darwin Mach-O
+frameworks). Such inputs are build configuration, not part of a
 Joyeer native declaration; they do not grant native-binding authorization.
 
 The selected provider may be static or dynamically linked without changing
@@ -570,7 +605,310 @@ The runtime's existing `Int`-address intrinsics and internal address carriers
 remain exceptions under §19.4.5 and §19.5. They do not introduce address types,
 address-taking or dereference syntax, nullable pointer values, or a public
 `unsafe` block. Neither the no-reference model ([§4.8](04-memory.md#48-no-reference-types))
-nor the rejected C signatures in §19.5 change. Typed C callbacks, cross-thread
-borrows, foreign-thread entry, and retention of managed buffers are not admitted
-by this boundary. The runtime-only callback intrinsics (§19.4.5, §20.12.5) and
-the thread and native-storage exceptions in §19.6 are unchanged.
+nor the rejected C signatures in §19.5 change. Public typed C callbacks,
+cross-thread borrows, and retention of managed buffers are not admitted by this
+boundary. Authorized internal C callbacks and registered foreign-thread entry
+are governed by §19.11. The runtime-only callback intrinsics (§19.4.5, §20.12.5)
+and the thread and native-storage exceptions in §19.6 are unchanged.
+
+### 19.11 C callbacks and foreign-thread entry
+
+> **Provisional:** this section defines authorized C callbacks and
+> foreign-thread re-entry ([decision 0051](../docs/decisions/0051-c-callbacks-and-foreign-threads.md)).
+> Details remain subject to revision before implementation acceptance.
+
+#### 19.11.1 `@c_callback()` declarations
+
+An explicitly authorized native-binding compilation unit (§19.1), including a
+core unit (§19.4.7), may annotate a top-level, non-generic free function with
+`@c_callback()`:
+
+```joyeer
+@c_callback()
+private func onNativeFrame(userData: Int, status: Int32, timestampNs: UInt64): Void {
+    // Runs under the target C calling convention on entry.
+}
+```
+
+Declaration rules:
+
+- `@c_callback()` takes no arguments; any argument is an error
+  (`type-checking.invalid-annotation`).
+- It precedes any visibility modifier, requires a function body, and may not be
+  combined with `@c_extern`, `@c_export`, `@c_data`, or `@c_indirect()`
+  (`type-checking.invalid-annotation`, `type-checking.invalid-native-declaration`).
+  It may be combined with `@platform(...)` in either order (§11.5).
+- It is rejected on methods, initializers, generic functions
+  (`type-checking.generic-native-binding`), and the root executable `main`
+  (§3.2.6, `type-checking.invalid-native-declaration`).
+- Parameter types and the result type must be explicit. Every parameter must
+  use default or explicit `borrowing` access and either a §19.4 parameter
+  scalar representation or a provisional `@c_struct()` (§19.12). The result
+  type must be a §19.4 scalar representation, a provisional `@c_struct()`, or
+  `Void` / `()`. Buffer adapters (§19.4.3), `pointer:` parameters (§19.4.4),
+  `Never` results (`type-checking.unsupported-native-signature`), default
+  parameter values (`type-checking.invalid-default-parameter`), `@collect`
+  parameters (`type-checking.invalid-collect-parameter`), and `inout`,
+  `consuming`, or `initializing` parameters
+  (`type-checking.unsupported-native-signature`) are rejected.
+- The compiler generates a C-ABI entry adapter with **internal linkage** (no
+  exported C symbol and no cross-module symbol collision). Calling the function
+  directly from Joyeer follows ordinary visibility and Joyeer calling rules
+  within authorized native-binding units (§19.1); direct calls from
+  unauthorized units are rejected (`type-checking.unauthorized-native-binding`).
+- A `@c_callback()` function is not a Joyeer function value (§5.6.1,
+  `type-checking.not-a-function-value`) and is not a valid `spawn` target
+  (§21.2.1, `type-checking.spawn-target-unsupported`).
+
+#### 19.11.2 Obtaining a callback address
+
+In an authorized native-binding compilation unit, the compiler-known intrinsic
+`joyeer_intrinsic_c_callback_address(function: target)` returns the `Int`
+address of `target`'s internal C-ABI adapter:
+
+```joyeer
+let fnPtr: Int = joyeer_intrinsic_c_callback_address(function: onNativeFrame)
+```
+
+- `joyeer_intrinsic_c_callback_address` needs no `@c_extern` declaration;
+  declaring `@c_extern(symbol: "joyeer_intrinsic_c_callback_address")` is
+  rejected (§19.4.5). Using it outside an authorized unit is
+  `type-checking.unauthorized-intrinsic`. It is not a function value (§5.6.1).
+  As with other compiler-known intrinsics, a local or module declaration of the
+  same name shadows it.
+- `function:` must be a direct named reference (an identifier, optionally
+  parenthesized) resolving to a visible `@c_callback()` function declared in
+  the **same compilation unit** (same module). Variables, ordinary functions,
+  `@c_extern`, `@c_export`, `@c_data`, `@c_indirect()`, methods, generic
+  functions, and `@c_callback()` functions from another module are rejected
+  (`type-checking.invalid-c-callback-target`). Restricting the target to the
+  same module preserves true internal linkage under both whole-program and
+  separate-object compilation.
+- Calling `joyeer_intrinsic_c_callback_address(function: target)` inside a
+  generic function in an authorized unit is valid (its target is non-generic
+  and its result is `Int`).
+- The returned `Int` address may be passed as a scalar argument to `@c_extern`
+  or written into a native C structure laid out in a `[UInt8]` buffer (§19.4.4,
+  §19.10).
+- Without a C header importer, the compiler verifies that `target` is a valid
+  `@c_callback()` adapter, but cannot verify that the receiving C API's
+  expected function-pointer prototype matches `target`'s signature; the binding
+  author remains responsible for exact ABI agreement.
+
+#### 19.11.3 Foreign-thread entry and runtime registration
+
+A `@c_callback()` may be invoked synchronously on the calling Joyeer thread, or
+asynchronously on a foreign OS thread created by native code or an OS framework
+(for example, a media encoder thread, dispatch queue, or threadpool worker),
+subject to the following protocol:
+
+1. **Registration before publication.** Before publishing a `@c_callback()`
+   address to any native API that may invoke it from a foreign thread, the
+   binding must call `joyeer_runtime_foreign_callback_acquire(): Int`
+   (`int64_t joyeer_runtime_foreign_callback_acquire(void)` in
+   `joyeer/runtime.h`). It atomically registers an active foreign callback
+   source (enabling runtime locks even without `spawn`, independent of the
+   256-task limit in §21.5) and returns `0` on success or
+   `JOYEER_FOREIGN_CALLBACK_LIMIT` (`-1073741824`) if
+   `JOYEER_MAX_FOREIGN_CALLBACKS` (`65536`) sources are already active. A
+   failed `acquire` does not increment the count and must not be followed by
+   `release`. A purely synchronous callback guaranteed to execute only on the
+   calling Joyeer thread before the native call returns does not require
+   registration.
+2. **Synchronous drain before release.** After unregistering the callback and
+   synchronously waiting until no further callback invocation can run on any
+   foreign thread, the binding must call
+   `joyeer_runtime_foreign_callback_release(): Void`
+   (`void joyeer_runtime_foreign_callback_release(void)`). Calling `release`
+   when no foreign callback source is active panics
+   (`foreign callback release underflow`). Checked wrappers must pair `acquire`
+   and `release` in a noncopyable `deinit` resource owner (§19.10). Because a
+   struct's `deinit` runs before its stored fields are destroyed (§4.7), storing
+   a small noncopyable registration guard as a field ensures native callbacks
+   are stopped and drained in the owner's `deinit` before the guard calls
+   `release`:
+
+   ```joyeer
+   private struct ForeignCallbackGuard {
+       private var active: Bool
+       deinit() {
+           if self.active {
+               nativeForeignCallbackRelease()
+               &self.active = false
+           }
+       }
+   }
+   ```
+
+3. **Process exit invariant.** Every acquired foreign callback source must be
+   released before `main` returns. If any source remains active at process
+   exit, the runtime writes
+   `Joyeer runtime error: N foreign callback source(s) not released` to
+   standard error and exits with status 1 before finalizing the
+   allocation-balance check.
+4. **Permitted operations on a foreign thread.** While a foreign callback
+   source is active, an ordinary foreign OS thread running inside a
+   `@c_callback()` may execute checked Joyeer code, allocate and free managed
+   values, write to standard output via `print`, synchronize through
+   thread-safe native or runtime primitives (including waking a Joyeer thread
+   waiting on a channel, §21.9.3), and trigger `panic`. Concurrent invocations
+   of the same `@c_callback()` on multiple foreign OS threads are permitted by
+   the runtime; synchronizing access to shared `userData` state is the binding
+   author's responsibility. A panic follows the first-panic-wins protocol
+   ([decision 0017](../docs/decisions/0017-runtime-thread-safety.md)): it flushes
+   once, parks concurrent threads at runtime locks, and exits with status 1
+   without unwinding across C frames.
+5. **Prohibited contexts and unwinding.**
+   - Entry from an asynchronous POSIX signal handler or equivalent interrupt
+     context is not permitted.
+   - No C++ exception, Objective-C exception, or `longjmp` may unwind into or
+     out of a `@c_callback()` frame.
+   - Managed Joyeer buffers (`pointer:` or §19.4.3 borrows) must never be
+     retained for asynchronous callback access (§19.10). Callback state crosses
+     via scalar context parameters (such as an opaque generational handle or
+     separately owned native record).
+6. **Process launch restriction.** A program (root module and all source
+   dependencies, regardless of reachability or generic instantiation) that uses
+   `joyeer_intrinsic_c_callback_address` or declares/calls a
+   `@c_extern(symbol: "joyeer_runtime_foreign_callback_acquire")` binding
+   cannot call or take a function value of `System.runProcess` or
+   `System.startProcess`
+   (`semantic-analysis.run-process-with-foreign-callbacks`), matching the
+   multi-threaded process-launch restriction of `spawn` (§21.6). If a program
+   uses both `spawn` and foreign callbacks, `run-process-with-tasks` is
+   reported once per process-launch use.
+
+### 19.12 C structs (`@c_struct()`)
+
+> **Provisional:** this section defines authorized by-value C POD structs
+> ([decision 0052](../docs/decisions/0052-c-structs-indirect-calls-and-frameworks.md)).
+> Details remain subject to revision before implementation acceptance.
+
+An explicitly authorized native-binding compilation unit (§19.1), including a
+core unit (§19.4.7), may annotate a top-level `struct` declaration with
+`@c_struct()`:
+
+```joyeer
+@c_struct()
+public struct CGPoint {
+    public let x: Double
+    public let y: Double
+}
+
+@c_struct()
+public struct CGSize {
+    public let width: Double
+    public let height: Double
+}
+
+@c_struct()
+public struct CGRect {
+    public let origin: CGPoint
+    public let size: CGSize
+}
+```
+
+Declaration and layout rules:
+
+- `@c_struct()` takes no arguments (`type-checking.invalid-annotation`) and
+  precedes any visibility modifier on a top-level `struct` declaration.
+  Repeating `@c_struct()`, combining it with `@platform(...)` or any other
+  annotation, or placing `@c_struct()` on a function (or a function C
+  annotation on a `struct`) is rejected (`type-checking.invalid-annotation`).
+- Authorization: declaring `@c_struct()` outside an explicitly authorized
+  native-binding unit is `type-checking.unauthorized-native-binding`.
+- Restrictions: a `@c_struct()` must be non-generic
+  (`type-checking.generic-native-binding`), non-`linear`, must not declare
+  `deinit`, and must declare at least one stored field
+  (`type-checking.invalid-native-declaration`).
+- Field types: every stored field (whether `let` or `var`, `private`,
+  `internal`, or `public`) must have either a §19.4 parameter-admitted C scalar
+  type (`Bool`, `Int8`, `UInt8`, `Int16`, `UInt16`, `Int32`, `UInt32`, `Int64`,
+  `Int`, `UInt64`, `UInt`, `Float`, `Double`) or another `@c_struct()` type
+  (recursively acyclic). `Void` / `()`, `String`, `[T]`, `Dict`, `Optional`,
+  `Result`, enums, function values, and non-`@c_struct()` structs are rejected
+  (`type-checking.unsupported-native-signature`); `Never` fields remain
+  `type-checking.never-field-type` and recursive layouts remain
+  `type-checking.expanding-generic-recursion`.
+- Layout: all stored fields (including `private` and `internal` fields) are
+  laid out in declaration order using standard C11 natural alignment, interior
+  padding, and tail padding to the struct's alignment. `Bool` fields cross C
+  boundaries as C11 `_Bool` (1 byte, normalized to `0` or `1`).
+- Ordinary Joyeer use: outside C boundaries, a `@c_struct()` is an ordinary
+  copyable Joyeer `struct`. It may be `public`, have methods, conform to
+  `Equatable`, and be constructed, copied, mutated, stored in arrays, and sent
+  through `spawn`/channels by unauthorized modules without granting native-
+  binding authorization.
+- C ABI admissibility: a `@c_struct()` is admitted as a `borrowing` parameter
+  and as a result on `@c_extern`, `@c_export`, `@c_callback()`, and
+  `@c_indirect()`. `inout`, `consuming`, `initializing`, and `pointer:` are not
+  admitted on `@c_struct()` parameters
+  (`type-checking.unsupported-native-signature`). The backend lowers each
+  `@c_struct()` parameter and result according to the target platform's C11
+  struct calling convention (ARM64 AAPCS64 HFA / <=16B GP / >16B indirect &
+  `sret`; Linux x86-64 SysV AMD64 eightbyte classification / `byval` & `sret`;
+  Windows x64 power-of-two 1/2/4/8B GP / indirect & `sret`).
+- Symbol compatibility (§19.3): repeated declarations of one C symbol agree on
+  a `@c_struct()` position when both sides are `@c_struct()` types with
+  identical flattened `(native scalar representation, byte offset)` sequences,
+  total byte size, and alignment (`type-checking.conflicting-native-symbol`
+  otherwise).
+
+### 19.13 Indirect C calls (`@c_indirect()`)
+
+> **Provisional:** this section defines authorized typed indirect C calls
+> ([decision 0052](../docs/decisions/0052-c-structs-indirect-calls-and-frameworks.md)).
+> Details remain subject to revision before implementation acceptance.
+
+An explicitly authorized native-binding compilation unit (§19.1), including a
+core unit (§19.4.7), may declare a top-level, non-generic, bodyless free
+function with `@c_indirect()`:
+
+```joyeer
+@c_indirect()
+private func msgSendRect(fn: Int, receiver: Int, selector: Int): CGRect
+```
+
+Declaration and call rules:
+
+- `@c_indirect()` precedes any visibility modifier, must not have a body
+  (`type-checking.invalid-native-declaration`), is rejected on root `main`
+  (`type-checking.invalid-native-declaration`) and generic functions
+  (`type-checking.generic-native-binding`), and may not be combined with
+  `@c_extern`, `@c_export`, `@c_data`, or `@c_callback()`
+  (`type-checking.invalid-annotation`). It may be combined with
+  `@platform(...)` in either order (§11.5).
+- Arguments on `@c_indirect()`: no `symbol:` argument is allowed. Optional
+  `pointer: "label"` arguments may name distinct borrowing or `inout` `[UInt8]`
+  parameters (§19.4.4) after the first parameter. Any other argument, unknown
+  parameter label, or duplicate `pointer:` is `type-checking.invalid-annotation`.
+- First parameter: a `@c_indirect()` function must declare at least one
+  parameter (`type-checking.invalid-native-declaration`). The first parameter
+  may have any source label, must have `borrowing` access and exact type `Int`
+  (the C function pointer address), and must not be named by `pointer:`
+  (`type-checking.unsupported-native-signature`). A single-parameter
+  `@c_indirect()` calls a fixed zero-argument C11 `(void)` prototype.
+- Remaining parameters and result: all parameters after the first and the
+  explicit result type obey the exact admissibility rules of `@c_extern`
+  (§19.4 scalars, §19.4.3/§19.4.4 buffers/bare byte pointers, §19.12
+  `@c_struct()` by value, and scalar / `@c_struct()` / `Void` / `Never`
+  results; `@c_indirect()` always invokes a fixed-prototype, non-variadic C
+  function with no default promotions). Default parameter values
+  (`type-checking.invalid-default-parameter`) and `@collect`
+  (`type-checking.invalid-collect-parameter`) are rejected.
+- Authorization and usage: declarations and direct calls are permitted only in
+  authorized units (`type-checking.unauthorized-native-binding`), and calling
+  a `@c_indirect()` inside a `public` default expression is rejected
+  (`type-checking.inaccessible-default-expression`). A `@c_indirect()`
+  declaration is not a Joyeer function value (§5.6.1,
+  `type-checking.not-a-function-value`), is not a valid `spawn` target
+  (§21.2.1, `type-checking.spawn-target-unsupported`), is not a valid
+  `joyeer_intrinsic_c_callback_address` target (§19.11.2,
+  `type-checking.invalid-c-callback-target`), and does not participate in
+  §19.3's external C symbol table.
+- Runtime semantics: arguments evaluate left-to-right (§5.6). If the first
+  argument (`fn`) is `0`, the program traps (`null C function pointer`) before
+  performing any C jump. Otherwise, the backend calls `fn` directly using the
+  target's C calling convention with the remaining arguments and returns the C
+  result. The binding author remains responsible for ensuring `fn` points to a
+  compatible C function.

@@ -164,6 +164,7 @@ std::string dump(const Module& module) {
         if (structure->role == StructureRole::dict) out << " role=dict";
         if (structure->role == StructureRole::dictEntry) out << " role=dict_entry";
         if (structure->copier.has_value()) out << " copier=@" << *structure->copier;
+        if (structure->isCStruct) out << " c_struct";
         out << '\n';
     }
     for (const auto* enumeration : sortedEnumerations) {
@@ -247,9 +248,15 @@ std::string dump(const Module& module) {
         }
         out << ") -> " << typeName(types, function.resultType);
         if (function.nativeBinding.has_value()) {
-            out << (function.nativeBinding->kind == NativeBindingKind::cImport
-                            ? " c_import \"" : " c_export \"")
-                << escape(function.nativeBinding->symbol) << '"';
+            if (function.nativeBinding->kind == NativeBindingKind::cCallback) {
+                out << " c_callback";
+            } else if (function.nativeBinding->kind == NativeBindingKind::cIndirect) {
+                out << " c_indirect";
+            } else {
+                out << (function.nativeBinding->kind == NativeBindingKind::cImport
+                                ? " c_import \"" : " c_export \"")
+                    << escape(function.nativeBinding->symbol) << '"';
+            }
             for (const auto pointer : function.nativeBinding->pointerParameters) out << " pointer#" << pointer;
         }
         if (function.isExternal) {
@@ -307,6 +314,7 @@ std::string dump(const Module& module) {
                         out << " in type " << instruction.integerValue;
                         break;
                     case Opcode::functionAddress:
+                    case Opcode::cCallbackAddress:
                         out << " @" << instruction.callee.value_or(invalidFunctionId);
                         break;
                     case Opcode::callIndirect:

@@ -244,10 +244,19 @@ private:
         bool valid = true;
         const syntax::AttributeSyntax* binding = nullptr;
         bool importing = false;
+        bool callback = false;
+        bool indirect = false;
         for (const auto& attribute : function.attributes) {
             if (isPlatformAttribute(attribute)) continue;
             const auto name = attribute.name == nullptr ? std::string() : attribute.name->rawValue;
-            if (name != "c_extern" && name != "c_export" && name != "c_data") {
+            if (name == "c_struct") {
+                report(PlatformDiagnosticId::invalidAnnotation, attribute.span,
+                       "@c_struct() is only valid on top-level struct declarations (spec 19.12)");
+                valid = false;
+                continue;
+            }
+            if (name != "c_extern" && name != "c_export" && name != "c_data" &&
+                name != "c_callback" && name != "c_indirect") {
                 report(PlatformDiagnosticId::invalidAnnotation, attribute.span,
                        "unknown annotation '@" + name + "'");
                 valid = false;
@@ -260,14 +269,38 @@ private:
                 continue;
             }
             binding = &attribute;
-            importing = name != "c_export";
-            valid = checkSymbolArgument(attribute) && valid;
+            callback = name == "c_callback";
+            indirect = name == "c_indirect";
+            importing = name == "c_extern" || name == "c_data" || indirect;
+            if (callback) {
+                if (!attribute.arguments.empty()) {
+                    report(PlatformDiagnosticId::invalidAnnotation, attribute.span,
+                           "@c_callback() takes no arguments",
+                           "write @c_callback() with empty parentheses");
+                    valid = false;
+                }
+            } else if (indirect) {
+                for (const auto& extra : attribute.arguments) {
+                    const auto literal = extra->value != nullptr && extra->value->kind == syntax::Kind::literalExpr
+                            ? std::static_pointer_cast<syntax::LiteralExprSyntax>(extra->value)
+                            : nullptr;
+                    if (extra->label == nullptr || extra->label->rawValue != "pointer" ||
+                        extra->accessMarker != nullptr || literal == nullptr ||
+                        literal->literal == nullptr || literal->literal->kind != stringLiteral) {
+                        report(PlatformDiagnosticId::invalidAnnotation, extra->span,
+                               "@c_indirect() accepts only optional 'pointer:' parameter label string literals");
+                        valid = false;
+                    }
+                }
+            } else {
+                valid = checkSymbolArgument(attribute) && valid;
+            }
         }
         if (binding == nullptr) {
             if (function.body == nullptr) {
                 report(PlatformDiagnosticId::invalidAnnotation, function.span,
-                       "a function without a body must carry @c_extern",
-                       "add a body, or @c_extern(symbol: \"...\") to import a native function");
+                       "a function without a body must carry @c_extern, @c_data, or @c_indirect()",
+                       "add a body, or @c_extern(symbol: \"...\") / @c_indirect() for a native declaration");
                 valid = false;
             }
             return valid;
@@ -279,8 +312,18 @@ private:
         }
         if ((importing && function.body != nullptr) || (!importing && function.body == nullptr)) {
             report(PlatformDiagnosticId::invalidAnnotation, function.span,
-                   importing ? "@c_extern must not have a function body"
-                             : "@c_export requires a function body");
+                   importing ? (indirect ? "@c_indirect() must not have a function body"
+                                         : "@c_extern must not have a function body")
+                             : (callback ? "@c_callback() requires a function body"
+                                         : "@c_export requires a function body"),
+                   callback ? std::string("add a function body '{ ... }' to the '@c_callback()' declaration")
+                            : std::string());
+            valid = false;
+        }
+        if (indirect && function.parameters.empty()) {
+            report(PlatformDiagnosticId::invalidAnnotation, function.span,
+                   "@c_indirect() requires a first 'borrowing Int' function-pointer parameter (spec 19.13)",
+                   "add a leading 'borrowing Int' parameter for the C function pointer address");
             valid = false;
         }
         if (function.returnType == nullptr) {

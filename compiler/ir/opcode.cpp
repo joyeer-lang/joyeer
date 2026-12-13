@@ -101,6 +101,7 @@ constexpr std::array descriptors {
     runtimeOnly(value(Opcode::typeHelper, "type_helper", 0, I::type, M::typeHelperKind)),
     runtimeOnly(effect(Opcode::trapIf, "trap_if", 1, I::message)),
     runtimeOnly(value(Opcode::slotAddress, "slot_address", 2, I::type)),
+    runtimeOnly(value(Opcode::cCallbackAddress, "c_callback_address", 0)),
     runtimeOnly(value(Opcode::stackBlock, "stack_block", 1, I::type)),
 };
 

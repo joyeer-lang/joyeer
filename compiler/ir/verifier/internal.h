@@ -240,6 +240,7 @@ private:
     // calls.cpp
     void verifyCall(const InstructionSite& site);
     void verifyFunctionAddress(const InstructionSite& site);
+    void verifyCCallbackAddress(const InstructionSite& site);
     void verifyIndirectCall(const InstructionSite& site);
 
     // capabilities.cpp

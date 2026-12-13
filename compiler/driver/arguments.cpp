@@ -304,7 +304,8 @@ void CommandLineArguments::parse(std::vector<std::string>& arguments) {
                 nativeLibraries.push_back(path);
                 nativeLinkInputs.emplace_back(std::move(path));
             }
-        } else if (parseOptions && (*iterator == "--link-lib" || *iterator == "--link-path")) {
+        } else if (parseOptions && (*iterator == "--link-lib" || *iterator == "--link-path" ||
+                                    *iterator == "--link-framework")) {
             const auto option = *iterator++;
             if (iterator == arguments.end() || iterator->empty() || iterator->starts_with('-')) {
                 diagnostics->reportDiagnostic(ErrorLevel::failure, "driver.native-library-error",
@@ -319,6 +320,13 @@ void CommandLineArguments::parse(std::vector<std::string>& arguments) {
                             "--link-lib requires a logical name starting with an ASCII letter or digit");
                 } else {
                     nativeLinkInputs.emplace_back(*iterator);
+                }
+            } else if (option == "--link-framework") {
+                if (!joyeer::isNativeFrameworkName(*iterator)) {
+                    diagnostics->reportDiagnostic(ErrorLevel::failure, "driver.native-library-error",
+                            "--link-framework requires a Darwin framework name without '.framework' (for example 'Foundation')");
+                } else {
+                    nativeFrameworks.push_back(*iterator);
                 }
             } else {
                 std::filesystem::path path;
@@ -568,10 +576,17 @@ void CommandLineArguments::parse(std::vector<std::string>& arguments) {
                 "--link-library is not supported with --emit-object");
     }
     if (outputMode != OutputMode::executable &&
-        (!nativeSearchPaths.empty() || std::any_of(nativeLinkInputs.begin(), nativeLinkInputs.end(),
-                [](const auto& input) { return std::holds_alternative<std::string>(input); }))) {
+        (!nativeSearchPaths.empty() || !nativeFrameworks.empty() ||
+         std::any_of(nativeLinkInputs.begin(), nativeLinkInputs.end(),
+                 [](const auto& input) { return std::holds_alternative<std::string>(input); }))) {
         diagnostics->reportDiagnostic(ErrorLevel::failure, "driver.native-library-error",
-                "--link-lib and --link-path require executable output (-o)");
+                "--link-lib, --link-path, and --link-framework require executable output (-o)");
+    }
+    if (!nativeFrameworks.empty() &&
+        targetPlatform != joyeer::semantic::TargetPlatform::macos &&
+        targetPlatform != joyeer::semantic::TargetPlatform::ios) {
+        diagnostics->reportDiagnostic(ErrorLevel::failure, "driver.native-library-error",
+                "--link-framework is supported only on Darwin targets");
     }
     for (const auto& directory : nativeSearchPaths) {
         std::error_code error;
@@ -661,6 +676,7 @@ void CommandLineArguments::printUsage() {
     std::cout << "  --link-library <file> link an explicit native library in supplied order (repeatable)" << std::endl;
     std::cout << "  --link-lib <name> link a native library by logical name (repeatable, requires -o)" << std::endl;
     std::cout << "  --link-path <dir> search a native library directory (repeatable, requires -o)" << std::endl;
+    std::cout << "  --link-framework <name> link a Darwin framework (repeatable, requires -o)" << std::endl;
     std::cout << "  --sysroot <dir>      toolchain root whose lib/ holds the standard modules (default: the compiler's directory)" << std::endl;
     std::cout << "  --print-sysroot      print the toolchain root and exit" << std::endl;
     std::cout << "  --no-stdlib          do not resolve imports from the toolchain's standard modules" << std::endl;

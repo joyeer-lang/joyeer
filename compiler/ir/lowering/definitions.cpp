@@ -130,6 +130,7 @@ void Builder::collectStructure(
             : libraryRole == semantic::LibraryRole::dictType ? ir::StructureRole::dict
             : libraryRole == semantic::LibraryRole::dictEntry ? ir::StructureRole::dictEntry
                                                               : ir::StructureRole::none;
+    structure.isCStruct = !instance.has_value() && model->isCStructSymbol(*symbol);
     if (declaration->deinitializer != nullptr && structure.role == ir::StructureRole::none) {
         // See ir::StructureDefinition::deinitializer: the live flag is always last.
         structure.fields.push_back(ir::FieldDefinition {

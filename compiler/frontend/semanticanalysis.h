@@ -27,6 +27,7 @@ enum class DiagnosticId {
     consumeOfLinearElement,
     linearResultDropped,
     runProcessWithTasks,
+    runProcessWithForeignCallbacks,
     unusedBinding,
 };
 
