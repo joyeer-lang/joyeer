@@ -45,6 +45,11 @@ set(JOYEER_RUNTIME_CHANNELS_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/core/channels.joyeer"
 )
 
+# Foreign-thread C callback registration is a sixth object, linked only when referenced (decision 0051).
+set(JOYEER_RUNTIME_FOREIGN_CALLBACKS_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/foreign_callbacks.joyeer"
+)
+
 # Compiles Joyeer sources as one runtime core module into OBJECT. Optimized in
 # every configuration except Debug, which keeps full debug information so a crash
 # inside the runtime shows Joyeer frames.
@@ -85,6 +90,10 @@ set(JOYEER_RUNTIME_CHANNELS_OBJECT
         "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/runtime-channels${CMAKE_C_OUTPUT_EXTENSION}")
 joyeer_runtime_core_object("${JOYEER_RUNTIME_CHANNELS_OBJECT}" runtime.channels
         "Compiling the Joyeer runtime channels" ${JOYEER_RUNTIME_CHANNELS_SOURCES})
+set(JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT
+        "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/runtime-foreign-callbacks${CMAKE_C_OUTPUT_EXTENSION}")
+joyeer_runtime_core_object("${JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT}" runtime.foreign_callbacks
+        "Compiling the Joyeer runtime foreign callbacks" ${JOYEER_RUNTIME_FOREIGN_CALLBACKS_SOURCES})
 
 # The archive holds only these Joyeer objects, so the target needs its linker
 # language named (tests/unittests/runtime checks the members).
@@ -94,6 +103,7 @@ add_library(JoyeerRuntime STATIC
         "${JOYEER_RUNTIME_MAIN_OBJECT}"
         "${JOYEER_RUNTIME_THREADS_OBJECT}"
         "${JOYEER_RUNTIME_CHANNELS_OBJECT}"
+        "${JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT}"
 )
 if(JOYEER_WINDOWS_ARCH STREQUAL "arm64")
     set(memory_object "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/runtime-memory-windows-arm64${CMAKE_C_OUTPUT_EXTENSION}")
@@ -110,7 +120,8 @@ set_target_properties(JoyeerRuntime PROPERTIES
         JOYEER_ENTRY_OBJECT "${JOYEER_RUNTIME_ENTRY_OBJECT}"
         JOYEER_MAIN_OBJECT "${JOYEER_RUNTIME_MAIN_OBJECT}"
         JOYEER_THREADS_OBJECT "${JOYEER_RUNTIME_THREADS_OBJECT}"
-        JOYEER_CHANNELS_OBJECT "${JOYEER_RUNTIME_CHANNELS_OBJECT}")
+        JOYEER_CHANNELS_OBJECT "${JOYEER_RUNTIME_CHANNELS_OBJECT}"
+        JOYEER_FOREIGN_CALLBACKS_OBJECT "${JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT}")
 set_target_properties(JoyeerRuntime PROPERTIES LINKER_LANGUAGE C)
 
 if(JOYEER_SANITIZE_RUNTIME)
@@ -149,13 +160,15 @@ if(JOYEER_BUILD_IOS_RUNTIME)
         set(entry_obj "${ios_dir}/runtime-entry.o")
         set(threads_obj "${ios_dir}/runtime-threads.o")
         set(channels_obj "${ios_dir}/runtime-channels.o")
+        set(foreign_callbacks_obj "${ios_dir}/runtime-foreign-callbacks.o")
         set(archive_path "${JOYEER_LIB_OUTPUT_INTDIR}/${OUTPUT_NAME}")
 
         foreach(spec
                 "core;runtime.core;${core_obj};JOYEER_RUNTIME_CORE_SOURCES"
                 "entry;runtime.entry;${entry_obj};JOYEER_RUNTIME_ENTRY_SOURCES"
                 "threads;runtime.threads;${threads_obj};JOYEER_RUNTIME_THREADS_SOURCES"
-                "channels;runtime.channels;${channels_obj};JOYEER_RUNTIME_CHANNELS_SOURCES")
+                "channels;runtime.channels;${channels_obj};JOYEER_RUNTIME_CHANNELS_SOURCES"
+                "foreign-callbacks;runtime.foreign_callbacks;${foreign_callbacks_obj};JOYEER_RUNTIME_FOREIGN_CALLBACKS_SOURCES")
             list(GET spec 0 part_name)
             list(GET spec 1 module_name)
             list(GET spec 2 obj_path)
@@ -181,8 +194,8 @@ if(JOYEER_BUILD_IOS_RUNTIME)
                 COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/lib"
                 COMMAND "${CMAKE_COMMAND}" -E rm -f "${archive_path}"
                 COMMAND "${CMAKE_AR}" rcs "${archive_path}"
-                        "${core_obj}" "${entry_obj}" "${threads_obj}" "${channels_obj}"
-                DEPENDS "${core_obj}" "${entry_obj}" "${threads_obj}" "${channels_obj}"
+                        "${core_obj}" "${entry_obj}" "${threads_obj}" "${channels_obj}" "${foreign_callbacks_obj}"
+                DEPENDS "${core_obj}" "${entry_obj}" "${threads_obj}" "${channels_obj}" "${foreign_callbacks_obj}"
                 COMMENT "Archiving ${OUTPUT_NAME} (${TRIPLE})"
                 VERBATIM)
         add_custom_target(${TARGET_NAME} ALL DEPENDS "${archive_path}")
@@ -191,7 +204,8 @@ if(JOYEER_BUILD_IOS_RUNTIME)
                 JOYEER_IOS_CORE_OBJECT "${core_obj}"
                 JOYEER_IOS_ENTRY_OBJECT "${entry_obj}"
                 JOYEER_IOS_THREADS_OBJECT "${threads_obj}"
-                JOYEER_IOS_CHANNELS_OBJECT "${channels_obj}")
+                JOYEER_IOS_CHANNELS_OBJECT "${channels_obj}"
+                JOYEER_IOS_FOREIGN_CALLBACKS_OBJECT "${foreign_callbacks_obj}")
     endfunction()
 
     joyeer_ios_runtime_archive(JoyeerRuntimeIOS "libJoyeerRuntime-ios.a"

@@ -85,7 +85,8 @@ private:
         const auto* signature = symbol.has_value() ? model->callable(*symbol) : nullptr;
         if (signature == nullptr) return;
         const auto* binding = model->nativeBinding(*symbol);
-        if (binding != nullptr && binding->kind == NativeBindingKind::cImport) return;
+        if (binding != nullptr &&
+            (binding->kind == NativeBindingKind::cImport || binding->kind == NativeBindingKind::cIndirect)) return;
         for (const auto& parameter : declaration->parameters) {
             if (parameter != nullptr && parameter->defaultValue != nullptr) {
                 (void) analyzeExpression(parameter->defaultValue);
@@ -475,7 +476,8 @@ private:
         linearParameters.clear();
         const auto function = model->semanticModel()->declaredSymbol(declaration);
         const auto* binding = function.has_value() ? model->nativeBinding(*function) : nullptr;
-        if (binding != nullptr && binding->kind == NativeBindingKind::cImport) return;
+        if (binding != nullptr &&
+            (binding->kind == NativeBindingKind::cImport || binding->kind == NativeBindingKind::cIndirect)) return;
         for (const auto& parameter : declaration->parameters) {
             if (parameter == nullptr || parameter->defaultValue == nullptr) continue;
             InitializationState defaultState;
@@ -2296,6 +2298,16 @@ Result Analyzer::analyze(const typing::TypeCheckedModel::Ptr& model) const {
                 std::string("this program also calls spawn; start child processes from a program that does not use tasks"),
             });
         }
+    } else if (!model->foreignCallbackUses().empty()) {
+        for (const auto& span : model->processLaunchUses()) {
+            result.diagnostics.push_back(Diagnostic {
+                DiagnosticId::runProcessWithForeignCallbacks,
+                Severity::error,
+                span,
+                "System process launch cannot be used in a program that uses C callbacks or foreign-thread registration",
+                std::string("start child processes from a program that does not register foreign C callbacks (spec 19.11.3)"),
+            });
+        }
     }
     return result;
 }
@@ -2326,6 +2338,8 @@ const char* diagnosticName(DiagnosticId id) {
             return "semantic-analysis.linear-result-dropped";
         case DiagnosticId::runProcessWithTasks:
             return "semantic-analysis.run-process-with-tasks";
+        case DiagnosticId::runProcessWithForeignCallbacks:
+            return "semantic-analysis.run-process-with-foreign-callbacks";
         case DiagnosticId::unusedBinding: return "semantic-analysis.unused-binding";
     }
     return "semantic-analysis.unknown";

@@ -2,6 +2,7 @@
 #include "compiler/frontend/lexparser.h"
 #include "compiler/frontend/nameresolution.h"
 #include "compiler/frontend/parser.h"
+#include "compiler/frontend/platform.h"
 #include "compiler/frontend/semanticanalysis.h"
 #include "compiler/frontend/typechecking.h"
 #include "compiler/ir/irlowering.h"
@@ -1541,6 +1542,1058 @@ func run(): String {
     const auto text = joyeer::ir::dump(decoded);
     EXPECT_NE(text.find("function_address"), std::string::npos);
     EXPECT_NE(text.find("call_indirect"), std::string::npos);
+}
+
+// ---- @c_callback() and joyeer_intrinsic_c_callback_address (spec: 19-c-interop.md §19.11) ----
+
+TEST_F(CInteropTest, AcceptsValidCCallbacksAndAddressIntrinsic) {
+    // spec: 19-c-interop.md §19.11.1
+    // spec: 19-c-interop.md §19.11.2
+    check(R"(
+@c_callback()
+private func onEvent(userData: Int, flag: Bool, code: Int8, scale: Float, ts: Double): UInt16 {
+    if flag { return 1 }
+    return 0
+}
+@c_callback()
+public func onEmpty(): () {}
+func takeAddresses(): Int {
+    let a = joyeer_intrinsic_c_callback_address(function: onEvent)
+    let b = joyeer_intrinsic_c_callback_address(function: (onEmpty))
+    let c = onEvent(userData: 1, flag: true, code: 2, scale: 1.5, ts: 2.5)
+    return a + b + (c as Int)
+}
+func genericCaller<T: Copyable>(x: T): Int {
+    return joyeer_intrinsic_c_callback_address(function: onEvent)
+}
+)");
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    // Core units may also declare @c_callback() and take its address (spec §19.4.7).
+    checkModules({{"runtime.core", {parse(R"(
+@c_callback()
+private func coreCb(value: Int): Void {}
+func addr(): Int { return joyeer_intrinsic_c_callback_address(function: coreCb) }
+)")}, true, true}});
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+}
+
+TEST_F(CInteropTest, RejectsInvalidCCallbackDeclarationsAndSignatures) {
+    // spec: 19-c-interop.md §19.11.1
+    check("@c_callback()\nfunc cb(): Void {}\n", false);
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedNativeBinding));
+
+    for (const auto& sourceText : std::vector<std::string> {
+            "@c_callback(symbol: \"cb\")\nfunc cb(): Void {}\n",
+            "@c_callback(1)\nfunc cb(): Void {}\n",
+            "@c_callback()\n@c_callback()\nfunc cb(): Void {}\n",
+            "@c_callback()\n@c_export(symbol: \"cb\")\nfunc cb(): Void {}\n",
+            "@c_callback()\n@c_extern(symbol: \"cb\")\nfunc cb(): Void\n",
+            "@c_callback()\n@c_data(symbol: \"cb\")\nfunc cb(): Int\n",
+        }) {
+        check(sourceText);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidAnnotation)) << sourceText;
+    }
+
+    for (const auto& sourceText : std::vector<std::string> {
+            "@c_callback()\nfunc cb(): Void\n",
+            "@c_callback()\nfunc cb() {}\n",
+            "@c_callback()\nfunc main(): Void {}\n",
+        }) {
+        check(sourceText);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidNativeDeclaration)) << sourceText;
+    }
+
+    check("@c_callback()\nfunc cb<T>(x: Int): Void {}\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::genericNativeBinding));
+
+    for (const auto& sourceText : std::vector<std::string> {
+            "@c_callback()\nfunc cb(s: String): Void {}\n",
+            "@c_callback()\nfunc cb(b: [UInt8]): Void {}\n",
+            "@c_callback()\nfunc cb(x: inout Int): Void {}\n",
+            "@c_callback()\nfunc cb(x: consuming Int): Void {}\n",
+            "@c_callback()\nfunc cb(x: initializing Int): Void { &x = 0 }\n",
+            "@c_callback()\nfunc cb(): Never { while true {} }\n",
+            "@c_callback()\nfunc cb(): String { return \"\" }\n",
+        }) {
+        check(sourceText);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature)) << sourceText;
+    }
+
+    check("@c_callback()\nfunc cb(x: Int = 1): Void {}\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidDefaultParameter));
+
+    check("@c_callback()\nfunc cb(@collect items: [Int]): Void {}\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidCollectParameter));
+}
+
+TEST_F(CInteropTest, RejectsCCallbackAsFunctionValueUnauthorizedCallOrSpawnTarget) {
+    // spec: 05-expressions.md §5.6.1
+    // spec: 19-c-interop.md §19.11.1
+    check(R"(
+@c_callback()
+private func cb(x: Int): Int { return x }
+func use(): (Int): Int { return cb }
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::notAFunctionValue));
+
+    check("func use() { let f = joyeer_intrinsic_c_callback_address }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::notAFunctionValue));
+
+    const auto hal = parse(R"(
+@c_callback()
+public func cb(x: Int): Int { return x }
+)", 1);
+    checkModules({
+        {"app", {parse("import hal\nfunc main() { let v = hal.cb(x: 1)\n print(value: v) }\n")}, false},
+        {"hal", {hal}, true},
+    });
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedNativeBinding));
+}
+
+TEST_F(CInteropTest, ValidatesCCallbackAddressIntrinsicTargetsAndAuthorization) {
+    // spec: 19-c-interop.md §19.11.2
+    check("func ordinary(): Void {}\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: ordinary) }\n", false);
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedIntrinsic));
+
+    check("@c_extern(symbol: \"joyeer_intrinsic_c_callback_address\")\nfunc f(function: Int): Int\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidNativeDeclaration));
+
+    for (const auto& sourceText : std::vector<std::string> {
+            "func ordinary(x: Int): Void {}\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: ordinary) }\n",
+            "@c_extern(symbol: \"ext\")\nfunc ext(x: Int): Void\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: ext) }\n",
+            "@c_export(symbol: \"exp\")\nfunc exp(x: Int): Void {}\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: exp) }\n",
+            "@c_data(symbol: \"dat\")\nfunc dat(): Int\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: dat) }\n",
+            "func f(x: Int): Int { return joyeer_intrinsic_c_callback_address(function: x) }\n",
+            "func g<T>(x: T): Void {}\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: g) }\n",
+        }) {
+        check(sourceText);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidCCallbackTarget)) << sourceText;
+    }
+
+    // Cross-module @c_callback() target is rejected (same-module only for internal linkage).
+    const auto otherHal = parse("@c_callback()\npublic func cb(x: Int): Void {}\n", 1);
+    checkModules({
+        {"hal.a", {parse("import hal.b\nfunc f(): Int { return joyeer_intrinsic_c_callback_address(function: hal.b.cb) }\n")}, true},
+        {"hal.b", {otherHal}, true},
+    });
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidCCallbackTarget));
+}
+
+TEST_F(CInteropTest, PlatformSelectionChecksCCallbackOnUnselectedVariants) {
+    // spec: 11-annotations.md §11.5
+    // spec: 19-c-interop.md §19.11.1
+    auto valid = parse(R"(
+@platform(macos)
+@c_callback()
+private func onTick(x: Int): Void {}
+
+@c_callback()
+@platform(linux)
+private func onTick(x: Int): Void {}
+)");
+    const auto ok = joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {valid}, true}}, joyeer::semantic::TargetPlatform::macos);
+    EXPECT_TRUE(ok.empty()) << joyeer::semantic::dump(ok);
+
+    auto badArg = parse(R"(
+@platform(linux)
+@c_callback(symbol: "bad")
+private func onTick(x: Int): Void {}
+)");
+    const auto errArg = joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {badArg}, true}}, joyeer::semantic::TargetPlatform::macos);
+    EXPECT_FALSE(errArg.empty());
+
+    auto badNoBody = parse(R"(
+@platform(linux)
+@c_callback()
+private func onTick(x: Int): Void
+)");
+    const auto errNoBody = joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {badNoBody}, true}}, joyeer::semantic::TargetPlatform::macos);
+    EXPECT_FALSE(errNoBody.empty());
+
+    auto badUnauth = parse(R"(
+@platform(linux)
+@c_callback()
+private func onTick(x: Int): Void {}
+)");
+    const auto errUnauth = joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {badUnauth}, false}}, joyeer::semantic::TargetPlatform::macos);
+    EXPECT_FALSE(errUnauth.empty());
+}
+
+TEST_F(CInteropTest, RejectsSystemProcessLaunchWithForeignCallbacks) {
+    // spec: 19-c-interop.md §19.11.3
+    const auto fakeSystem = parse(R"(
+public func runProcess(value: Int): Int { return value }
+public func startProcess(value: Int): Int { return value }
+)", 1);
+    const auto halWithIntrinsic = parse(R"(
+@c_callback()
+private func cb(x: Int): Void {}
+public func unusedHelper<T>(x: T): Int {
+    return joyeer_intrinsic_c_callback_address(function: cb)
+}
+)", 2);
+    const auto app = parse(R"(
+import System
+import hal
+func main() {
+    let a = System.runProcess(value: 1)
+    let f = System.startProcess
+    let b = f(2)
+    print(value: a + b)
+}
+)", 0);
+    checkModules({
+        {"app", {app}, false},
+        {"System", {fakeSystem}, false},
+        {"hal", {halWithIntrinsic}, true},
+    });
+    ASSERT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+    const auto analysis = joyeer::analysis::Analyzer().analyze(checking.model);
+    EXPECT_FALSE(analysis.succeeded());
+    const auto text = joyeer::analysis::dump(analysis.diagnostics);
+    EXPECT_NE(text.find("semantic-analysis.run-process-with-foreign-callbacks"), std::string::npos) << text;
+
+    // Also triggered by declaring @c_extern(symbol: "joyeer_runtime_foreign_callback_acquire").
+    const auto halWithAcquire = parse(R"(
+@c_extern(symbol: "joyeer_runtime_foreign_callback_acquire")
+private func acquireForeign(): Int
+public func noop() {}
+)", 3);
+    checkModules({
+        {"app", {parse("import System\nimport hal\nfunc main() { let a = System.runProcess(value: 1)\n print(value: a) }\n", 0)}, false},
+        {"System", {fakeSystem}, false},
+        {"hal", {halWithAcquire}, true},
+    });
+    ASSERT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+    const auto analysis2 = joyeer::analysis::Analyzer().analyze(checking.model);
+    EXPECT_FALSE(analysis2.succeeded());
+    EXPECT_NE(joyeer::analysis::dump(analysis2.diagnostics).find(
+            "semantic-analysis.run-process-with-foreign-callbacks"), std::string::npos);
+}
+
+TEST_F(CInteropTest, LowersVerifiesAndEmitsInternalCCallbackAdapters) {
+    // spec: 19-c-interop.md §19.11.1
+    // spec: 19-c-interop.md §19.11.2
+    ASSERT_NO_FATAL_FAILURE(lower(R"(
+@c_callback()
+private func onSample(flag: Bool, small: Int8, value: Float): Int16 {
+    if flag { return small as Int16 }
+    return 0
+}
+func callbackPtr(): Int {
+    return joyeer_intrinsic_c_callback_address(function: onSample)
+}
+)"));
+    joyeer::llvmbackend::wire::Writer writer;
+    writer(*module);
+    joyeer::ir::Module decoded;
+    joyeer::llvmbackend::wire::Reader reader(writer.bytes);
+    reader(decoded);
+    ASSERT_TRUE(reader.succeeded());
+    EXPECT_EQ(joyeer::ir::dump(decoded), joyeer::ir::dump(*module));
+    EXPECT_NE(joyeer::ir::dump(decoded).find("c_callback"), std::string::npos);
+    EXPECT_NE(joyeer::ir::dump(decoded).find("c_callback_address"), std::string::npos);
+    ASSERT_TRUE(joyeer::ir::Verifier().verify(decoded).succeeded());
+
+    joyeer::llvmbackend::EmitOptions options;
+    options.emitLineTables = true;
+    options.emitVariables = true;
+    const auto emitted = joyeer::llvmbackend::Emitter().emit(decoded, options);
+    ASSERT_TRUE(emitted.succeeded()) << joyeer::llvmbackend::dump(emitted.diagnostics);
+    EXPECT_NE(emitted.text.find("define internal "), std::string::npos);
+    EXPECT_NE(emitted.text.find("@joyeer.c_callback."), std::string::npos);
+    EXPECT_NE(emitted.text.find("ptrtoint ptr @joyeer.c_callback."), std::string::npos);
+    EXPECT_EQ(emitted.text.find("@onSample("), std::string::npos);
+
+    // Negative verifier checks on tampered cCallback IR.
+    auto badSymbol = decoded;
+    auto& cb = *std::find_if(badSymbol.functions.begin(), badSymbol.functions.end(),
+            [](const auto& f) { return f.name == "onSample"; });
+    cb.nativeBinding->symbol = "not_empty";
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badSymbol).succeeded());
+
+    auto badContext = decoded;
+    auto& cb2 = *std::find_if(badContext.functions.begin(), badContext.functions.end(),
+            [](const auto& f) { return f.name == "onSample"; });
+    cb2.runtimeContext = false;
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badContext).succeeded());
+
+    auto badTarget = decoded;
+    auto& ptrFn = *std::find_if(badTarget.functions.begin(), badTarget.functions.end(),
+            [](const auto& f) { return f.name == "callbackPtr"; });
+    for (auto& block : ptrFn.blocks) {
+        for (auto& inst : block.instructions) {
+            if (inst.opcode == joyeer::ir::Opcode::cCallbackAddress) {
+                inst.callee = ptrFn.id;
+            }
+        }
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badTarget).succeeded());
+}
+
+TEST_F(CInteropTest, FrontendRejectsCCallbackEdgeCasesAndPreservesDeferredRefs) {
+    // spec: 19-c-interop.md §19.11.1
+    // spec: 19-c-interop.md §19.11.2
+    // spec: 19-c-interop.md §19.11.3
+    // 1. Public default expressions (param and struct field) cannot call a public @c_callback().
+    const auto halDefault = parse(R"(
+@c_callback()
+public func cb(x: Int): Int { return x + 1 }
+public func helper(v: Int = cb(x: 1)): Int { return v }
+public struct Cfg { public var v: Int = cb(x: 1) }
+)", 1);
+    checkModules({{"hal", {halDefault}, true}});
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::inaccessibleDefaultExpression));
+
+    // 2. Trailing block and stray receiver markers on joyeer_intrinsic_c_callback_address.
+    check(R"(
+struct S { var x: Int }
+@c_callback()
+private func cb(x: Int): Void {}
+func bad(s: S): Int {
+    return joyeer_intrinsic_c_callback_address(function: cb) { s.x }
+}
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unexpectedTrailingBlock));
+    EXPECT_FALSE(has(joyeer::typing::TypeCheckingDiagnosticId::unresolvedReference));
+
+    check(R"(
+@c_callback()
+private func cb(x: Int): Void {}
+func bad(): Int {
+    return &joyeer_intrinsic_c_callback_address(function: cb)
+}
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidAccessMarker));
+
+    // 3. Deferred-reference arguments on invalid/unauthorized calls do not leak internal unresolved-reference.
+    check("struct S { var x: Int }\nfunc main() {\n  let s = S(x: 1)\n  let a = joyeer_intrinsic_c_callback_address(function: s.x)\n  print(value: a)\n}\n", false);
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedIntrinsic));
+    EXPECT_FALSE(has(joyeer::typing::TypeCheckingDiagnosticId::unresolvedReference));
+
+    check("struct Inner { var x: Int }\nstruct Outer { var inner: Inner }\nfunc bad(o: Outer): Int { return joyeer_intrinsic_c_callback_address(function: o.inner.x) }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidCCallbackTarget));
+    EXPECT_FALSE(has(joyeer::typing::TypeCheckingDiagnosticId::unresolvedReference));
+
+    check("struct S { var x: Int }\nfunc bad(s: S): Int { return joyeer_intrinsic_c_callback_address<Int>(function: s.x) }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidTypeArgument));
+    EXPECT_FALSE(has(joyeer::typing::TypeCheckingDiagnosticId::unresolvedReference));
+
+    // 4. Shadowing joyeer_intrinsic_c_callback_address with an ordinary function works and does not block runProcess.
+    const auto fakeSystem = parse("public func runProcess(value: Int): Int { return value }\n", 1);
+    const auto shadowApp = parse(R"(
+import System
+func joyeer_intrinsic_c_callback_address(function: Int): Int { return function }
+func main() {
+    let a = joyeer_intrinsic_c_callback_address(function: 1)
+    let b = System.runProcess(value: a)
+    print(value: b)
+}
+)", 0);
+    checkModules({{"app", {shadowApp}, false}, {"System", {fakeSystem}, false}});
+    ASSERT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+    EXPECT_TRUE(joyeer::analysis::Analyzer().analyze(checking.model).succeeded());
+
+    // 5. Declaring @c_callback() without taking its address or acquiring does NOT block System.runProcess.
+    const auto unusedCbHal = parse("@c_callback()\npublic func cb(x: Int): Int { return x }\n", 2);
+    checkModules({
+        {"app", {parse("import System\nimport hal\nfunc main() { print(value: System.runProcess(value: 1)) }\n", 0)}, false},
+        {"System", {fakeSystem}, false},
+        {"hal", {unusedCbHal}, true},
+    });
+    ASSERT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+    EXPECT_TRUE(joyeer::analysis::Analyzer().analyze(checking.model).succeeded());
+
+    // 6. Multi-file same-module internal @c_callback() and authorized cross-module direct call succeed.
+    const auto f1 = parse("@c_callback()\ninternal func sharedCb(x: Int): Int { return x }\n", 0);
+    const auto f2 = parse("func addr(): Int { return joyeer_intrinsic_c_callback_address(function: sharedCb) }\n", 1);
+    checkModules({{"hal.multi", {f1, f2}, true}});
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    const auto otherHal = parse("@c_callback()\npublic func pubCb(x: Int): Int { return x + 1 }\n", 1);
+    checkModules({
+        {"hal.a", {parse("import hal.b\nfunc f(): Int { return hal.b.pubCb(x: 1) }\n", 0)}, true},
+        {"hal.b", {otherHal}, true},
+    });
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    // 7. Semantic analysis runs on @c_callback() bodies (missing return).
+    check("@c_callback()\nprivate func badBody(flag: Bool): Int { if flag { return 1 } }\n");
+    ASSERT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+    EXPECT_FALSE(joyeer::analysis::Analyzer().analyze(checking.model).succeeded());
+
+    // 8. Core unit rejects managed types inside a @c_callback() body.
+    checkModules({{"runtime.core", {parse("@c_callback()\nprivate func badCore(x: Int): Void { print(value: x) }\n")}, true, true}});
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::managedTypeInCoreUnit));
+}
+
+TEST_F(CInteropTest, VerifierRejectsAllMalformedCCallbackAndCCallbackAddressIR) {
+    // spec: 19-c-interop.md §19.11.1
+    // spec: 19-c-interop.md §19.11.2
+    // All 14 negative verifier rules for cCallback and cCallbackAddress.
+    ASSERT_NO_FATAL_FAILURE(lower(R"(
+@c_extern(symbol: "ext_fn")
+func extFn(x: Int): Int
+@c_export(symbol: "exp_fn")
+func expFn(x: Int): Int { return x }
+@c_callback()
+private func cb(x: Int): Int { return x }
+func ordinary(x: Int): Int { return x }
+func getAddr(flag: Bool): Int {
+    let y = cb(x: 1)
+    if flag { return joyeer_intrinsic_c_callback_address(function: cb) + y }
+    return ordinary(x: y)
+}
+func stringHelper(s: String): Void {}
+@c_extern(symbol: "exit_never")
+func neverHelper(): Never
+)"));
+    ASSERT_TRUE(joyeer::ir::Verifier().verify(*module).succeeded());
+
+    const auto findFn = [](joyeer::ir::Module& m, const std::string& name) -> joyeer::ir::Function& {
+        auto it = std::find_if(m.functions.begin(), m.functions.end(),
+                [&](const auto& f) { return f.name == name; });
+        EXPECT_NE(it, m.functions.end()) << name;
+        return *it;
+    };
+    const auto findType = [&](joyeer::typing::TypeKind kind) -> joyeer::ir::TypeId {
+        for (const auto& t : module->types) {
+            if (t.kind == kind) return t.id;
+        }
+        return joyeer::typing::invalidTypeId;
+    };
+    const auto stringType = findType(joyeer::typing::TypeKind::string);
+    const auto neverType = findType(joyeer::typing::TypeKind::never);
+    const auto boolType = findType(joyeer::typing::TypeKind::boolean);
+    ASSERT_NE(stringType, joyeer::typing::invalidTypeId);
+    ASSERT_NE(neverType, joyeer::typing::invalidTypeId);
+    ASSERT_NE(boolType, joyeer::typing::invalidTypeId);
+
+    // 1. cCallback with isExternal = true
+    {
+        auto m = *module;
+        auto& f = findFn(m, "cb");
+        f.isExternal = true;
+        f.blocks.clear();
+        f.debugScope.reset();
+        f.entryDebugVariableBindings.clear();
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 2. cCallback with Never resultType
+    {
+        auto m = *module;
+        auto& f = findFn(m, "cb");
+        f.resultType = neverType;
+        f.returnsValue = false;
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 3. cCallback with dataSymbol = true
+    {
+        auto m = *module;
+        findFn(m, "cb").nativeBinding->dataSymbol = true;
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 4. cCallback with non-empty pointerParameters
+    {
+        auto m = *module;
+        findFn(m, "cb").nativeBinding->pointerParameters = {0};
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 5. cCallback with non-scalar parameter or mutable/consuming/initializing parameter
+    {
+        auto m = *module;
+        findFn(m, "cb").parameters[0].value.type = stringType;
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    {
+        auto m = *module;
+        auto& p = findFn(m, "cb").parameters[0];
+        p.isConsuming = true;
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 6. cCallback on root main
+    {
+        auto m = *module;
+        auto& f = findFn(m, "cb");
+        f.isRootModule = true;
+        f.name = "main";
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 7. Out-of-range NativeBindingKind
+    {
+        auto m = *module;
+        findFn(m, "cb").nativeBinding->kind = static_cast<joyeer::NativeBindingKind>(9);
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 8. cCallbackAddress in unauthorized caller (runtimeContext = false)
+    {
+        auto m = *module;
+        findFn(m, "getAddr").runtimeContext = false;
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 9. cCallbackAddress targeting cExport and cImport
+    for (const auto* targetName : {"expFn", "extFn"}) {
+        auto m = *module;
+        const auto targetId = findFn(m, targetName).id;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.callee = targetId;
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded()) << targetName;
+    }
+    // 10. cCallbackAddress with missing or unknown callee
+    for (const auto badCallee : std::vector<std::optional<joyeer::ir::FunctionId>> { std::nullopt, 999999u }) {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.callee = badCallee;
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 11. cCallbackAddress with non-Int result type or address category
+    {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.result->type = boolType;
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) {
+                    i.result->category = joyeer::ir::ValueCategory::address;
+                }
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 12. cCallbackAddress with unexpected operand, target, missing result, or non-zero modifier
+    {
+        auto m = *module;
+        const auto paramVal = findFn(m, "getAddr").parameters[0].value.id;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.operands.push_back(paramVal);
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    {
+        auto m = *module;
+        const auto entryBlock = findFn(m, "getAddr").entry;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.targets.push_back(entryBlock);
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.result.reset();
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) i.modifier = 1;
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 13. functionAddress targeting a cCallback function
+    {
+        auto m = *module;
+        for (auto& b : findFn(m, "getAddr").blocks) {
+            for (auto& i : b.instructions) {
+                if (i.opcode == joyeer::ir::Opcode::cCallbackAddress) {
+                    i.opcode = joyeer::ir::Opcode::functionAddress;
+                }
+            }
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+    // 14. Direct call to a cCallback function from an unauthorized caller
+    {
+        auto m = *module;
+        auto& caller = findFn(m, "getAddr");
+        caller.runtimeContext = false;
+        for (auto& b : caller.blocks) {
+            b.instructions.erase(
+                    std::remove_if(b.instructions.begin(), b.instructions.end(),
+                            [](const auto& i) { return i.opcode == joyeer::ir::Opcode::cCallbackAddress; }),
+                    b.instructions.end());
+        }
+        EXPECT_FALSE(joyeer::ir::Verifier().verify(m).succeeded());
+    }
+}
+
+// ---- @c_struct() and @c_indirect() (spec: 19-c-interop.md §19.12, §19.13) ----
+
+TEST_F(CInteropTest, AcceptsValidCStructsAndIndirectCalls) {
+    // spec: 19-c-interop.md §19.12
+    // spec: 19-c-interop.md §19.13
+    check(R"(
+@c_extern(symbol: "forward_rect")
+private func forwardRect(r: CGRect): CGRect
+
+@c_struct()
+public struct CGPoint {
+    public let x: Double
+    public let y: Double
+}
+
+@c_struct()
+public struct CGSize {
+    public var width: Double
+    private var height: Double
+}
+
+@c_struct()
+public struct CGRect {
+    public let origin: CGPoint
+    public let size: CGSize
+}
+
+@c_struct()
+public struct MixedPod {
+    public let flag: Bool
+    public let code: Int32
+    public let tiny: UInt8
+}
+
+@c_indirect()
+private func callZero(fn: Int): Int32
+
+@c_indirect(pointer: "buf")
+private func callPtr(target: Int, buf: inout [UInt8], rect: CGRect): CGRect
+
+@c_callback()
+private func onRect(r: CGRect, m: MixedPod): CGPoint {
+    return r.origin
+}
+
+@c_export(symbol: "export_rect")
+private func exportRect(r: CGRect): CGRect {
+    return forwardRect(r: r)
+}
+
+func drive(fn0: Int, fn1: Int, r: CGRect): CGPoint {
+    let _code = callZero(fn: fn0)
+    var b: [UInt8] = [1, 2]
+    let r2 = callPtr(target: fn1, buf: &b, rect: r)
+    let _cb = joyeer_intrinsic_c_callback_address(function: onRect)
+    return r2.origin
+}
+)");
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    // Core unit admits @c_struct() and scalar/@c_struct() @c_indirect() (spec §19.4.7).
+    checkModules({{"runtime.core", {parse(R"(
+@c_struct()
+public struct Pair {
+    public let a: Int
+    public let b: Int32
+}
+@c_indirect()
+private func invokePair(fn: Int, p: Pair): Pair
+func run(fn: Int, p: Pair): Pair { return invokePair(fn: fn, p: p) }
+)")}, true, true}});
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    // Ordinary unauthorized module can use a public @c_struct() as an ordinary value type.
+    const auto hal = parse(R"(
+@c_struct()
+public struct Pt {
+    public let x: Double
+    public let y: Double
+}
+extension Pt: Equatable {}
+)", 1);
+    checkModules({
+        {"app", {parse("import hal\nfunc main() {\n  let a = hal.Pt(x: 1.0, y: 2.0)\n  let b = a\n  if a == b { print(value: 1) }\n}\n", 0)}, false},
+        {"hal", {hal}, true},
+    });
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+}
+
+TEST_F(CInteropTest, RejectsInvalidCStructDeclarationsAndFieldTypes) {
+    // spec: 19-c-interop.md §19.12
+    check("@c_struct()\nstruct S { let x: Int }\n", false);
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedNativeBinding));
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_struct(x: 1)\nstruct S { let x: Int }\n",
+            "@c_struct()\n@c_struct()\nstruct S { let x: Int }\n",
+            "@platform(macos)\n@c_struct()\nstruct S { let x: Int }\n",
+            "@c_struct()\nfunc f(): Void {}\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidAnnotation)) << src;
+    }
+
+    check("@c_struct()\nstruct G<T> { let x: Int }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::genericNativeBinding));
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_struct()\nstruct Empty {}\n",
+            "@c_struct()\nstruct WithDeinit { let x: Int\n deinit() {} }\n",
+            "@c_struct()\nlinear struct Lin { let x: Int }\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidNativeDeclaration)) << src;
+    }
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_struct()\nstruct S { let v: Void }\n",
+            "@c_struct()\nstruct S { let s: String }\n",
+            "@c_struct()\nstruct S { let b: [UInt8] }\n",
+            "@c_struct()\nstruct S { let o: Int? }\n",
+            "struct Plain { let x: Int }\n@c_struct()\nstruct S { let p: Plain }\n",
+            "enum E { A }\n@c_struct()\nstruct S { let e: E }\n",
+            "@c_struct()\nstruct S { let f: (Int): Int }\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature)) << src;
+    }
+
+    // Structural C-layout symbol compatibility: matching offsets pass; different offsets/padding fail.
+    check(R"(
+@c_struct()
+struct A {
+    let x: Int
+    let y: Double
+}
+@c_struct()
+struct B {
+    let p: Int64
+    let q: Double
+}
+@c_extern(symbol: "shared_struct_fn")
+func f1(v: A): A
+@c_extern(symbol: "shared_struct_fn")
+func f2(v: B): B
+)");
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    check(R"(
+@c_struct()
+struct Inner {
+    let a: Int32
+    let b: UInt8
+}
+@c_struct()
+struct Outer1 {
+    let i: Inner
+    let c: UInt8
+}
+@c_struct()
+struct Outer2 {
+    let a: Int32
+    let b: UInt8
+    let c: UInt8
+}
+@c_extern(symbol: "pad_mismatch")
+func f1(v: Outer1): Void
+@c_extern(symbol: "pad_mismatch")
+func f2(v: Outer2): Void
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::conflictingNativeSymbol));
+}
+
+TEST_F(CInteropTest, RejectsInvalidCIndirectDeclarationsAndUses) {
+    // spec: 19-c-interop.md §19.13
+    check("@c_indirect()\nfunc call(fn: Int): Void\n", false);
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unauthorizedNativeBinding));
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_indirect(symbol: \"foo\")\nfunc call(fn: Int): Void\n",
+            "@c_indirect(pointer: \"missing\")\nfunc call(fn: Int): Void\n",
+            "@c_indirect(pointer: \"b\", pointer: \"b\")\nfunc call(fn: Int, b: [UInt8]): Void\n",
+            "@c_indirect()\n@c_extern(symbol: \"foo\")\nfunc call(fn: Int): Void\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidAnnotation)) << src;
+    }
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_indirect()\nfunc call(fn: Int): Void {}\n",
+            "@c_indirect()\nfunc call(fn: Int)\n",
+            "@c_indirect()\nfunc call(): Void\n",
+            "@c_indirect()\nfunc main(fn: Int): Void\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidNativeDeclaration)) << src;
+    }
+
+    check("@c_indirect()\nfunc call<T>(fn: Int): Void\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::genericNativeBinding));
+
+    for (const auto& src : std::vector<std::string> {
+            "@c_indirect()\nfunc call(fn: Int64): Void\n",
+            "@c_indirect()\nfunc call(fn: inout Int): Void\n",
+            "@c_indirect()\nfunc call(fn: consuming Int): Void\n",
+            "@c_indirect(pointer: \"fn\")\nfunc call(fn: [UInt8]): Void\n",
+        }) {
+        check(src);
+        EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature)) << src;
+    }
+
+    check("@c_indirect()\nfunc call(fn: Int): Void\nfunc use(): (Int): Void { return call }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::notAFunctionValue));
+
+    check("@c_indirect()\nfunc call(fn: Int): Void\nfunc use(): Int { return joyeer_intrinsic_c_callback_address(function: call) }\n");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::invalidCCallbackTarget));
+
+    // @platform companion validation for @c_indirect() on unselected variant.
+    auto validPlat = parse("@platform(macos)\n@c_indirect(pointer: \"b\")\nfunc f(fn: Int, b: [UInt8]): Void\n");
+    EXPECT_TRUE(joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {validPlat}, true}}, joyeer::semantic::TargetPlatform::linux).empty());
+    auto badPlat = parse("@platform(linux)\n@c_indirect(symbol: \"x\")\nfunc f(fn: Int): Void\n");
+    EXPECT_FALSE(joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {badPlat}, true}}, joyeer::semantic::TargetPlatform::macos).empty());
+}
+
+TEST_F(CInteropTest, LowersVerifiesAndEmitsCStructsAndCIndirectCalls) {
+    // spec: 19-c-interop.md §19.12
+    // spec: 19-c-interop.md §19.13
+    ASSERT_NO_FATAL_FAILURE(lower(R"(
+@c_struct()
+public struct Pt {
+    public let x: Double
+    public let y: Double
+}
+@c_struct()
+public struct Time24 {
+    public let value: Int64
+    public let timescale: Int32
+    public let flags: UInt32
+    public let epoch: Int64
+}
+@c_indirect()
+private func callPt(fn: Int, p: Pt): Pt
+@c_indirect()
+private func callTime(fn: Int, t: Time24): Time24
+func run(fn1: Int, fn2: Int, p: Pt, t: Time24): Double {
+    let p2 = callPt(fn: fn1, p: p)
+    let t2 = callTime(fn: fn2, t: t)
+    return p2.x + (t2.value as Double)
+}
+)"));
+    joyeer::llvmbackend::wire::Writer writer;
+    writer(*module);
+    joyeer::ir::Module decoded;
+    joyeer::llvmbackend::wire::Reader reader(writer.bytes);
+    reader(decoded);
+    ASSERT_TRUE(reader.succeeded());
+    EXPECT_EQ(joyeer::ir::dump(decoded), joyeer::ir::dump(*module));
+    EXPECT_NE(joyeer::ir::dump(decoded).find("c_struct"), std::string::npos);
+    EXPECT_NE(joyeer::ir::dump(decoded).find("c_indirect"), std::string::npos);
+    ASSERT_TRUE(joyeer::ir::Verifier().verify(decoded).succeeded());
+
+    const auto emitted = joyeer::llvmbackend::Emitter().emit(decoded);
+    ASSERT_TRUE(emitted.succeeded()) << joyeer::llvmbackend::dump(emitted.diagnostics);
+    EXPECT_NE(emitted.text.find("null C function pointer"), std::string::npos);
+    EXPECT_NE(emitted.text.find("sret"), std::string::npos);
+
+    // Negative verifier checks: non-cStruct in native signature, empty cStruct, cyclic cStruct,
+    // generic cStruct, deinit/role cStruct, cIndirect invariants, and coreContext buffer rule.
+    auto badStruct = decoded;
+    for (auto& s : badStruct.structures) {
+        if (s.name == "Pt") s.isCStruct = false;
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badStruct).succeeded());
+
+    auto emptyStruct = decoded;
+    for (auto& s : emptyStruct.structures) {
+        if (s.name == "Pt") s.fields.clear();
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(emptyStruct).succeeded());
+
+    auto cyclicStruct = decoded;
+    for (auto& s : cyclicStruct.structures) {
+        if (s.name == "Pt") s.fields[0].type = s.type;
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(cyclicStruct).succeeded());
+
+    auto genericStruct = decoded;
+    for (auto& s : genericStruct.structures) {
+        if (s.name == "Pt") {
+            for (auto& t : genericStruct.types) {
+                if (t.id == s.type) t.arguments.push_back(s.fields[0].type);
+            }
+        }
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(genericStruct).succeeded());
+
+    auto badIndirect = decoded;
+    for (auto& f : badIndirect.functions) {
+        if (f.name == "callPt") f.nativeBinding->symbol = "unexpected";
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirect).succeeded());
+
+    auto badIndirectNonExternal = decoded;
+    for (auto& f : badIndirectNonExternal.functions) {
+        if (f.name == "callPt") f.isExternal = false;
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirectNonExternal).succeeded());
+
+    auto badIndirectData = decoded;
+    for (auto& f : badIndirectData.functions) {
+        if (f.name == "callPt") f.nativeBinding->dataSymbol = true;
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirectData).succeeded());
+
+    auto badIndirectPtrZero = decoded;
+    for (auto& f : badIndirectPtrZero.functions) {
+        if (f.name == "callPt") f.nativeBinding->pointerParameters.push_back(0);
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirectPtrZero).succeeded());
+
+    auto badIndirectDupPtr = decoded;
+    for (auto& f : badIndirectDupPtr.functions) {
+        if (f.name == "callPt") {
+            f.nativeBinding->pointerParameters.push_back(1);
+            f.nativeBinding->pointerParameters.push_back(1);
+        }
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirectDupPtr).succeeded());
+
+    auto badIndirectUnauthCaller = decoded;
+    for (auto& f : badIndirectUnauthCaller.functions) {
+        if (f.name == "run") f.runtimeContext = false;
+    }
+    EXPECT_FALSE(joyeer::ir::Verifier().verify(badIndirectUnauthCaller).succeeded());
+}
+
+TEST_F(CInteropTest, RejectsCyclicAndEdgeCaseCStructsAndCIndirects) {
+    // Self-recursive and mutually recursive @c_struct() must be rejected cleanly (no stack overflow).
+    check(R"(
+@c_struct()
+struct SelfRec {
+    let next: SelfRec
+}
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::expandingGenericRecursion));
+
+    check(R"(
+@c_struct()
+struct A {
+    let b: B
+}
+@c_struct()
+struct B {
+    let a: A
+}
+@c_extern(symbol: "rec_shared")
+func f1(x: A): Void
+@c_extern(symbol: "rec_shared")
+func f2(x: B): Void
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::expandingGenericRecursion));
+
+    // Invalid @c_struct() erased from cStructSymbols so nested outer or shared symbol is not poisoned.
+    check(R"(
+@c_struct()
+struct Bad1 {
+    let s: String
+}
+@c_struct()
+struct Outer {
+    let b: Bad1
+}
+@c_extern(symbol: "bad_sym")
+func f1(x: Outer): Void
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature));
+    EXPECT_FALSE(checking.succeeded());
+
+    // Single-line @c_struct() with nested method must parse and type-check cleanly.
+    check(R"(
+@c_struct() public struct OneLine {
+    public let x: Double
+    public let y: Double
+    public func sum(): Double { return self.x + self.y }
+}
+)");
+    EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
+
+    // @platform unselected zero-parameter @c_indirect() must be rejected in platform selection.
+    auto badZeroIndirect = parse("@platform(linux)\n@c_indirect()\nfunc bad(): Void\n");
+    EXPECT_FALSE(joyeer::semantic::selectPlatformDeclarations(
+            {{"hal", {badZeroIndirect}, true}}, joyeer::semantic::TargetPlatform::macos).empty());
+
+    // Non-c_struct struct rejected in C bindings; c_struct rejected as inout.
+    check(R"(
+struct Plain {
+    let x: Int
+}
+@c_extern(symbol: "plain_fn")
+func f(p: Plain): Void
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature));
+
+    check(R"(
+@c_struct()
+struct Pt {
+    let x: Double
+}
+@c_indirect()
+func f(fn: Int, p: inout Pt): Void
+)");
+    EXPECT_TRUE(has(joyeer::typing::TypeCheckingDiagnosticId::unsupportedNativeSignature));
+
+    // @c_indirect() rejected as spawn target.
+    check(R"(
+@c_indirect()
+func call(fn: Int): Void
+func test(): Void {
+    let t = spawn(function: call, input: 0)
+    t.join()
+}
+)");
+    EXPECT_FALSE(checking.succeeded());
+
+    // Structurally compatible >16B @c_struct() declarations sharing one C symbol must emit cleanly.
+    ASSERT_NO_FATAL_FAILURE(lower(R"(
+@c_struct()
+struct BigA {
+    let a: Int64
+    let b: Int64
+    let c: Int64
+}
+@c_struct()
+struct BigB {
+    let x: Int64
+    let y: Int64
+    let z: Int64
+}
+@c_extern(symbol: "shared_big_sret")
+func bigA(v: BigA): BigA
+@c_extern(symbol: "shared_big_sret")
+func bigB(v: BigB): BigB
+func useBoth(a: BigA, b: BigB): Int64 {
+    return bigA(v: a).a + bigB(v: b).x
+}
+)"));
+    const auto emitted = joyeer::llvmbackend::Emitter().emit(*module);
+    EXPECT_TRUE(emitted.succeeded()) << joyeer::llvmbackend::dump(emitted.diagnostics);
 }
 } // namespace
 

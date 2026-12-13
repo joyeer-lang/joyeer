@@ -961,6 +961,10 @@ private:
                 { CallableParameter {
                     std::string("function"), true, std::nullopt, std::nullopt, std::nullopt } },
                 intType);
+        layoutIntrinsic("joyeer_intrinsic_c_callback_address",
+                { CallableParameter {
+                    std::string("function"), true, std::nullopt, std::nullopt, std::nullopt } },
+                intType);
 
         CallableSignature byteConversionSignature {
             CallableKind::function,

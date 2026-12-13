@@ -54,6 +54,8 @@ private:
     std::unordered_map<std::string, llvm::Value*> panicMessages;
     std::unordered_map<ir::FunctionId, const ir::Function*> sourceFunctions;
     std::unordered_map<ir::FunctionId, llvm::Function*> functions;
+    std::unordered_map<ir::FunctionId, llvm::Function*> nativeCallbacks;
+    std::unordered_map<ir::TypeId, llvm::StructType*> cStructTypes;
     std::unordered_map<ir::ValueId, ir::Value> values;
     std::unordered_map<ir::ValueId, llvm::Value*> operands;
     std::unordered_map<ir::BlockId, llvm::BasicBlock*> blocks;
@@ -85,6 +87,45 @@ private:
         const auto found = structures.find(id);
         return found != structures.end() && found->second->role == ir::StructureRole::array;
     }
+    bool isCStruct(ir::TypeId id) const {
+        const auto found = structures.find(id);
+        return found != structures.end() && found->second->isCStruct;
+    }
+
+    enum class CStructPassKind {
+        directTypes,
+        indirectPtr,
+        byVal,
+    };
+
+    struct CStructAbi {
+        CStructPassKind passKind = CStructPassKind::directTypes;
+        bool indirectReturn = false;
+        llvm::StructType* cType = nullptr;
+        size_t size = 0;
+        size_t align = 1;
+        std::vector<llvm::Type*> directParamTypes;
+        llvm::Type* directReturnType = nullptr;
+    };
+
+    struct NativeSignature {
+        llvm::FunctionType* functionType = nullptr;
+        llvm::AttributeList attributes;
+        bool hasSret = false;
+        size_t firstParamIndex = 0;
+        std::unordered_map<size_t, CStructAbi> paramCStructAbis;
+    };
+
+    llvm::StructType* cStructLlvmType(ir::TypeId id);
+    CStructAbi classifyCStructAbi(ir::TypeId id);
+    NativeSignature buildNativeSignature(const ir::Function& function);
+    llvm::Value* cStructScratchBuffer(size_t byteSize);
+    void storeJoyeerToCStruct(ir::TypeId id, llvm::Value* joyeerValue, llvm::Value* cPtr, bool zeroFirst = true);
+    llvm::Value* loadCStructToJoyeer(ir::TypeId id, llvm::Value* cPtr);
+    void marshalJoyeerCStructArg(ir::TypeId id, const CStructAbi& abi, llvm::Value* joyeerValue,
+            std::vector<llvm::Value*>& outArgs);
+    llvm::Value* unmarshalCStructArg(ir::TypeId id, const CStructAbi& abi, llvm::Function* entry, unsigned& argIndex);
+    void emitNativeWrapper(const ir::Function& function, llvm::Function* entry, bool alwaysDebug);
     llvm::Value* bufferData(ir::TypeId id, llvm::Value* value);
     void report(DiagnosticId id, SourceSpan span, std::string message);
 
@@ -109,6 +150,7 @@ private:
     std::vector<std::pair<ir::TypeId, ir::ValueCategory>> signatureParameters(ir::TypeId functionType);
     llvm::Function* declareFunction(const ir::Function& function);
     llvm::Function* declareNativeFunction(const ir::Function& function);
+    llvm::Function* declareNativeCallback(const ir::Function& function);
     llvm::Function* declareDarwinFcntl();
     llvm::Function* declareDarwinOpenAt();
     // The external global behind a `@c_data` binding; declared once per symbol.
@@ -137,6 +179,7 @@ private:
     // Functions/instructions preserve SSA IDs while LLVM owns the actual values.
     void emitFunction(const ir::Function& function);
     void emitNativeExport(const ir::Function& function);
+    void emitNativeCallback(const ir::Function& function);
     bool emitInstruction(const ir::Instruction& instruction);
     void emitEntry();
     void trap(llvm::Value* condition, std::string_view message);

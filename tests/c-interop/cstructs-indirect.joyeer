@@ -1,0 +1,292 @@
+// End-to-end fixture for `@c_struct()` by-value C ABI and `@c_indirect()` calls
+// (spec: 19-c-interop.md §19.12, §19.13).
+
+@c_struct()
+public struct Small4 {
+    public let a: Int16
+    public let b: UInt8
+    public let c: Bool
+}
+
+@c_struct()
+public struct MixedBool {
+    public let first: Bool
+    public let value: Int32
+    public let last: Bool
+}
+
+@c_struct()
+public struct Point2D {
+    public let x: Double
+    public let y: Double
+}
+
+@c_struct()
+public struct Size2D {
+    public let width: Double
+    public let height: Double
+}
+
+@c_struct()
+public struct Rect4D {
+    public let origin: Point2D
+    public let size: Size2D
+}
+
+@c_struct()
+public struct FiveDoubles {
+    public let a: Double
+    public let b: Double
+    public let c: Double
+    public let d: Double
+    public let e: Double
+}
+
+@c_struct()
+public struct Time24 {
+    public let value: Int64
+    public let timescale: Int32
+    public let flags: UInt32
+    public let epoch: Int64
+}
+
+@c_struct()
+public struct InnerPad {
+    public let a: Int32
+    public let b: UInt8
+}
+
+@c_struct()
+public struct OuterPad {
+    public let inner: InnerPad
+    public let tail: UInt8
+}
+
+@c_struct()
+public struct Time24Alias {
+    public let v: Int64
+    public let ts: Int32
+    public let fl: UInt32
+    public let ep: Int64
+}
+
+@c_struct()
+public struct Odd3 {
+    public let a: UInt8
+    public let b: UInt8
+    public let c: UInt8
+}
+
+@c_struct()
+public struct Float4 {
+    public let a: Float
+    public let b: Float
+    public let c: Float
+    public let d: Float
+}
+
+@c_struct()
+public struct FloatDouble {
+    public let f: Float
+    public let d: Double
+}
+
+@c_struct()
+public struct Pair16 {
+    public let x: Int64
+    public let y: Int64
+}
+
+@c_struct()
+public struct Pad24 {
+    public let a: Bool
+    public let b: Int64
+    public let c: UInt8
+}
+
+@c_extern(symbol: "cinterop_small4_roundtrip")
+private func small4Roundtrip(s: Small4): Small4
+
+@c_extern(symbol: "cinterop_mixed_bool_roundtrip")
+private func mixedBoolRoundtrip(m: MixedBool): MixedBool
+
+@c_extern(symbol: "cinterop_point_add")
+private func pointAdd(a: Point2D, b: Point2D): Point2D
+
+@c_extern(symbol: "cinterop_rect_inset")
+private func rectInset(r: Rect4D, dx: Double, dy: Double): Rect4D
+
+@c_extern(symbol: "cinterop_five_doubles_scale")
+private func fiveDoublesScale(v: FiveDoubles, factor: Double): FiveDoubles
+
+@c_extern(symbol: "cinterop_time24_advance")
+private func time24Advance(t: Time24, delta: Int64): Time24
+
+@c_extern(symbol: "cinterop_time24_advance")
+private func time24AdvanceAlias(t: Time24Alias, delta: Int64): Time24Alias
+
+@c_extern(symbol: "cinterop_odd3_roundtrip")
+private func odd3Roundtrip(v: Odd3): Odd3
+
+@c_extern(symbol: "cinterop_float4_add")
+private func float4Add(a: Float4, b: Float4): Float4
+
+@c_extern(symbol: "cinterop_float_double_roundtrip")
+private func floatDoubleRoundtrip(v: FloatDouble): FloatDouble
+
+@c_extern(symbol: "cinterop_darwin_stack_small4")
+private func darwinStackSmall4(
+    a: Int64, b: Int64, c: Int64, d: Int64,
+    e: Int64, f: Int64, g: Int64, h: Int64,
+    x: Small4, tail: UInt32): UInt32
+
+@c_extern(symbol: "cinterop_sysv_straddle_pair16")
+private func sysvStraddlePair16(
+    a: Int64, b: Int64, c: Int64, d: Int64, e: Int64, p: Pair16): Int64
+
+@c_extern(symbol: "cinterop_verify_pad24_callback_padding")
+private func verifyPad24Padding(fn: Int, seed: Int64): Int32
+
+@c_extern(symbol: "cinterop_fn_addr_void")
+private func fnAddrVoid(): Int
+
+@c_indirect(pointer: "dst")
+private func indirectVoidWrite(fn: Int, dst: inout [UInt8], val: Int32): Void
+
+@c_callback()
+private func makePad24(seed: Int64): Pad24 {
+    return Pad24(a: true, b: seed + 100, c: 77)
+}
+
+@c_extern(symbol: "cinterop_outer_pad_check")
+private func outerPadCheck(o: OuterPad): OuterPad
+
+@c_extern(symbol: "cinterop_invoke_rect_callback")
+private func invokeRectCallback(fn: Int, r: Rect4D, t: Time24): Rect4D
+
+@c_extern(symbol: "cinterop_fn_addr_zero")
+private func fnAddrZero(): Int
+
+@c_extern(symbol: "cinterop_fn_addr_rect_inset")
+private func fnAddrRectInset(): Int
+
+@c_extern(symbol: "cinterop_fn_addr_time24")
+private func fnAddrTime24(): Int
+
+@c_extern(symbol: "cinterop_fn_addr_write_buf")
+private func fnAddrWriteBuf(): Int
+
+@c_indirect()
+private func indirectZero(target: Int): Int32
+
+@c_indirect()
+private func indirectRectInset(fn: Int, r: Rect4D, dx: Double, dy: Double): Rect4D
+
+@c_indirect()
+private func indirectTime24(fn: Int, t: Time24, delta: Int64): Time24
+
+@c_indirect(pointer: "dst")
+private func indirectWriteBuf(fn: Int, dst: inout [UInt8], count: Int32, pt: Point2D): Int32
+
+@c_callback()
+private func onRectAndTime(r: Rect4D, t: Time24): Rect4D {
+    let shift = t.value as Double
+    return Rect4D(
+        origin: Point2D(x: r.origin.x + shift, y: r.origin.y + (t.timescale as Double)),
+        size: Size2D(width: r.size.width + (t.flags as Double), height: r.size.height + (t.epoch as Double)))
+}
+
+func runAll(): Int {
+    // 1. Small 4B struct
+    let s = small4Roundtrip(s: Small4(a: -15, b: 0x0F, c: true))
+    if s.a != -5 || s.b != 0xF0 || s.c != false { return 1 }
+
+    // 2. Mixed Bool struct with interior & tail padding
+    let m = mixedBoolRoundtrip(m: MixedBool(first: true, value: 20, last: false))
+    if m.first != false || m.value != 41 || m.last != true { return 2 }
+
+    // 3. 2xDouble HFA (CGPoint)
+    let p = pointAdd(a: Point2D(x: 1.5, y: -2.25), b: Point2D(x: 3.5, y: 6.25))
+    if p.x != 5.0 || p.y != 4.0 { return 3 }
+
+    // 4. 4xDouble nested HFA (CGRect)
+    let r = rectInset(
+        r: Rect4D(origin: Point2D(x: 10.0, y: 20.0), size: Size2D(width: 100.0, height: 80.0)),
+        dx: 5.0, dy: 10.0)
+    if r.origin.x != 15.0 || r.origin.y != 30.0 || r.size.width != 90.0 || r.size.height != 60.0 { return 4 }
+
+    // 5. 5xDouble non-HFA >16B (indirect + sret)
+    let f = fiveDoublesScale(v: FiveDoubles(a: 1.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0), factor: 2.0)
+    if f.a != 2.0 || f.b != 4.0 || f.c != 6.0 || f.d != 8.0 || f.e != 10.0 { return 5 }
+
+    // 6. 24B mixed struct (CMTime)
+    let t = time24Advance(t: Time24(value: 100, timescale: 60, flags: 2, epoch: 7), delta: 25)
+    if t.value != 125 || t.timescale != 60 || t.flags != 3 || t.epoch != 8 { return 6 }
+
+    // 7. Nested interior tail padding (sizeof(OuterPad) == 12, offsetof(tail) == 8)
+    let o = outerPadCheck(o: OuterPad(inner: InnerPad(a: 10, b: 5), tail: 40))
+    if o.inner.a != 22 || o.inner.b != 13 || o.tail != 41 { return 7 }
+
+    // 8. @c_callback() receiving and returning @c_struct() (HFA + 24B indirect)
+    let cbAddr = joyeer_intrinsic_c_callback_address(function: onRectAndTime)
+    let cr = invokeRectCallback(
+        fn: cbAddr,
+        r: Rect4D(origin: Point2D(x: 1.0, y: 2.0), size: Size2D(width: 3.0, height: 4.0)),
+        t: Time24(value: 10, timescale: 20, flags: 30, epoch: 40))
+    if cr.origin.x != 11.0 || cr.origin.y != 22.0 || cr.size.width != 33.0 || cr.size.height != 44.0 { return 8 }
+
+    // 9. @c_indirect() calls: 0-arg, HFA struct, 24B sret struct, and pointer: inout [UInt8]
+    if indirectZero(target: fnAddrZero()) != 9876 { return 9 }
+    let ir = indirectRectInset(
+        fn: fnAddrRectInset(),
+        r: Rect4D(origin: Point2D(x: 2.0, y: 4.0), size: Size2D(width: 20.0, height: 40.0)),
+        dx: 1.0, dy: 2.0)
+    if ir.origin.x != 3.0 || ir.origin.y != 6.0 || ir.size.width != 18.0 || ir.size.height != 36.0 { return 10 }
+    let it = indirectTime24(fn: fnAddrTime24(), t: Time24(value: 50, timescale: 30, flags: 4, epoch: 1), delta: 10)
+    if it.value != 60 || it.timescale != 30 || it.flags != 5 || it.epoch != 2 { return 11 }
+    var buf: [UInt8] = [0, 0]
+    let wrote = indirectWriteBuf(fn: fnAddrWriteBuf(), dst: &buf, count: 2, pt: Point2D(x: 42.0, y: 99.0))
+    if wrote != 2 || buf[0] != 42 || buf[1] != 99 { return 12 }
+
+    // 10. Structurally compatible distinct >16B sret structs sharing one C symbol
+    let ta = time24AdvanceAlias(t: Time24Alias(v: 200, ts: 60, fl: 0, ep: 3), delta: 5)
+    if ta.v != 205 || ta.ts != 60 || ta.fl != 1 || ta.ep != 4 { return 13 }
+
+    // 11. Odd3 (3B non-power-of-two), Float4 (4xFloat HFA), FloatDouble (single float + pad)
+    let o3 = odd3Roundtrip(v: Odd3(a: 10, b: 20, c: 30))
+    if o3.a != 11 || o3.b != 22 || o3.c != 33 { return 14 }
+    let f4 = float4Add(
+        a: Float4(a: 1.0, b: 2.0, c: 3.0, d: 4.0),
+        b: Float4(a: 0.5, b: 1.5, c: 2.5, d: 3.5))
+    if f4.a != 1.5 || f4.b != 3.5 || f4.c != 5.5 || f4.d != 7.5 { return 15 }
+    let fd = floatDoubleRoundtrip(v: FloatDouble(f: 2.0, d: 3.0))
+    if fd.f != 3.5 || fd.d != 5.5 { return 16 }
+
+    // 12. Darwin ARM64 stack-spilled Small4 (>8 GP args) & SysV x86-64 register-straddling Pair16
+    let ds = darwinStackSmall4(
+        a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8,
+        x: Small4(a: 100, b: 20, c: true), tail: 1000)
+    if ds != 1157 { return 17 }
+    let sp = sysvStraddlePair16(a: 1, b: 2, c: 3, d: 4, e: 5, p: Pair16(x: 100, y: 200))
+    if sp != 315 { return 18 }
+
+    // 13. sret padding bytes zeroed deterministically at both -O0 and -O2
+    let padOk = verifyPad24Padding(
+        fn: joyeer_intrinsic_c_callback_address(function: makePad24), seed: 55)
+    if padOk != 1 { return 19 }
+
+    // 14. @c_indirect() returning Void
+    indirectVoidWrite(fn: fnAddrVoid(), dst: &buf, val: 77)
+    if buf[0] != 77 { return 21 }
+
+    print(value: "cstructs and cindirect passed")
+    return 0
+}
+
+func main(args: [String]): Int {
+    if args.count == 1 && args[0] == "null" {
+        let ignored = indirectZero(target: 0)
+        return 20 + (ignored as Int)
+    }
+    return runAll()
+}

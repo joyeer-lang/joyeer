@@ -321,6 +321,7 @@ int Driver::run() {
                         source->llvmUsesThreads,
                         arguments->nativeSearchPaths,
                         arguments->targetTriple,
+                        arguments->nativeFrameworks,
                     };
             const bool objectOnly = arguments->outputMode == joyeer::OutputMode::runtimeObject ||
                     arguments->outputMode == joyeer::OutputMode::object;

@@ -1,0 +1,157 @@
+// macOS zero-C/zero-ObjC fixture proving `--link-framework Foundation --link-framework CoreGraphics`,
+// by-value CGRect from CGDisplayBounds, multi-signature objc_msgSend via `@c_indirect()`,
+// and a pure-Joyeer Clang Stack Block invoking a Joyeer `@c_callback()` on GCD `dispatch_sync`!
+// spec: 19-c-interop.md §19.7
+// spec: 19-c-interop.md §19.11
+// spec: 19-c-interop.md §19.12
+// spec: 19-c-interop.md §19.13
+
+@c_struct()
+private struct CGPoint {
+    let x: Double
+    let y: Double
+}
+
+@c_struct()
+private struct CGSize {
+    let width: Double
+    let height: Double
+}
+
+@c_struct()
+private struct CGRect {
+    let origin: CGPoint
+    let size: CGSize
+}
+
+@c_extern(symbol: "CGRectInset")
+private func cgRectInset(rect: CGRect, dx: Double, dy: Double): CGRect
+
+@c_extern(symbol: "objc_getClass", pointer: "name")
+private func objcGetClass(name: [UInt8]): Int
+
+@c_extern(symbol: "sel_registerName", pointer: "name")
+private func selRegisterName(name: [UInt8]): Int
+
+@c_extern(symbol: "objc_autoreleasePoolPush")
+private func poolPush(): Int
+
+@c_extern(symbol: "objc_autoreleasePoolPop")
+private func poolPop(pool: Int): Void
+
+@c_extern(symbol: "joyeer_intrinsic_symbol_address")
+private func symbolAddress(name: String): Int
+
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func bytesAddress(bytes: inout [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_load_u64")
+private func loadU64(address: Int): UInt64
+
+@c_extern(symbol: "joyeer_intrinsic_store_u64")
+private func storeU64(address: Int, value: UInt64): Void
+
+@c_data(symbol: "_NSConcreteStackBlock")
+private func symStackBlockIsa(): Int
+
+@c_extern(symbol: "dispatch_queue_create", pointer: "label")
+private func dispatchQueueCreate(label: [UInt8], attr: Int): Int
+
+@c_extern(symbol: "dispatch_sync", pointer: "block")
+private func dispatchSync(queue: Int, block: inout [UInt8]): Void
+
+@c_extern(symbol: "dispatch_release")
+private func dispatchRelease(obj: Int): Void
+
+@c_indirect(pointer: "cstr")
+private func msgSendWithUtf8(fn: Int, cls: Int, sel: Int, cstr: [UInt8]): Int
+
+@c_indirect()
+private func msgSendGetU64(fn: Int, obj: Int, sel: Int): UInt64
+
+@c_callback()
+private func onStackBlockInvoke(blockPtr: Int): Void {
+    // Read target pointer captured at offset 32 and write 777 into it.
+    let outPtr = loadU64(address: blockPtr + 32) &as Int
+    storeU64(address: outPtr, value: 777)
+}
+
+private func cstr(text: String): [UInt8] {
+    var out = text.utf8()
+    &out.append(element: 0)
+    return out
+}
+
+private func writeU64LE(buf: inout [UInt8], offset: Int, v: UInt64) {
+    var i = 0
+    while i < 8 {
+        &buf[offset + i] = ((v >> ((i * 8) as UInt64)) & 0xFF) as UInt8
+        i = i + 1
+    }
+}
+
+func main(args: [String]): Int {
+    if args.count < 0 { return 99 }
+    // 1. CoreGraphics by-value CGRect (4xDouble ARM64 HFA) with zero C/ObjC shims (headless-safe).
+    let baseRect = CGRect(
+        origin: CGPoint(x: 10.0, y: 20.0),
+        size: CGSize(width: 100.0, height: 80.0))
+    let inset = cgRectInset(rect: baseRect, dx: 5.0, dy: 10.0)
+    if inset.origin.x != 15.0 || inset.origin.y != 30.0 ||
+       inset.size.width != 90.0 || inset.size.height != 60.0 { return 1 }
+
+    // 2. Objective-C NSString via multi-signature objc_msgSend (`@c_indirect()`).
+    let pool = poolPush()
+    let send = symbolAddress(name: "objc_msgSend")
+    let nsStringCls = objcGetClass(name: cstr(text: "NSString"))
+    let selFromUtf8 = selRegisterName(name: cstr(text: "stringWithUTF8String:"))
+    let selLength = selRegisterName(name: cstr(text: "length"))
+    let strObj = msgSendWithUtf8(fn: send, cls: nsStringCls, sel: selFromUtf8, cstr: cstr(text: "joyeer-objc"))
+    if strObj == 0 {
+        poolPop(pool: pool)
+        return 2
+    }
+    let len = msgSendGetU64(fn: send, obj: strObj, sel: selLength)
+    poolPop(pool: pool)
+    if len != 11 { return 3 }
+
+    // 3. Pure-Joyeer Clang Stack Block invoked synchronously via GCD `dispatch_sync`.
+    var resultSlot: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let resultAddr = bytesAddress(bytes: &resultSlot)
+
+    // Block_descriptor_1: { reserved: u64 = 0, size: u64 = 40 }
+    var descriptor: [UInt8] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    writeU64LE(buf: &descriptor, offset: 8, v: 40)
+    let descAddr = bytesAddress(bytes: &descriptor)
+
+    // Block_literal_1 (32B header + 8B captured resultAddr = 40B):
+    //   [0..7]   isa = &_NSConcreteStackBlock
+    //   [8..11]  flags = 0
+    //   [12..15] reserved = 0
+    //   [16..23] invoke = @c_callback() onStackBlockInvoke
+    //   [24..31] descriptor = &descriptor
+    //   [32..39] captured outPtr = resultAddr
+    var block: [UInt8] = [
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    writeU64LE(buf: &block, offset: 0, v: symStackBlockIsa() &as UInt64)
+    writeU64LE(buf: &block, offset: 16, v: joyeer_intrinsic_c_callback_address(function: onStackBlockInvoke) &as UInt64)
+    writeU64LE(buf: &block, offset: 24, v: descAddr &as UInt64)
+    writeU64LE(buf: &block, offset: 32, v: resultAddr &as UInt64)
+
+    let queue = dispatchQueueCreate(label: cstr(text: "org.joyeer.test.block"), attr: 0)
+    if queue == 0 { return 4 }
+    dispatchSync(queue: queue, block: &block)
+    dispatchRelease(obj: queue)
+    if loadU64(address: resultAddr) != 777 { return 5 }
+
+    print(value: "darwin objc block passed")
+    return 0
+}

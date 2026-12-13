@@ -211,7 +211,9 @@ if(JOYEER_RUNTIME_NM_EXECUTABLE AND JOYEER_RUNTIME_CORE_OBJECT)
         get_filename_component(threads_name "${threads_object}" NAME)
         get_target_property(channels_object JoyeerRuntime JOYEER_CHANNELS_OBJECT)
         get_filename_component(channels_name "${channels_object}" NAME)
-        set(runtime_members "${core_name};${entry_name};${main_name};${threads_name};${channels_name}")
+        get_target_property(foreign_callbacks_object JoyeerRuntime JOYEER_FOREIGN_CALLBACKS_OBJECT)
+        get_filename_component(foreign_callbacks_name "${foreign_callbacks_object}" NAME)
+        set(runtime_members "${core_name};${entry_name};${main_name};${threads_name};${channels_name};${foreign_callbacks_name}")
         if(windows_memory_object)
             get_filename_component(windows_memory_name "${windows_memory_object}" NAME)
             list(APPEND runtime_members "${windows_memory_name}")
@@ -292,6 +294,16 @@ if(JOYEER_RUNTIME_NM_EXECUTABLE AND JOYEER_RUNTIME_CORE_OBJECT)
             "-DALLOWED_UNDEFINED=joyeer_panic;joyeer_alloc;joyeer_free;joyeer_mutex_init_abi;joyeer_mutex_lock_abi;joyeer_mutex_unlock_abi;joyeer_mutex_destroy_abi;joyeer_condition_init_abi;joyeer_condition_wait_abi;joyeer_condition_signal_abi;joyeer_condition_broadcast_abi;joyeer_condition_destroy_abi;memcmp;memcpy;memset"
             -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyRuntimeCoreObject.cmake")
     set_tests_properties(RuntimeChannelsObjectSymbols PROPERTIES LABELS "runtime;native;channels" TIMEOUT 30)
+    # The foreign-callbacks object (decision 0051) defines acquire/release and imports only panic.
+    get_target_property(JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT JoyeerRuntime JOYEER_FOREIGN_CALLBACKS_OBJECT)
+    add_test(NAME RuntimeForeignCallbacksObjectSymbols
+        COMMAND "${CMAKE_COMMAND}"
+            "-DNM=${JOYEER_RUNTIME_NM_EXECUTABLE}"
+            "-DOBJECT=${JOYEER_RUNTIME_FOREIGN_CALLBACKS_OBJECT}"
+            "-DEXPECTED_DEFINED=joyeer_static_slots;joyeer_runtime_foreign_callback_acquire;joyeer_runtime_foreign_callback_release"
+            "-DALLOWED_UNDEFINED=joyeer_panic;memcmp;memcpy;memset"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyRuntimeCoreObject.cmake")
+    set_tests_properties(RuntimeForeignCallbacksObjectSymbols PROPERTIES LABELS "runtime;native;threads" TIMEOUT 30)
 endif()
 
 # Threads, mutexes and conditions driven from C++ through the exported C ABI. The test starts
@@ -410,7 +422,7 @@ if(APPLE)
         filesec_free filesec_init filesec_set_property flock fstat fstatat fstatfs getcwd getpid getsockname getsockopt
         kevent64 kqueue listen lstat mkdir mkdirat openat opendir openx_np poll posix_spawn
         posix_spawn_file_actions_addchdir_np posix_spawn_file_actions_destroy posix_spawn_file_actions_init
-        proc_pidpath read readdir_r readlink realpath recv rename renameatx_np rmdir send setsockopt socket unlink unlinkat
+        proc_pidpath read readdir_r readlink realpath recv recvfrom rename renameatx_np rmdir send sendto setsockopt socket unlink unlinkat
         waitpid write)
     foreach(fixture IN ITEMS filesystem process read_file stdin_lines)
         set(required_imports write)

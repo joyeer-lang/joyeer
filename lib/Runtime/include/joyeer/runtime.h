@@ -246,6 +246,21 @@ int64_t joyeer_channel_wait_ready_abi(void* const* receivers, int64_t count);
  * queued values after removing them under the lock and releasing it. */
 void joyeer_channel_close_abi(void* end);
 
+/* Foreign-thread C callback registration (decision 0051, spec §19.11.3). Lives in its own
+ * object of the runtime archive, linked only into programs that register foreign callback sources.
+ * Packs active foreign callback sources in the high 32 bits of static slot 11 while unjoined
+ * Joyeer threads occupy the low 32 bits, keeping single-threaded lock checks to one load. */
+#define JOYEER_MAX_FOREIGN_CALLBACKS 65536
+#define JOYEER_FOREIGN_CALLBACK_LIMIT ((int64_t)-1073741824)
+
+/* Registers an active foreign callback source before publishing a callback to a foreign thread.
+ * Returns 0 on success, or JOYEER_FOREIGN_CALLBACK_LIMIT when JOYEER_MAX_FOREIGN_CALLBACKS
+ * sources are already active. */
+int64_t joyeer_runtime_foreign_callback_acquire(void);
+/* Unregisters an active foreign callback source after synchronously draining all callbacks.
+ * Traps (`foreign callback release underflow`) if no source is active. */
+void joyeer_runtime_foreign_callback_release(void);
+
 #ifdef __cplusplus
 }
 #endif

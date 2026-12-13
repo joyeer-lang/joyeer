@@ -110,25 +110,149 @@ void Builder::emitFunction(const ir::Function& function) {
     builder.SetCurrentDebugLocation(nullptr);
 }
 
-void Builder::emitNativeExport(const ir::Function& function) {
-    auto* entry = declareNativeFunction(function);
+llvm::Value* Builder::cStructScratchBuffer(size_t byteSize) {
+    const size_t padded = std::max<size_t>(16, llvm::alignTo(byteSize, 8));
+    auto* bufTy = llvm::ArrayType::get(builder.getInt8Ty(), padded);
+    auto* entryBlock = currentFunction != nullptr ? prologue : &builder.GetInsertBlock()->getParent()->getEntryBlock();
+    llvm::IRBuilder<llvm::NoFolder> allocBuilder(entryBlock, entryBlock->begin());
+    auto* slot = allocBuilder.CreateAlloca(bufTy, nullptr, "cstruct.buf");
+    slot->setAlignment(llvm::Align(16));
+    slot->setDebugLoc(builder.getCurrentDebugLocation());
+    builder.CreateMemSet(slot, builder.getInt8(0), padded, llvm::Align(16));
+    return slot;
+}
+
+void Builder::storeJoyeerToCStruct(ir::TypeId id, llvm::Value* joyeerValue, llvm::Value* cPtr, bool zeroFirst) {
+    auto* cTy = cStructLlvmType(id);
+    if (zeroFirst) {
+        // Use memset rather than an aggregate zeroinitializer store so interior and tail padding
+        // bytes are deterministically zeroed at both -O0 and -O2.
+        const auto abi = classifyCStructAbi(id);
+        builder.CreateMemSet(cPtr, builder.getInt8(0), abi.size, llvm::MaybeAlign(abi.align));
+    }
+    const auto& definition = *structures.at(id);
+    for (unsigned index = 0; index < definition.fields.size(); ++index) {
+        const auto fieldTypeId = definition.fields[index].type;
+        auto* fieldVal = builder.CreateExtractValue(joyeerValue, {index}, temporary());
+        auto* fieldPtr = builder.CreateStructGEP(cTy, cPtr, index, temporary());
+        if (type(fieldTypeId).kind == typing::TypeKind::boolean) {
+            builder.CreateStore(builder.CreateZExt(fieldVal, builder.getInt8Ty(), temporary()), fieldPtr);
+        } else if (isCStruct(fieldTypeId)) {
+            storeJoyeerToCStruct(fieldTypeId, fieldVal, fieldPtr, false);
+        } else {
+            builder.CreateStore(fieldVal, fieldPtr);
+        }
+    }
+}
+
+llvm::Value* Builder::loadCStructToJoyeer(ir::TypeId id, llvm::Value* cPtr) {
+    auto* cTy = cStructLlvmType(id);
+    const auto& definition = *structures.at(id);
+    llvm::Value* result = llvm::PoisonValue::get(llvmType(id));
+    for (unsigned index = 0; index < definition.fields.size(); ++index) {
+        const auto fieldTypeId = definition.fields[index].type;
+        auto* fieldPtr = builder.CreateStructGEP(cTy, cPtr, index, temporary());
+        llvm::Value* fieldVal = nullptr;
+        if (type(fieldTypeId).kind == typing::TypeKind::boolean) {
+            auto* raw = builder.CreateLoad(builder.getInt8Ty(), fieldPtr, temporary());
+            fieldVal = builder.CreateICmpNE(raw, integer(0, 8), temporary());
+        } else if (isCStruct(fieldTypeId)) {
+            fieldVal = loadCStructToJoyeer(fieldTypeId, fieldPtr);
+        } else {
+            fieldVal = builder.CreateLoad(llvmType(fieldTypeId), fieldPtr, temporary());
+        }
+        result = builder.CreateInsertValue(result, fieldVal, {index}, temporary());
+    }
+    return result;
+}
+
+void Builder::marshalJoyeerCStructArg(ir::TypeId id, const CStructAbi& abi, llvm::Value* joyeerValue,
+        std::vector<llvm::Value*>& outArgs) {
+    auto* buf = cStructScratchBuffer(abi.size);
+    storeJoyeerToCStruct(id, joyeerValue, buf, false);
+    if (abi.passKind == CStructPassKind::directTypes) {
+        for (size_t i = 0; i < abi.directParamTypes.size(); ++i) {
+            auto* partPtr = i == 0 ? buf : bytes(buf, integer(static_cast<uint64_t>(i * 8)));
+            outArgs.push_back(builder.CreateLoad(abi.directParamTypes[i], partPtr, temporary()));
+        }
+    } else {
+        outArgs.push_back(buf);
+    }
+}
+
+llvm::Value* Builder::unmarshalCStructArg(ir::TypeId id, const CStructAbi& abi,
+        llvm::Function* entry, unsigned& argIndex) {
+    if (abi.passKind == CStructPassKind::directTypes) {
+        auto* buf = cStructScratchBuffer(abi.size);
+        for (size_t i = 0; i < abi.directParamTypes.size(); ++i) {
+            auto* partPtr = i == 0 ? buf : bytes(buf, integer(static_cast<uint64_t>(i * 8)));
+            builder.CreateStore(entry->getArg(argIndex++), partPtr);
+        }
+        return loadCStructToJoyeer(id, buf);
+    }
+    auto* ptrArg = entry->getArg(argIndex++);
+    return loadCStructToJoyeer(id, ptrArg);
+}
+
+void Builder::emitNativeWrapper(const ir::Function& function, llvm::Function* entry, bool alwaysDebug) {
     auto* target = functions.at(function.id);
-    if (target->hasInternalLinkage()) {
+    if (alwaysDebug || target->hasInternalLinkage()) {
         artificialWrapperDebug(entry, function.debugLocation.has_value() ? function.debugLocation->span.sourceId : 0u);
     } else {
         builder.SetCurrentDebugLocation(nullptr);
     }
     builder.SetInsertPoint(llvm::BasicBlock::Create(context(), "entry", entry));
+    const auto sig = buildNativeSignature(function);
+    unsigned argIndex = sig.hasSret ? 1u : 0u;
     std::vector<llvm::Value*> arguments;
-    for (auto& argument : entry->args()) arguments.push_back(&argument);
-    // The exported C entry is separate from Joyeer's internal calling
-    // convention, even when the first scalar slice needs no conversions.
+    arguments.reserve(function.parameters.size());
+    for (size_t index = 0; index < function.parameters.size(); ++index) {
+        const auto& parameter = function.parameters[index];
+        if (isCStruct(parameter.value.type)) {
+            arguments.push_back(unmarshalCStructArg(
+                    parameter.value.type, sig.paramCStructAbis.at(index), entry, argIndex));
+        } else {
+            arguments.push_back(entry->getArg(argIndex++));
+        }
+    }
     auto* result = builder.CreateCall(target, arguments);
-    if (type(function.resultType).kind == typing::TypeKind::never) builder.CreateUnreachable();
-    else if (function.returnsValue) builder.CreateRet(result);
-    else builder.CreateRetVoid();
+    if (type(function.resultType).kind == typing::TypeKind::never) {
+        builder.CreateUnreachable();
+    } else if (isCStruct(function.resultType)) {
+        const auto retAbi = classifyCStructAbi(function.resultType);
+        if (retAbi.indirectReturn) {
+            storeJoyeerToCStruct(function.resultType, result, entry->getArg(0), true);
+            builder.CreateRetVoid();
+        } else {
+            auto* buf = cStructScratchBuffer(retAbi.size);
+            storeJoyeerToCStruct(function.resultType, result, buf, false);
+            if (retAbi.directParamTypes.size() <= 1) {
+                builder.CreateRet(builder.CreateLoad(retAbi.directReturnType, buf, temporary()));
+            } else {
+                llvm::Value* retAgg = llvm::PoisonValue::get(retAbi.directReturnType);
+                for (unsigned i = 0; i < retAbi.directParamTypes.size(); ++i) {
+                    auto* partPtr = i == 0 ? buf : bytes(buf, integer(static_cast<uint64_t>(i * 8)));
+                    auto* partVal = builder.CreateLoad(retAbi.directParamTypes[i], partPtr, temporary());
+                    retAgg = builder.CreateInsertValue(retAgg, partVal, {i}, temporary());
+                }
+                builder.CreateRet(retAgg);
+            }
+        }
+    } else if (function.returnsValue) {
+        builder.CreateRet(result);
+    } else {
+        builder.CreateRetVoid();
+    }
     subprogram = nullptr;
     builder.SetCurrentDebugLocation(nullptr);
+}
+
+void Builder::emitNativeExport(const ir::Function& function) {
+    emitNativeWrapper(function, declareNativeFunction(function), false);
+}
+
+void Builder::emitNativeCallback(const ir::Function& function) {
+    emitNativeWrapper(function, nativeCallbacks.at(function.id), true);
 }
 
 bool Builder::emitInstruction(const ir::Instruction& instruction) {
@@ -209,6 +333,10 @@ bool Builder::emitInstruction(const ir::Instruction& instruction) {
         case Opcode::call: result = emitCall(instruction); break;
         case Opcode::functionAddress:
             result = functions.at(*instruction.callee);
+            break;
+        case Opcode::cCallbackAddress:
+            result = builder.CreatePtrToInt(
+                    nativeCallbacks.at(*instruction.callee), builder.getInt64Ty(), temporary());
             break;
         case Opcode::typeSize:
         case Opcode::typeAlignment: {

@@ -8,8 +8,8 @@ built-in **Remote Desktop Connection (`mstsc.exe`)**
 
 | Directory | Module | Role |
 |---|---|---|
-| `hal/` | `remote_desktop.host.hal` | Thin macOS Objective-C HAL (`ScreenCaptureKit` aspect-fit capture, `VideoToolbox` low-latency H.264/HEVC encode & decode, `CGVirtualDisplay`, `CGEventPost`, HiDPI `NSCursor`, `NSPasteboard`) with noncopyable `deinit` Joyeer wrappers |
-| `rdp/tls/` | `remote_desktop.rdp.tls` | Non-blocking TCP + OpenSSL 3 STARTTLS (`TLS 1.2/1.3`) with in-memory self-signed RSA-2048 X.509 v3 certificate |
+| `hal/` | `remote_desktop.host.hal` | Joyeer-first macOS HAL (pure-Joyeer VideoToolbox `@c_callback()` H.264/HEVC encode output & hardware Annex-B decoder, synthetic NV12 frames, keyboard/Unicode/scroll CGEvent injection, aspect-fit mapping, cursor un-premultiply) over thin Objective-C glue (`ScreenCaptureKit`, `CGVirtualDisplay`, `NSCursor`, `NSPasteboard`) |
+| `rdp/tls/` | `remote_desktop.rdp.tls` | Pure-Joyeer non-blocking IPv4 TCP + OpenSSL 3 STARTTLS (`TLS 1.2/1.3`) over a thin C self-signed RSA-2048 X.509 v3 certificate helper |
 | `rdp/protocol/` | `remote_desktop.rdp.wire` | Pure-Joyeer `[MS-RDPBCGR]` + `[MS-RDPEDYC]` + `[MS-RDPEGFX]` AVC420 (ZGFX `0x04`) + `[MS-RDPEUDP]` over `System.udp*` + XT scancode keymap, clipboard echo suppression, and resize debouncing |
 | `rdp/session/` | `remote_desktop.rdp.session` | Live macOS RDP session wiring TLS, `[MS-RDPEGFX]` AVC420 VideoToolbox H.264 streaming, `CAPSTYPE_LARGE_POINTER` HiDPI hardware cursors, and `CGEventPost` input |
 | `rdp/server/` | `remote_desktop.rdp.server` | macOS RDP Server executable (`remote-desktop-rdp-server`) for Windows `mstsc.exe` |

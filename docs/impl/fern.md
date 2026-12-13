@@ -80,14 +80,21 @@ search = ["native/lib"]
 libs = ["m"]
 ```
 
-The only platform table names are `native.windows`, `native.linux`, and
-`native.macos`, with `search` and `libs` as their only keys. Relative search
-paths are based at the owning manifest, reject parent traversal, and can be
-`.`. Names follow the [compiler's logical library syntax](c-interop.md#3-static-and-dynamic-providers).
+The platform table names are `native.windows`, `native.linux`, `native.macos`,
+and `native.ios`. All four accept `search` and `libs` on `bin`/`test` modules.
+`native.macos` and `native.ios` additionally accept `frameworks = [...]`
+(Darwin framework names without `.framework` suffix) on `bin`/`test` modules
+**and** on local `source` modules with `native-bindings = true` (revising
+decision `0033` for Darwin frameworks; [decision 0052](../decisions/0052-c-structs-indirect-calls-and-frameworks.md)).
+Relative search paths are based at the owning manifest, reject parent traversal,
+and can be `.`. Names follow the [compiler's logical library syntax](c-interop.md#3-static-and-dynamic-providers).
 `check` validates the manifest but does not pass executable-only options to the
 compiler. A build passes common inputs before the active platform inputs;
-other platform tables are parsed but not used. These fields do not propagate
-through dependencies and are rejected on `source` modules.
+other platform tables are parsed but not used. `search` and `libs` do not
+propagate through dependencies and are rejected on `source` modules; active
+Darwin `frameworks` are collected and deduplicated across the selected module
+closure and forwarded as `--link-framework <name>` when linking executables on
+macOS. Remote source-only packages reject `frameworks`.
 
 Fern does not compile C, fetch dependencies, discover native providers itself,
 or deploy shared libraries. CMake can stage

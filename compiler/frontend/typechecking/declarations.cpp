@@ -300,7 +300,8 @@ void TypeCheckingBuilder::resolveGenericParameters(
     }
     for (const auto& attribute : declaration->attributes) {
         const auto name = attribute.name == nullptr ? std::string() : attribute.name->rawValue;
-        if (name == "c_extern" || name == "c_export" || name == "c_data") {
+        if (name == "c_extern" || name == "c_export" || name == "c_data" ||
+            name == "c_callback" || name == "c_indirect") {
             report(TypeCheckingDiagnosticId::genericNativeBinding, clause,
                    "a C binding cannot declare type parameters (spec 20.7)",
                    "write a non-generic binding and call it from generic code");
@@ -506,19 +507,82 @@ void TypeCheckingBuilder::resolveStructure(const syntax::StructDeclSyntax::Ptr& 
     const auto structure = model->semanticModelValue->declaredSymbol(declaration);
     if (!structure.has_value()) return;
     rejectEquatableName(declaration->name);
+    bool sawCStruct = false;
+    bool cStructValid = true;
+    SourceSpan cStructSpan {};
     for (const auto& attribute : declaration->attributes) {
         const auto name = attribute.name == nullptr ? std::string() : attribute.name->rawValue;
-        if ((name == "compiler_role" || name == "compiler_transfer") &&
-            !model->semanticModelValue->isPreludeSource(attribute.span)) {
-            report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
-                   "compiler prelude metadata is reserved for compiler-bundled declarations");
+        if (name == "compiler_role" || name == "compiler_transfer") {
+            if (!model->semanticModelValue->isPreludeSource(attribute.span)) {
+                report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
+                       "compiler prelude metadata is reserved for compiler-bundled declarations");
+            }
+            continue;
+        }
+        if (name == "c_struct") {
+            if (sawCStruct) {
+                report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
+                       "a struct may have only one '@c_struct()' annotation");
+                cStructValid = false;
+                continue;
+            }
+            sawCStruct = true;
+            cStructSpan = attribute.span;
+            if (!attribute.arguments.empty()) {
+                report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
+                       "@c_struct() takes no arguments",
+                       "write @c_struct() with empty parentheses");
+                cStructValid = false;
+            }
+            continue;
+        }
+        report(TypeCheckingDiagnosticId::invalidAnnotation, attribute.span,
+               "annotation '@" + name + "' is not permitted on a struct declaration",
+               "only '@c_struct()' is permitted on top-level struct declarations (spec 19.12)");
+        cStructValid = false;
+    }
+    if (sawCStruct) {
+        if (!model->semanticModelValue->isRuntimeSource(declaration->span)) {
+            report(TypeCheckingDiagnosticId::unauthorizedNativeBinding, cStructSpan,
+                   "@c_struct() requires an explicitly selected runtime compilation unit");
+            cStructValid = false;
+        }
+        if (!declaration->genericParameters.empty()) {
+            const auto clause = coveringSpan(declaration->genericParameters.front()->span,
+                                             declaration->genericParameters.back()->span);
+            report(TypeCheckingDiagnosticId::genericNativeBinding, clause,
+                   "a '@c_struct()' declaration cannot declare type parameters (spec 19.12, 20.7)");
+            cStructValid = false;
+        }
+        if (declaration->isLinear) {
+            report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->span,
+                   "a '@c_struct()' declaration cannot be 'linear' (spec 19.12)");
+            cStructValid = false;
+        }
+        if (declaration->deinitializer != nullptr) {
+            report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->deinitializer->span,
+                   "a '@c_struct()' declaration cannot declare 'deinit' (spec 19.12)");
+            cStructValid = false;
+        }
+        if (declaration->fields.empty()) {
+            report(TypeCheckingDiagnosticId::invalidNativeDeclaration, declaration->span,
+                   "a '@c_struct()' declaration must have at least one stored field (spec 19.12)");
+            cStructValid = false;
+        }
+        if (!cStructValid) {
+            model->cStructSymbols.erase(*structure);
         }
     }
     const auto structureType = model->typeContext
             .typeForSymbol(*structure, enterGenericType(*structure, declaration->genericParameters))
             .value_or(model->typeContext.errorType());
     model->symbolTypes[*structure] = structureType;
-    recordNodeType(declaration, structureType);
+    if (sawCStruct && !cStructValid) {
+        const auto id = model->semanticModelValue->nodeId(declaration);
+        if (id.has_value()) model->nodeTypes[*id] = structureType;
+    } else {
+        recordNodeType(declaration, structureType);
+    }
 
     TypedCallableSignature initializer {
         semantic::CallableKind::structureInitializer,

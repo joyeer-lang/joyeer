@@ -370,7 +370,8 @@ func checkedPackageSources(parsed: borrowing PackageManifest, name: String): Res
             "' declares a different module name '" + spec.name + "'"))
     }
     if spec.kind != "source" || spec.nativeBindings || spec.nativeLibraries.count != 0 ||
-        spec.pathDependencies.count != 0 || spec.nativeNames.count != 0 || spec.nativeSearchPaths.count != 0 {
+        spec.pathDependencies.count != 0 || spec.nativeNames.count != 0 ||
+        spec.nativeSearchPaths.count != 0 || spec.nativeFrameworks.count != 0 {
         return .Err(packageError(message: "remote package must contain a source-only module with no native or path dependencies"))
     }
     for name in spec.sources {

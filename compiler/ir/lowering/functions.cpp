@@ -293,7 +293,8 @@ void Builder::collectFunction(const syntax::FunctionDeclSyntax::Ptr& declaration
     function.coreContext = semanticModel.isCoreSource(declaration->span);
     if (const auto* binding = model->nativeBinding(*symbol)) {
         function.nativeBinding = *binding;
-        function.isExternal = binding->kind == NativeBindingKind::cImport;
+        function.isExternal = binding->kind == NativeBindingKind::cImport ||
+                binding->kind == NativeBindingKind::cIndirect;
     }
     if (module->sourceFile(0) != nullptr && !function.isExternal) {
         function.debugScope = debugScopeForNode(declaration, function.id);

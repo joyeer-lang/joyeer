@@ -191,11 +191,21 @@ public func entryRun(argc: Int32, argv: Int): Int32 {
     // With another thread panicking this parks (the flush takes a lock), so the exit status is the
     // panic's, never this thread's.
     stdoutFlush()
-    // Every thread must have been joined, or the allocation balance below is not final.
-    let unjoined = atomicLoad(address: staticSlot(index: 11))
+    // Every foreign callback source must be released and every thread joined, or the allocation
+    // balance below is not final (slot 11 packs active foreign sources in the high 32 bits and
+    // unjoined Joyeer threads in the low 32 bits; decision 0051).
+    let concurrency = atomicLoad(address: staticSlot(index: 11)) &as UInt64
+    let activeForeign = concurrency >> 32
+    if activeForeign != 0 {
+        writeText(address: literalAddress(text: "Joyeer runtime error: "))
+        writeDecimal(value: activeForeign)
+        writeText(address: literalAddress(text: " foreign callback source(s) not released\n"))
+        return 1
+    }
+    let unjoined = concurrency & 4294967295
     if unjoined != 0 {
         writeText(address: literalAddress(text: "Joyeer runtime error: "))
-        writeNumber(value: unjoined)
+        writeDecimal(value: unjoined)
         writeText(address: literalAddress(text: " thread(s) not joined\n"))
         return 1
     }

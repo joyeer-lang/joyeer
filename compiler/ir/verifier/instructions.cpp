@@ -322,6 +322,7 @@ void FunctionVerifier::verifyInstruction(const BasicBlock& block, size_t index, 
         // Calls and function values (calls.cpp).
         case Opcode::call: verifyCall(site); break;
         case Opcode::functionAddress: verifyFunctionAddress(site); break;
+        case Opcode::cCallbackAddress: verifyCCallbackAddress(site); break;
         case Opcode::callIndirect: verifyIndirectCall(site); break;
 
         // Structs and enums (aggregates.cpp).

@@ -67,21 +67,13 @@ std::optional<TypeId> TypeCheckingBuilder::checkExpression(
             const auto access = std::static_pointer_cast<syntax::AccessExprSyntax>(expression);
             const auto consumes = access->marker != nullptr &&
                     access->marker->kind == kwConsume;
-            if (consumes && !isMemberCall(access->operand)) {
-                if (!permittedMoves.contains(expression.get())) {
-                    report(
-                        TypeCheckingDiagnosticId::invalidConsumeArgument,
-                        expression->span,
-                        "'consume' is only valid on an argument, the receiver of a consuming "
-                        "method call, or where a value is stored (a binding, an assignment, "
-                        "or an aggregate element)");
-                } else if (!isConsumable(access->operand) && !isSubscript(access->operand)) {
-                    report(
-                        TypeCheckingDiagnosticId::invalidConsumeArgument,
-                        access->operand->span,
-                        "consuming argument must be an owning local, consuming parameter, "
-                        "or temporary");
-                }
+            if (consumes && !isMemberCall(access->operand) && !permittedMoves.contains(expression.get())) {
+                report(
+                    TypeCheckingDiagnosticId::invalidConsumeArgument,
+                    expression->span,
+                    "'consume' is only valid on an argument, the receiver of a consuming "
+                    "method call, or where a value is stored (a binding, an assignment, "
+                    "or an aggregate element)");
             }
             const auto diagnosticsBeforeOperand = diagnostics.size();
             result = checkExpression(
@@ -89,17 +81,21 @@ std::optional<TypeId> TypeCheckingBuilder::checkExpression(
                     expected,
                     consumes ? ReceiverMarker::consume : ReceiverMarker::inout)
                     .value_or(model->typeContext.errorType());
-            // A subscript is judged once its base is typed: a String byte reports only itself, since a
-            // consumable base would not help.
+            // Check consumability after typing the operand so deferred member/field references
+            // (such as `holder.items`) and subscript bases (such as String bytes) are resolved.
             if (consumes && !isMemberCall(access->operand) && permittedMoves.contains(expression.get()) &&
-                isSubscript(access->operand) &&
-                !(diagnosticsBeforeOperand == diagnostics.size() && rejectConsumedStringByte(access->operand)) &&
-                !isStringByte(access->operand) && !isConsumable(access->operand)) {
-                report(
-                    TypeCheckingDiagnosticId::invalidConsumeArgument,
-                    access->operand->span,
-                    "consuming argument must be an owning local, consuming parameter, "
-                    "or temporary");
+                result != model->typeContext.errorType()) {
+                const bool handledStringByte = isSubscript(access->operand) &&
+                        ((diagnosticsBeforeOperand == diagnostics.size() && rejectConsumedStringByte(access->operand)) ||
+                         isStringByte(access->operand));
+                if (!handledStringByte && !isConsumable(access->operand)) {
+                    report(
+                        TypeCheckingDiagnosticId::invalidConsumeArgument,
+                        access->operand->span,
+                        "consuming argument must be an owning local, consuming parameter, "
+                        "or temporary",
+                        "bind or copy the value into a local variable first, or declare the parameter 'consuming'");
+                }
             }
             break;
         }

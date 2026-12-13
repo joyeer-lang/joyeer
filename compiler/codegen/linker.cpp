@@ -484,6 +484,19 @@ LinkResult Linker::link(
         }
         logicalLibraryNames.push_back(name);
     }
+    if (!options.nativeFrameworks.empty()) {
+#if !defined(__APPLE__)
+        report(LinkDiagnosticId::fileError, "--link-framework is supported only on Darwin targets");
+        return result;
+#else
+        for (const auto& framework : options.nativeFrameworks) {
+            if (!isNativeFrameworkName(framework)) {
+                report(LinkDiagnosticId::fileError, "invalid Darwin framework name '" + framework + "'");
+                return result;
+            }
+        }
+#endif
+    }
 #if defined(_WIN32)
     BackendDiagnostic libraryDiagnostic;
     struct PathCollection {
@@ -863,6 +876,12 @@ LinkResult Linker::link(
 #endif
         }
     }
+#if defined(__APPLE__)
+    for (const auto& framework : options.nativeFrameworks) {
+        lldArguments.emplace_back("-framework");
+        lldArguments.push_back(framework);
+    }
+#endif
     lldArguments.push_back(runtimePath);
 #if defined(_WIN32)
     lldArguments.insert(lldArguments.end(), platformLibraries.begin(), platformLibraries.end());

@@ -455,6 +455,16 @@ const NativeBinding* TypeCheckedModel::nativeBinding(semantic::SymbolId symbol) 
     return found == nativeBindings.end() ? nullptr : &found->second;
 }
 
+bool TypeCheckedModel::isCStructSymbol(semantic::SymbolId symbol) const {
+    return cStructSymbols.contains(symbol);
+}
+
+bool TypeCheckedModel::isCStruct(TypeId type) const {
+    const auto* record = typeContext.type(type);
+    return record != nullptr && record->kind == TypeKind::structure &&
+            record->arguments.empty() && cStructSymbols.contains(record->symbol);
+}
+
 std::optional<semantic::SymbolId> TypeCheckedModel::referencedSymbol(
         const syntax::NodePtr& node) const {
     const auto id = semanticModelValue->nodeId(node);
@@ -615,6 +625,14 @@ std::optional<TypeId> TypeCheckedModel::layoutIntrinsicType(const syntax::NodePt
     if (!id.has_value()) return std::nullopt;
     const auto found = layoutIntrinsicTypes.find(*id);
     if (found == layoutIntrinsicTypes.end()) return std::nullopt;
+    return found->second;
+}
+
+std::optional<semantic::SymbolId> TypeCheckedModel::cCallbackTarget(const syntax::NodePtr& node) const {
+    const auto id = semanticModelValue->nodeId(node);
+    if (!id.has_value()) return std::nullopt;
+    const auto found = cCallbackTargets.find(*id);
+    if (found == cCallbackTargets.end()) return std::nullopt;
     return found->second;
 }
 

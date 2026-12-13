@@ -1,0 +1,224 @@
+// End-to-end fixture for `@c_callback()`, `joyeer_intrinsic_c_callback_address`,
+// and foreign-thread entry registration (spec: 19-c-interop.md §19.11).
+
+import runtime.foreign_peer
+
+@c_extern(symbol: "cinterop_call_scalar_cb")
+private func callScalarCb(fn: Int, flag: Bool, small: Int8, u16: UInt16, f32: Float, f64: Double): Int16
+
+@c_extern(symbol: "cinterop_call_highbit_cb")
+private func callHighBitCb(fn: Int, value: UInt8, invert: Bool): UInt8
+
+@c_extern(symbol: "cinterop_call_struct_cb", pointer: "record")
+private func callStructCb(record: [UInt8]): Int
+
+@c_extern(symbol: "cinterop_run_on_foreign_threads")
+private func runOnForeignThreads(fn: Int, userData: Int, threads: Int32, iterations: Int32): Int32
+
+@c_extern(symbol: "cinterop_start_delayed_foreign_callback")
+private func startDelayedForeign(fn: Int, userData: Int, delayMs: Int32): Int
+
+@c_extern(symbol: "cinterop_join_delayed_foreign_callback")
+private func joinDelayedForeign(handle: Int): Void
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_acquire")
+private func foreignAcquire(): Int
+
+@c_extern(symbol: "joyeer_runtime_foreign_callback_release")
+private func foreignRelease(): Void
+
+@c_extern(symbol: "joyeer_runtime_active_allocations")
+private func activeAllocations(): Int
+
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func addressOf(bytes: inout [UInt8]): Int
+
+@c_extern(symbol: "joyeer_intrinsic_store_u64")
+private func store64(address: Int, value: UInt64): Void
+
+@c_extern(symbol: "joyeer_intrinsic_load_u64")
+private func load64(address: Int): UInt64
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_add")
+private func atomicAdd(address: Int, delta: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_load")
+private func atomicLoad(address: Int): Int
+
+@c_extern(symbol: "joyeer_channel_create_abi")
+private func channelCreateAbi(capacity: Int, elemSize: Int, alignment: Int, destroy: Int,
+    senderOut: Int, receiverOut: Int): Int
+
+@c_extern(symbol: "joyeer_channel_send_abi")
+private func channelSendAbi(sender: Int, value: Int): Int
+
+@c_extern(symbol: "joyeer_channel_receive_abi")
+private func channelReceiveAbi(receiver: Int, value: Int): Int
+
+@c_extern(symbol: "joyeer_channel_close_abi")
+private func channelCloseAbi(end: Int): Void
+
+private struct ForeignCallbackGuard {
+    private var active: Bool
+    deinit() {
+        if self.active {
+            foreignRelease()
+            &self.active = false
+        }
+    }
+    borrowing func isActive(): Bool { return self.active }
+}
+
+private struct DelayedForeignOwner {
+    private var handle: Int
+    private let guard: ForeignCallbackGuard
+    deinit() {
+        if self.handle != 0 {
+            joinDelayedForeign(handle: self.handle)
+            &self.handle = 0
+        }
+    }
+    borrowing func isRunning(): Bool { return self.handle != 0 && self.guard.isActive() }
+}
+
+// Same Joyeer name as `foreign-callbacks-peer.joyeer` (internal linkage, no collision).
+@c_callback()
+private func onEvent(userData: Int, value: Int): Int {
+    return userData + value
+}
+
+@c_callback()
+private func onScalars(flag: Bool, small: Int8, u16: UInt16, f32: Float, f64: Double): Int16 {
+    if !flag { return -32000 }
+    if u16 == 65000 && small == -128 { return -128 }
+    let total = (small as Int) + (u16 as Int) + (f32 as Int) + (f64 as Int)
+    return total as Int16
+}
+
+@c_callback()
+private func onHighBitByte(value: UInt8, invert: Bool): UInt8 {
+    if invert { return value ^ 255 }
+    return value
+}
+
+@c_callback()
+private func onForeignWorker(counterAddr: Int, threadId: Int32, iteration: Int32): Void {
+    // Exercise managed allocations (String + [UInt8]) from a foreign OS thread without `spawn`.
+    let tag = "t\(threadId)-\(iteration)"
+    let bytes = tag.utf8()
+    let delta = bytes.count
+    atomicAdd(address: counterAddr, delta: delta)
+}
+
+@c_callback()
+private func onForeignChannelSend(senderHandle: Int, threadId: Int32, iteration: Int32): Void {
+    var slot: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let addr = addressOf(bytes: &slot)
+    let payload: Int = 12345 + (threadId as Int) + (iteration as Int)
+    store64(address: addr, value: payload &as UInt64)
+    channelSendAbi(sender: senderHandle, value: addr)
+    channelCloseAbi(end: senderHandle)
+}
+
+@c_callback()
+private func onForeignPanic(userData: Int, threadId: Int32, iteration: Int32): Void {
+    fatalError(message: "foreign callback boom")
+}
+
+private func runAll(): Int {
+    // 1. Synchronous scalar + floating-point ABI round-trip (including high-bit unsigned and negative narrow returns).
+    let scalarFn = joyeer_intrinsic_c_callback_address(function: onScalars)
+    let scalarRes = callScalarCb(fn: scalarFn, flag: true, small: -5, u16: 300, f32: 4.0, f64: 11.0)
+    if scalarRes != 310 { return 1 }
+    if callScalarCb(fn: scalarFn, flag: false, small: 127, u16: 65000, f32: 1.5, f64: 2.5) != -32000 { return 1 }
+    if callScalarCb(fn: scalarFn, flag: true, small: -128, u16: 65000, f32: 0.0, f64: 0.0) != -128 { return 1 }
+    let byteFn = joyeer_intrinsic_c_callback_address(function: onHighBitByte)
+    if callHighBitCb(fn: byteFn, value: 200, invert: false) != 200 { return 1 }
+    if callHighBitCb(fn: byteFn, value: 200, invert: true) != 55 { return 1 }
+
+    // 2. Callback inside a [UInt8] C struct + same-name private callback in peer module.
+    var record: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let recAddr = addressOf(bytes: &record)
+    store64(address: recAddr, value: joyeer_intrinsic_c_callback_address(function: onEvent) &as UInt64)
+    store64(address: recAddr + 8, value: 100 &as UInt64)
+    if callStructCb(record: record) != 177 { return 2 }
+    if runtime.foreign_peer.invokePeerCallback(seed: 10) != 177 { return 3 }
+
+    // 3. Concurrent foreign OS threads allocating managed Joyeer objects without `spawn`.
+    let baseline = activeAllocations()
+    if true {
+        if foreignAcquire() != 0 { return 4 }
+        let guard = ForeignCallbackGuard(active: true)
+        var counterBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        let counterAddr = addressOf(bytes: &counterBuf)
+        let rc = runOnForeignThreads(
+            fn: joyeer_intrinsic_c_callback_address(function: onForeignWorker),
+            userData: counterAddr,
+            threads: 4,
+            iterations: 50)
+        if rc != 0 { return 5 }
+        let totalBytes = atomicLoad(address: counterAddr)
+        if totalBytes <= 0 { return 6 }
+        // `guard` stays live until the block ends, releasing after threads joined.
+        if !guard.isActive() { return 6 }
+    }
+    if activeAllocations() != baseline { return 7 }
+
+    // 4. Foreign OS thread wakes main thread blocked in channel receive (no channel deadlock).
+    if true {
+        if foreignAcquire() != 0 { return 8 }
+        var senderSlot: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        var receiverSlot: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        let sOut = addressOf(bytes: &senderSlot)
+        let rOut = addressOf(bytes: &receiverSlot)
+        if channelCreateAbi(capacity: 2, elemSize: 8, alignment: 8, destroy: 0,
+            senderOut: sOut, receiverOut: rOut) != 0 {
+            foreignRelease()
+            return 9
+        }
+        let senderHandle = load64(address: sOut) &as Int
+        let receiverHandle = load64(address: rOut) &as Int
+        let h = startDelayedForeign(
+            fn: joyeer_intrinsic_c_callback_address(function: onForeignChannelSend),
+            userData: senderHandle,
+            delayMs: 15)
+        if h == 0 {
+            channelCloseAbi(end: senderHandle)
+            channelCloseAbi(end: receiverHandle)
+            foreignRelease()
+            return 10
+        }
+        // DelayedForeignOwner.deinit joins the foreign thread BEFORE its `guard` field releases.
+        let owner = DelayedForeignOwner(handle: h, guard: ForeignCallbackGuard(active: true))
+        if !owner.isRunning() { return 10 }
+        var recvBuf: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0]
+        let recvAddr = addressOf(bytes: &recvBuf)
+        let got = channelReceiveAbi(receiver: receiverHandle, value: recvAddr)
+        channelCloseAbi(end: receiverHandle)
+        if got != 1 { return 11 }
+        let received = load64(address: recvAddr) &as Int
+        if received != 12345 { return 12 }
+    }
+    if activeAllocations() != baseline { return 13 }
+
+    print(value: "foreign callbacks passed")
+    return 0
+}
+
+func main(args: [String]): Int {
+    if args.count == 1 && args[0] == "panic" {
+        if foreignAcquire() != 0 { return 20 }
+        runOnForeignThreads(
+            fn: joyeer_intrinsic_c_callback_address(function: onForeignPanic),
+            userData: 0,
+            threads: 1,
+            iterations: 1)
+        foreignRelease()
+        return 21
+    }
+    if args.count == 1 && args[0] == "leak" {
+        if foreignAcquire() != 0 { return 30 }
+        return 0
+    }
+    return runAll()
+}

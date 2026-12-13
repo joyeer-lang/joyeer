@@ -598,7 +598,7 @@ TEST_F(DictRoleTest, ANoncopyableValueHasNoCopier) {
 // `logicalAnd` slot, wire 27 merged opcode families, wire 28 numbered opcodes densely, and wire 29 removed the
 // String opcodes (decision 0028).
 TEST_F(DictRoleTest, TheWireCarriesTheDictionaryRoles) {
-    EXPECT_EQ(joyeer::llvmbackend::wire::version, 29u);
+    EXPECT_EQ(joyeer::llvmbackend::wire::version, 31u);
     load("func size(table: Table<String, [Int]>): Int { return table.count }\n");
     const auto module = lower();
     ASSERT_NE(module, nullptr);

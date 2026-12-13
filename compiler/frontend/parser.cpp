@@ -291,9 +291,30 @@ syntax::NodePtr Parser::parseTopLevelItem() {
                    "compiler prelude annotations require a struct, enum, protocol or function");
             return declaration;
         }
+        const bool isStructStart = cursor.at(kwStruct) ||
+                (cursor.at(identifier) && cursor.peek()->rawValue == "linear" &&
+                 cursor.peek(1) != nullptr && cursor.peek(1)->kind == kwStruct &&
+                 !cursor.peek(1)->startsLine);
+        const bool hasCStructAttribute = std::any_of(
+                attributes.begin(), attributes.end(), [](const syntax::AttributeSyntax& attribute) {
+                    return attribute.name != nullptr && attribute.name->rawValue == "c_struct";
+                });
+        if (isStructStart && hasCStructAttribute) {
+            auto declaration = parseTopLevelItem();
+            if (declaration != nullptr && declaration->kind == syntax::Kind::structDecl) {
+                std::static_pointer_cast<syntax::DeclSyntax>(declaration)->attributes = std::move(attributes);
+                if (modifier != nullptr) {
+                    declaration->visibility = visibilityFor(modifier->kind);
+                    declaration->explicitVisibility = true;
+                }
+                declaration->span = spanFrom(start);
+                return declaration;
+            }
+            return declaration;
+        }
         if (!cursor.at(kwFunc)) {
             report(DiagnosticId::unsupportedSyntax, spanFrom(start),
-                   "declaration annotations are supported only on top-level functions");
+                   "declaration annotations are supported only on top-level functions (or '@c_struct()' on top-level structs)");
             return parseTopLevelItem();
         }
         auto declaration = parseFunctionDecl(true);
@@ -387,7 +408,7 @@ bool Parser::rejectMemberAnnotations() {
     const size_t start = cursor.position();
     while (cursor.at(atSign)) parseAttribute();
     report(DiagnosticId::unsupportedSyntax, spanFrom(start),
-           "declaration annotations are supported only on top-level functions, not on members");
+           "declaration annotations are supported only on top-level functions (or '@c_struct()' on top-level structs), not on members");
     return true;
 }
 
@@ -628,20 +649,11 @@ bool Parser::isNestedAnnotation(uint32_t declarationColumn) const {
 }
 
 uint32_t Parser::declarationColumn(size_t keyword) const {
-    const auto token = cursor.tokenAt(keyword);
-    if (keyword > 0 && !token->startsLine) {
-        const auto before = cursor.tokenAt(keyword - 1);
-        if (isVisibility(before->kind)) return before->columnAt;
-        // `linear struct`: the declaration starts at the contextual modifier.
-        if (before->kind == identifier && before->rawValue == "linear") {
-            if (keyword > 1 && !before->startsLine) {
-                const auto outer = cursor.tokenAt(keyword - 2);
-                if (isVisibility(outer->kind)) return outer->columnAt;
-            }
-            return before->columnAt;
-        }
+    size_t pos = keyword;
+    while (pos > 0 && !cursor.tokenAt(pos)->startsLine) {
+        --pos;
     }
-    return token->columnAt;
+    return cursor.tokenAt(pos)->columnAt;
 }
 
 syntax::FunctionDeclSyntax::Ptr Parser::parseMethodDecl() {

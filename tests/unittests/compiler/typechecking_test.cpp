@@ -2710,12 +2710,26 @@ TEST_F(TypeCheckingTest, ConsumeMovesANoncopyableValueIntoWhereItIsStored) {
         "func f() { let a = open()\n var b = open()\n b = consume a }\n",
         "struct Holder { var inner: Handle }\n"
         "func f(h: consuming Handle): Holder { return Holder(inner: consume h) }\n",
+        // spec: 04-memory.md §4.3
+        "struct Holder { var inner: Handle\n var tag: Int }\n"
+        "func f() { var h = Holder(inner: open(), tag: 1)\n let taken = consume h.inner\n print(value: taken.fd) }\n",
+        "struct Holder { var inner: Handle }\n"
+        "func f(h: consuming Holder) { let taken = consume h.inner\n print(value: taken.fd) }\n",
     };
     for (const auto& body : moves) {
         SCOPED_TRACE(body);
         check(std::string(handlePrelude) + body);
         EXPECT_TRUE(checking.succeeded()) << joyeer::typing::dump(checking.diagnostics);
     }
+
+    // Error recovery: consuming an unknown field reports only unknown-member (no cascading invalid-consume-argument).
+    check(std::string(handlePrelude) +
+          "struct Holder { var inner: Handle }\n"
+          "func f() { var h = Holder(inner: open())\n let taken = consume h.bogus }\n");
+    EXPECT_TRUE(hasMethodDiagnostic(joyeer::typing::TypeCheckingDiagnosticId::unknownMember))
+            << joyeer::typing::dump(checking.diagnostics);
+    EXPECT_FALSE(hasMethodDiagnostic(joyeer::typing::TypeCheckingDiagnosticId::invalidConsumeArgument))
+            << joyeer::typing::dump(checking.diagnostics);
 }
 
 TEST_F(TypeCheckingTest, ConsumeStillNeedsAnOwningLocalAndAStoringContext) {
@@ -2723,6 +2737,9 @@ TEST_F(TypeCheckingTest, ConsumeStillNeedsAnOwningLocalAndAStoringContext) {
         // a borrowed parameter is not owned
         "struct Holder { var inner: Handle }\n"
         "func f(h: Handle) { let w = Holder(inner: consume h) }\n",
+        // a field of a borrowed parameter is not owned
+        "struct Holder { var inner: Handle }\n"
+        "func f(h: Holder) { let taken = consume h.inner }\n",
         // `consume` on a plain borrowing call argument is still wrong
         "func use(handle: Handle) { }\n"
         "func f() { let a = open()\n use(handle: consume a) }\n",

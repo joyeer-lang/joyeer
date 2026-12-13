@@ -24,6 +24,7 @@ struct CommandLineArguments {
     std::vector<std::filesystem::path> nativeLibraries;
     std::vector<joyeer::NativeLinkInput> nativeLinkInputs;
     std::vector<std::filesystem::path> nativeSearchPaths;
+    std::vector<std::string> nativeFrameworks;
     std::filesystem::path sysroot;       // --sysroot; empty means the executable's directory
     bool standardLibrary = true;         // --no-stdlib clears it
     bool printSysroot = false;

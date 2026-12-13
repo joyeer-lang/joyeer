@@ -144,9 +144,13 @@ operating systems' lock types fit the storage) and the `RuntimeThreadsObjectSymb
 
 ## Thread safety
 
-Decision [0017](../decisions/0017-runtime-thread-safety.md). Every runtime function may be called
-from any started thread. Locks are taken only while the count of unjoined threads (slot 11) is
-non-zero, so a single-threaded program pays one load and one branch per lock site. The locks
+Decision [0017](../decisions/0017-runtime-thread-safety.md) and
+[0051](../decisions/0051-c-callbacks-and-foreign-threads.md). Every runtime function may be called
+from any started Joyeer thread or registered foreign OS thread. Locks are taken only while static
+slot 11 is non-zero (low 32 bits: unjoined Joyeer threads, limit 256; high 32 bits: active foreign
+callback sources registered via `joyeer_runtime_foreign_callback_acquire` / `release` in the lazy
+`runtime-foreign-callbacks` archive member, limit `65536`), so a single-threaded program pays one
+load and one branch per lock site. The locks
 (`core/locks.joyeer`) sleep: a futex mutex on Linux (built on the atomic compare-and-exchange and
 exchange intrinsics), `SRWLOCK` on Windows, `os_unfair_lock` on macOS. The allocator has one lock
 (slot 12); standard output (slot 13) and standard input (slot 14) have separate locks and state
@@ -169,7 +173,7 @@ Sixty-four eight-byte, zero-initialised words shared by every unit of a program
 | 8 | streams | input system-call scratch |
 | 9 | panic | panic scratch |
 | 10 | | free |
-| 11 | threads | the number of unjoined threads |
+| 11 | threads / foreign callbacks | packed concurrency count: low 32 bits = unjoined Joyeer threads, high 32 bits = active foreign callback sources (decision 0051) |
 | 12 | allocator | the allocator lock |
 | 13 | streams | the output lock |
 | 14 | streams | the input lock |
@@ -565,7 +569,7 @@ spec §21.9), linked only into a program that creates a channel (which also link
 count, element destroy callback, a closed flag per end and the ring buffer; the receiver handle is the block
 address plus one. Everything, including the "last closer frees the block" decision, happens under the mutex;
 closing the receiver moves queued values into a private buffer while holding it and destroys them after
-unlocking. A wait with no unjoined thread (static slot 11
+unlocking. A wait with no unjoined thread and no active foreign callback source (static slot 11
 zero) traps as `channel deadlock`. The tests are `tests/unittests/runtime/channel_test.cpp`.
 `waitForChannel` registers an optional waiter in each channel block only if none is ready. A send
 or sender close latches the waiter's condition predicate while holding the channel lock; the waiter

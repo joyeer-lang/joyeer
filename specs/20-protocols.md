@@ -185,7 +185,7 @@ In v1, `generic_params` is accepted on **top-level functions** and on
 **`struct` and `enum` declarations** (§20.12). Methods,
 `init`, subscripts, extensions (which bind their type's parameters instead,
 §20.12.2), protocol requirements, and C
-bindings (`@c_extern`, `@c_export`) may not declare type parameters
+bindings (`@c_extern`, `@c_export`, `@c_data`, `@c_callback()`, `@c_struct()`, `@c_indirect()`) may not declare type parameters
 (`type-checking.invalid-generic-declaration`; for a C binding,
 `type-checking.generic-native-binding`). A protocol repeated in one constraint
 (`P & P`) is an error.
@@ -444,8 +444,8 @@ compiler can report every instance and its size
   allowed in a generic signature. Postfix `?` requires the operand's error
   type and the enclosing function's error type to be the same type in the
   body: the same type parameter or the same concrete type.
-- **C interoperation (§19).** A generic function cannot carry `@c_extern` or
-  `@c_export`, and a protocol requirement is not a C signature
+- **C interoperation (§19).** A generic function or struct cannot carry `@c_extern`,
+  `@c_export`, `@c_data`, `@c_callback()`, `@c_struct()`, or `@c_indirect()`, and a protocol requirement is not a C signature
   (`type-checking.generic-native-binding`). A generic function may call
   non-generic functions that wrap native bindings.
 - **Patterns (§7).** No pattern matches a protocol or a type parameter.
