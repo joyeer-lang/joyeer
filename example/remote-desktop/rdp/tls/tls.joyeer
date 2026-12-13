@@ -1,6 +1,5 @@
-// Pure-Joyeer non-blocking IPv4 TCP + OpenSSL 3 STARTTLS (TLS 1.2/1.3) transport.
-// Only the process-cached self-signed RSA-2048 X.509 v3 certificate builder stays in
-// native C (`joyeer_rdp_default_server_ssl_ctx` in `rd_tls_macos.c`).
+// Pure-Joyeer non-blocking IPv4 TCP + OpenSSL 3 STARTTLS (TLS 1.2/1.3) transport,
+// including self-signed RSA-2048 X.509 v3 server certificate generation (zero C files).
 
 import System
 import Foundation
@@ -70,13 +69,99 @@ private func posixClose(fd: Int32): Int32
 @c_extern(symbol: "__error")
 private func darwinErrnoPtr(): Int
 
-// ---- OpenSSL 3 C bindings ----
+@c_extern(symbol: "time")
+private func posixTime(tloc: Int): Int
 
-@c_extern(symbol: "joyeer_rdp_default_server_ssl_ctx")
-private func defaultServerSslCtx(): Int
+@c_extern(symbol: "gethostname", pointer: "name")
+private func posixGethostname(name: inout [UInt8], length: UInt64): Int32
+
+// ---- OpenSSL 3 C bindings (zero custom C glue) ----
 
 @c_extern(symbol: "TLS_server_method")
 private func tlsServerMethod(): Int
+
+@c_extern(symbol: "EVP_PKEY_CTX_new_id")
+private func evpPkeyCtxNewId(id: Int32, engine: Int): Int
+
+@c_extern(symbol: "EVP_PKEY_CTX_free")
+private func evpPkeyCtxFree(ctx: Int): Void
+
+@c_extern(symbol: "EVP_PKEY_keygen_init")
+private func evpPkeyKeygenInit(ctx: Int): Int32
+
+@c_extern(symbol: "EVP_PKEY_CTX_set_rsa_keygen_bits")
+private func evpPkeyCtxSetRsaBits(ctx: Int, bits: Int32): Int32
+
+@c_extern(symbol: "EVP_PKEY_keygen", pointer: "outPkey")
+private func evpPkeyKeygen(ctx: Int, outPkey: inout [UInt8]): Int32
+
+@c_extern(symbol: "EVP_PKEY_free")
+private func evpPkeyFree(pkey: Int): Void
+
+@c_extern(symbol: "EVP_sha256")
+private func evpSha256(): Int
+
+@c_extern(symbol: "X509_new")
+private func x509New(): Int
+
+@c_extern(symbol: "X509_free")
+private func x509Free(x509: Int): Void
+
+@c_extern(symbol: "X509_set_version")
+private func x509SetVersion(x509: Int, version: Int): Int32
+
+@c_extern(symbol: "X509_get_serialNumber")
+private func x509GetSerial(x509: Int): Int
+
+@c_extern(symbol: "ASN1_INTEGER_set")
+private func asn1IntegerSet(asn1: Int, value: Int): Int32
+
+@c_extern(symbol: "X509_getm_notBefore")
+private func x509GetNotBefore(x509: Int): Int
+
+@c_extern(symbol: "X509_getm_notAfter")
+private func x509GetNotAfter(x509: Int): Int
+
+@c_extern(symbol: "X509_gmtime_adj")
+private func x509GmtimeAdj(timeVal: Int, adjSeconds: Int): Int
+
+@c_extern(symbol: "X509_set_pubkey")
+private func x509SetPubkey(x509: Int, pkey: Int): Int32
+
+@c_extern(symbol: "X509_get_subject_name")
+private func x509GetSubjectName(x509: Int): Int
+
+@c_extern(symbol: "X509_NAME_add_entry_by_txt", pointer: "field", pointer: "bytes")
+private func x509NameAddEntryByTxt(name: Int, field: [UInt8], entryType: Int32,
+    bytes: [UInt8], length: Int32, loc: Int32, setFlag: Int32): Int32
+
+@c_extern(symbol: "X509_set_issuer_name")
+private func x509SetIssuerName(x509: Int, name: Int): Int32
+
+@c_extern(symbol: "X509V3_set_ctx", pointer: "ctx")
+private func x509V3SetCtx(ctx: inout [UInt8], issuer: Int, subject: Int,
+    req: Int, crl: Int, flags: Int32): Void
+
+@c_extern(symbol: "OBJ_txt2nid", pointer: "name")
+private func objTxt2Nid(name: [UInt8]): Int32
+
+@c_extern(symbol: "X509V3_EXT_conf_nid", pointer: "ctx", pointer: "value")
+private func x509V3ExtConfNid(conf: Int, ctx: inout [UInt8], extNid: Int32, value: [UInt8]): Int
+
+@c_extern(symbol: "X509_add_ext")
+private func x509AddExt(x509: Int, ext: Int, loc: Int32): Int32
+
+@c_extern(symbol: "X509_EXTENSION_free")
+private func x509ExtensionFree(ext: Int): Void
+
+@c_extern(symbol: "X509_sign")
+private func x509Sign(x509: Int, pkey: Int, md: Int): Int32
+
+@c_extern(symbol: "SSL_CTX_use_certificate")
+private func sslCtxUseCertificate(ctx: Int, x509: Int): Int32
+
+@c_extern(symbol: "SSL_CTX_use_PrivateKey")
+private func sslCtxUsePrivateKey(ctx: Int, pkey: Int): Int32
 
 @c_extern(symbol: "TLS_client_method")
 private func tlsClientMethod(): Int
@@ -212,6 +297,98 @@ private func cStringBytes(text: String): [UInt8] {
     var out = text.utf8()
     &out.append(element: 0)
     return out
+}
+
+private func readU64LE(bytes: [UInt8], offset: Int): UInt64 {
+    var acc: UInt64 = 0
+    var i = 0
+    while i < 8 {
+        acc = acc | ((bytes[offset + i] as UInt64) << ((i * 8) as UInt64))
+        i = i + 1
+    }
+    return acc
+}
+
+private func addX509V3Ext(x509: Int, v3ctx: inout [UInt8], name: String, value: String) {
+    let nid = objTxt2Nid(name: cStringBytes(text: name))
+    let ext = x509V3ExtConfNid(conf: 0, ctx: &v3ctx, extNid: nid, value: cStringBytes(text: value))
+    if ext != 0 {
+        let _add = x509AddExt(x509: x509, ext: ext, loc: -1)
+        x509ExtensionFree(ext: ext)
+    }
+}
+
+// Pure-Joyeer self-signed RSA-2048 X.509 v3 server SSL_CTX builder (TLS >= 1.2)
+// with X.509 v3 extensions expected by Windows Schannel / mstsc.exe.
+private func defaultServerSslCtx(): Int {
+    let ctx = sslCtxNew(method: tlsServerMethod())
+    if ctx == 0 { return 0 }
+    let _min = sslCtxCtrl(ctx: ctx, cmd: sslCtrlSetMinProtoVersion, larg: tls12Version, parg: 0)
+
+    let pctx = evpPkeyCtxNewId(id: 6, engine: 0) // EVP_PKEY_RSA = 6
+    if pctx == 0 {
+        sslCtxFree(ctx: ctx)
+        return 0
+    }
+    var pkeyBuf = makeZeroBytes(count: 8)
+    let keyOk = evpPkeyKeygenInit(ctx: pctx) > 0 &&
+        evpPkeyCtxSetRsaBits(ctx: pctx, bits: 2048) > 0 &&
+        evpPkeyKeygen(ctx: pctx, outPkey: &pkeyBuf) > 0
+    evpPkeyCtxFree(ctx: pctx)
+    let pkey = readU64LE(bytes: pkeyBuf, offset: 0) &as Int
+    if !keyOk || pkey == 0 {
+        if pkey != 0 { evpPkeyFree(pkey: pkey) }
+        sslCtxFree(ctx: ctx)
+        return 0
+    }
+
+    let x509 = x509New()
+    if x509 == 0 {
+        evpPkeyFree(pkey: pkey)
+        sslCtxFree(ctx: ctx)
+        return 0
+    }
+    let _v = x509SetVersion(x509: x509, version: 2)
+    let _s = asn1IntegerSet(asn1: x509GetSerial(x509: x509), value: posixTime(tloc: 0))
+    let _nb = x509GmtimeAdj(timeVal: x509GetNotBefore(x509: x509), adjSeconds: -86400)
+    let _na = x509GmtimeAdj(timeVal: x509GetNotAfter(x509: x509), adjSeconds: 365 * 86400)
+    let _pk = x509SetPubkey(x509: x509, pkey: pkey)
+
+    var hostBuf = makeZeroBytes(count: 128)
+    let hrc = posixGethostname(name: &hostBuf, length: 127)
+    &hostBuf[127] = 0
+    let cnBytes: [UInt8] = if hrc == 0 && hostBuf[0] != 0 {
+        hostBuf
+    } else {
+        cStringBytes(text: "joyeer-macos-rdp")
+    }
+
+    let subj = x509GetSubjectName(x509: x509)
+    let _o = x509NameAddEntryByTxt(name: subj, field: cStringBytes(text: "O"),
+        entryType: 4097, bytes: cStringBytes(text: "Joyeer Remote Desktop"),
+        length: -1, loc: -1, setFlag: 0) // MBSTRING_ASC = 0x1001 = 4097
+    let _cn = x509NameAddEntryByTxt(name: subj, field: cStringBytes(text: "CN"),
+        entryType: 4097, bytes: cnBytes, length: -1, loc: -1, setFlag: 0)
+    let _iss = x509SetIssuerName(x509: x509, name: subj)
+
+    // Zero-initialized 64-byte X509V3_CTX satisfies X509V3_set_ctx_nodb (&v3ctx->db == NULL).
+    var v3ctx = makeZeroBytes(count: 64)
+    x509V3SetCtx(ctx: &v3ctx, issuer: x509, subject: x509, req: 0, crl: 0, flags: 0)
+    addX509V3Ext(x509: x509, v3ctx: &v3ctx, name: "basicConstraints", value: "CA:FALSE")
+    addX509V3Ext(x509: x509, v3ctx: &v3ctx, name: "keyUsage", value: "digitalSignature,keyEncipherment")
+    addX509V3Ext(x509: x509, v3ctx: &v3ctx, name: "extendedKeyUsage", value: "serverAuth")
+
+    let ok = x509Sign(x509: x509, pkey: pkey, md: evpSha256()) > 0 &&
+        sslCtxUseCertificate(ctx: ctx, x509: x509) == 1 &&
+        sslCtxUsePrivateKey(ctx: ctx, pkey: pkey) == 1 &&
+        sslCtxCheckPrivateKey(ctx: ctx) == 1
+    x509Free(x509: x509)
+    evpPkeyFree(pkey: pkey)
+    if !ok {
+        sslCtxFree(ctx: ctx)
+        return 0
+    }
+    return ctx
 }
 
 private func encodeInt32LE(value: Int32): [UInt8] {

@@ -3,7 +3,22 @@ schema-version = 1
 [module]
 name = "remote_desktop.host.hal"
 kind = "source"
-sources = ["host_hal.joyeer", "decoder_macos.joyeer"]
+sources = ["host_hal.joyeer", "host_macos_runtime.joyeer", "decoder_macos.joyeer"]
 dependencies = ["System", "Foundation"]
 native-bindings = true
-native-libraries = ["native/libJoyeerRemoteDesktopHostMacOS.a"]
+
+[native.macos]
+frameworks = [
+    "AppKit",
+    "ApplicationServices",
+    "CoreFoundation",
+    "CoreGraphics",
+    "CoreMedia",
+    "CoreVideo",
+    "Foundation",
+    "IOSurface",
+    "ScreenCaptureKit",
+    "VideoToolbox",
+]
+
+

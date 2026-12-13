@@ -1,13 +1,33 @@
-// Authorized macOS Host HAL in Joyeer:
-// - VideoToolbox hardware encode output callback (`@c_callback()` `onVtEncodeOutput`),
-//   AVCC -> Annex-B & SPS/PPS/VPS assembly, synthetic NV12 frame rendering, keyboard/
-//   Unicode/scroll-wheel CGEvent injection, aspect-fit mouse coordinate mapping, and
-//   cursor RGBA un-premultiplication all live in pure Joyeer.
-// - `rd_host_macos.m` keeps only Objective-C framework glue (`ScreenCaptureKit`,
-//   `CGVirtualDisplay`, `NSCursor`, `NSPasteboard`) and by-value `CGPoint`/`CGRect`/`CMTime` calls.
+// 100% pure-Joyeer macOS Host HAL (zero Objective-C/C source files):
+// - VideoToolbox hardware encode & output callback (`@c_callback()` `onVtEncodeOutput`),
+//   ScreenCaptureKit (`SCStream` + dynamic `JoyeerRdStreamDelegate` + Clang stack blocks),
+//   CGVirtualDisplay, AVCC -> Annex-B & SPS/PPS/VPS assembly, synthetic NV12 frame
+//   rendering, keyboard/Unicode/scroll-wheel/mouse CGEvent injection (`@c_struct()`),
+//   cursor shape capture (`NSCursor`/`NSImage`/`CGBitmapContext`), and `NSPasteboard`
+//   clipboard sync all live in pure Joyeer (`host_hal.joyeer` + `host_macos_runtime.joyeer`).
 
 import System
 import Foundation
+
+// ---- CoreGraphics C value structs (`@c_struct()`, spec §19.12) ----
+
+@c_struct()
+private struct CGPoint {
+    let x: Double
+    let y: Double
+}
+
+@c_struct()
+private struct CGSize {
+    let width: Double
+    let height: Double
+}
+
+@c_struct()
+private struct CGRect {
+    let origin: CGPoint
+    let size: CGSize
+}
 
 // ---- Runtime memory, intrinsic, and foreign-callback bindings ----
 
@@ -16,6 +36,9 @@ private func hostForeignAcquire(): Int
 
 @c_extern(symbol: "joyeer_runtime_foreign_callback_release")
 private func hostForeignRelease(): Void
+
+@c_extern(symbol: "joyeer_intrinsic_symbol_address")
+private func hostSymbolAddress(name: String): Int
 
 @c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
 private func hostBytesAddress(bytes: inout [UInt8]): Int
@@ -26,8 +49,61 @@ private func hostLoadU8(address: Int): UInt8
 @c_extern(symbol: "joyeer_intrinsic_load_u64")
 private func hostLoadU64(address: Int): UInt64
 
+@c_extern(symbol: "joyeer_intrinsic_double_bits")
+private func hostF64ToBits(value: Double): UInt64
+
 @c_extern(symbol: "joyeer_intrinsic_store_u8")
 private func hostStoreU8(address: Int, value: UInt8): Void
+
+// ---- Objective-C runtime & libdl (`@c_indirect()`, spec §19.13) ----
+
+@c_extern(symbol: "dlsym", pointer: "symbol")
+private func hostDlsym(handle: Int, symbol: [UInt8]): Int
+
+@c_extern(symbol: "strlen")
+private func hostStrlen(cstr: Int): UInt64
+
+@c_extern(symbol: "objc_getClass", pointer: "name")
+private func hostObjcGetClass(name: [UInt8]): Int
+
+@c_extern(symbol: "sel_registerName", pointer: "name")
+private func hostSelRegister(name: [UInt8]): Int
+
+@c_extern(symbol: "objc_autoreleasePoolPush")
+private func hostPoolPush(): Int
+
+@c_extern(symbol: "objc_autoreleasePoolPop")
+private func hostPoolPop(pool: Int): Void
+
+@c_data(symbol: "NSPasteboardTypeString")
+private func hostSymPasteboardTypeString(): Int
+
+@c_indirect()
+private func hostCallI32NoArgs(fn: Int): Int32
+
+@c_indirect()
+private func hostMsg0Int(fn: Int, target: Int, sel: Int): Int
+
+@c_indirect()
+private func hostMsg0Void(fn: Int, target: Int, sel: Int): Void
+
+@c_indirect()
+private func hostMsg0CGSize(fn: Int, target: Int, sel: Int): CGSize
+
+@c_indirect()
+private func hostMsg0CGPoint(fn: Int, target: Int, sel: Int): CGPoint
+
+@c_indirect()
+private func hostMsg1Int(fn: Int, target: Int, sel: Int, arg0: Int): Int
+
+@c_indirect()
+private func hostMsg2Bool(fn: Int, target: Int, sel: Int, arg0: Int, arg1: Int): Bool
+
+@c_indirect(pointer: "bytes")
+private func hostMsgInitBytes(fn: Int, target: Int, sel: Int, bytes: [UInt8], length: UInt64, encoding: UInt64): Int
+
+@c_indirect(pointer: "rect")
+private func hostMsgCGImageForRect(fn: Int, target: Int, sel: Int, rect: inout [UInt8], ctx: Int, hints: Int): Int
 
 // ---- CoreFoundation / CoreVideo / CoreMedia / CoreGraphics C bindings ----
 
@@ -122,71 +198,108 @@ private func hostCgSetUnicodeString(event: Int, length: UInt64, unicodeStr: [UIn
 private func hostCgCreateScrollEvent2(source: Int, units: UInt32, wheelCount: UInt32,
     wheel1: Int32, wheel2: Int32, wheel3: Int32): Int
 
+@c_extern(symbol: "CGEventCreateMouseEvent")
+private func hostCgCreateMouseEvent(source: Int, mouseType: UInt32,
+    position: CGPoint, mouseButton: UInt32): Int
+
+@c_extern(symbol: "CGDisplayBounds")
+private func hostCgDisplayBounds(display: UInt32): CGRect
+
+@c_extern(symbol: "CGColorSpaceCreateDeviceRGB")
+private func hostCgColorSpaceRgb(): Int
+
+@c_extern(symbol: "CGColorSpaceRelease")
+private func hostCgColorSpaceRelease(space: Int): Void
+
+@c_extern(symbol: "CGBitmapContextCreate", pointer: "data")
+private func hostCgBitmapContextCreate(data: inout [UInt8], width: UInt64, height: UInt64,
+    bitsPerComponent: UInt64, bytesPerRow: UInt64, space: Int, bitmapInfo: UInt32): Int
+
+@c_extern(symbol: "CGContextSetInterpolationQuality")
+private func hostCgContextSetInterpQuality(ctx: Int, quality: Int32): Void
+
+@c_extern(symbol: "CGContextDrawImage")
+private func hostCgContextDrawImage(ctx: Int, rect: CGRect, image: Int): Void
+
+@c_extern(symbol: "CGContextRelease")
+private func hostCgContextRelease(ctx: Int): Void
+
 @c_extern(symbol: "CGEventPost")
 private func hostCgEventPost(tap: UInt32, event: Int): Void
 
-// ---- Thin Objective-C HAL bindings (`rd_host_macos.m`) ----
+// ---- Pure-Joyeer macOS host runtime delegates (`host_macos_runtime.joyeer`) ----
 
-@c_extern(symbol: "joyeer_rd_host_create")
 private func nativeHostCreate(width: UInt32, height: UInt32, dpiScaleMilli: UInt32,
-    fps: UInt32, bitrateBps: UInt32, codec: UInt32, flags: UInt32, vtOutputCb: Int): Int
+    fps: UInt32, bitrateBps: UInt32, codec: UInt32, flags: UInt32, vtOutputCb: Int): Int {
+    return rtHostCreate(width: width, height: height, dpiScaleMilli: dpiScaleMilli,
+        fps: fps, bitrateBps: bitrateBps, codec: codec, flags: flags, vtOutputCb: vtOutputCb)
+}
 
-@c_extern(symbol: "joyeer_rd_host_session_codec")
-private func nativeHostSessionCodec(sessionPtr: Int): UInt32
+private func nativeHostSessionCodec(sessionPtr: Int): UInt32 {
+    return rtHostSessionCodec(sessionPtr: sessionPtr)
+}
 
-@c_extern(symbol: "joyeer_rd_host_push_encoded_frame")
 private func nativeHostPushEncodedFrame(sessionPtr: Int, keyframe: UInt32,
-    captureTsNs: UInt64, bytes: [UInt8]): Void
+    captureTsNs: UInt64, bytes: [UInt8]) {
+    rtHostPushEncodedFrame(sessionPtr: sessionPtr, keyframe: keyframe,
+        captureTsNs: captureTsNs, bytes: bytes)
+}
 
-@c_extern(symbol: "joyeer_rd_host_pixel_dims", pointer: "outDims")
-private func nativeHostPixelDims(handle: Int, outDims: inout [UInt8]): Int32
+private func nativeHostPixelDims(handle: Int, outDims: inout [UInt8]): Int32 {
+    return rtHostPixelDims(handle: handle, outDims: &outDims)
+}
 
-@c_extern(symbol: "joyeer_rd_host_display_size", pointer: "outSize")
-private func nativeHostDisplaySize(handle: Int, outSize: inout [UInt8]): Int32
+private func nativeHostDisplayInfo(handle: Int, outInfo: inout [UInt8]): Int32 {
+    return rtHostDisplayInfo(handle: handle, outInfo: &outInfo)
+}
 
-@c_extern(symbol: "joyeer_rd_host_encode_pixel_buffer")
+private func nativeHostUpdateMouseMove(handle: Int, dxOrX: Double, dyOrY: Double,
+    relative: Bool, minX: Double, minY: Double, maxX: Double, maxY: Double): RtMouseState {
+    return rtHostUpdateMouseMove(handle: handle, dxOrX: dxOrX, dyOrY: dyOrY,
+        relative: relative, minX: minX, minY: minY, maxX: maxX, maxY: maxY)
+}
+
+private func nativeHostUpdateMouseButton(handle: Int, button: UInt32, pressed: Bool): RtMouseState {
+    return rtHostUpdateMouseButton(handle: handle, button: button, pressed: pressed)
+}
+
 private func nativeHostEncodePixelBuffer(handle: Int, pixelBuffer: Int,
-    captureTsNs: UInt64, forceKeyframe: Bool, completeFrames: Bool): Int32
+    captureTsNs: UInt64, forceKeyframe: Bool, completeFrames: Bool): Int32 {
+    return rtHostEncodePixelBuffer(handle: handle, pixelBuffer: pixelBuffer,
+        captureTsNs: captureTsNs, forceKeyframe: forceKeyframe, completeFrames: completeFrames)
+}
 
-@c_extern(symbol: "joyeer_rd_host_destroy")
-private func nativeHostDestroy(handle: Int): Void
+private func nativeHostDestroy(handle: Int) {
+    rtHostDestroy(handle: handle)
+}
 
-@c_extern(symbol: "joyeer_rd_host_start_capture")
-private func nativeHostStartCapture(handle: Int): Int32
+private func nativeHostStartCapture(handle: Int): Int32 {
+    return rtHostStartCapture(handle: handle)
+}
 
-@c_extern(symbol: "joyeer_rd_host_stop_capture")
-private func nativeHostStopCapture(handle: Int): Int32
+private func nativeHostStopCapture(handle: Int): Int32 {
+    return rtHostStopCapture(handle: handle)
+}
 
-@c_extern(symbol: "joyeer_rd_host_poll_encoded_frame", pointer: "outMeta", pointer: "outBytes")
 private func nativeHostPollEncodedFrame(handle: Int, timeoutMs: Int32,
-    outMeta: inout [UInt8], outBytes: inout [UInt8], outCap: Int32): Int32
+    outMeta: inout [UInt8], outBytes: inout [UInt8], outCap: Int32): Int32 {
+    return rtHostPollEncodedFrame(handle: handle, timeoutMs: timeoutMs,
+        outMeta: &outMeta, outBytes: &outBytes, outCap: outCap)
+}
 
-@c_extern(symbol: "joyeer_rd_host_request_idr")
-private func nativeHostRequestIdr(handle: Int): Int32
+private func nativeHostRequestIdr(handle: Int): Int32 {
+    return rtHostRequestIdr(handle: handle)
+}
 
-@c_extern(symbol: "joyeer_rd_host_set_bitrate")
-private func nativeHostSetBitrate(handle: Int, bitrateBps: UInt32): Int32
+private func nativeHostSetBitrate(handle: Int, bitrateBps: UInt32): Int32 {
+    return rtHostSetBitrate(handle: handle, bitrateBps: bitrateBps)
+}
 
-@c_extern(symbol: "joyeer_rd_host_reconfigure_display")
 private func nativeHostReconfigureDisplay(handle: Int, logicalWidth: UInt32,
-    logicalHeight: UInt32, dpiScaleMilli: UInt32): Int32
-
-@c_extern(symbol: "joyeer_rd_host_inject_mouse_move")
-private func nativeHostInjectMouseMove(handle: Int, x: Int32, y: Int32, relative: Bool): Int32
-
-@c_extern(symbol: "joyeer_rd_host_inject_mouse_button")
-private func nativeHostInjectMouseButton(handle: Int, button: UInt32, pressed: Bool): Int32
-
-@c_extern(symbol: "joyeer_rd_host_poll_cursor_shape", pointer: "outHeader", pointer: "outRgba")
-private func nativeHostPollCursorShape(handle: Int, lastSeed: UInt32,
-    outHeader: inout [UInt8], outRgba: inout [UInt8], outRgbaCap: Int32): Int32
-
-@c_extern(symbol: "joyeer_rd_host_poll_clipboard_utf8", pointer: "outChangeCount", pointer: "outUtf8")
-private func nativeHostPollClipboardUtf8(handle: Int, lastChangeCount: Int,
-    outChangeCount: inout [UInt8], outUtf8: inout [UInt8], outCap: Int32): Int32
-
-@c_extern(symbol: "joyeer_rd_host_set_clipboard_utf8")
-private func nativeHostSetClipboardUtf8(handle: Int, utf8: [UInt8]): Int32
+    logicalHeight: UInt32, dpiScaleMilli: UInt32): Int32 {
+    return rtHostReconfigureDisplay(handle: handle, logicalW: logicalWidth,
+        logicalH: logicalHeight, dpiScaleMilli: dpiScaleMilli)
+}
 
 public let hostCodecH264: UInt32 = 1
 public let hostCodecHevc: UInt32 = 2
@@ -206,6 +319,20 @@ private struct HostForeignGuard {
             hostForeignRelease()
             &self.active = false
         }
+    }
+}
+
+private func hostCstr(text: String): [UInt8] {
+    var out = text.utf8()
+    &out.append(element: 0)
+    return out
+}
+
+private func hostWriteU64LE(buf: inout [UInt8], offset: Int, v: UInt64) {
+    var i = 0
+    while i < 8 {
+        &buf[offset + i] = ((v >> ((i * 8) as UInt64)) & 0xFF) as UInt8
+        i = i + 1
     }
 }
 
@@ -550,24 +677,52 @@ public struct MacHostControlHandle {
     }
 
     public borrowing func injectMouseMove(x: Int32, y: Int32, relative: Bool): Result<Void, HostHalError> {
-        let rc = nativeHostInjectMouseMove(handle: self.handle, x: x, y: y, relative: relative)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        var info = makeZeroBuffer(count: 12)
+        let irc = nativeHostDisplayInfo(handle: self.handle, outInfo: &info)
+        if irc != 0 { return .Err(mapHostError(code: irc)) }
+        let dispId = readU32LE(buf: info, offset: 0)
+        let bounds = hostCgDisplayBounds(display: dispId)
+        let maxX = bounds.origin.x + bounds.size.width - 1.0
+        let maxY = bounds.origin.y + bounds.size.height - 1.0
+        let state = nativeHostUpdateMouseMove(handle: self.handle,
+            dxOrX: x as Double, dyOrY: y as Double, relative: relative,
+            minX: bounds.origin.x, minY: bounds.origin.y, maxX: maxX, maxY: maxY)
+        if state.rc != 0 { return .Err(mapHostError(code: state.rc)) }
+        let cx = state.x
+        let cy = state.y
+        let down = state.down
+        var evType: UInt32 = 5 // kCGEventMouseMoved
+        var btn: UInt32 = 0 // kCGMouseButtonLeft
+        if (down & 1) != 0 {
+            evType = 6 // kCGEventLeftMouseDragged
+            btn = 0
+        } else if (down & 2) != 0 {
+            evType = 7 // kCGEventRightMouseDragged
+            btn = 1
+        } else if (down & 4) != 0 {
+            evType = 27 // kCGEventOtherMouseDragged
+            btn = 2
+        }
+        let ev = hostCgCreateMouseEvent(source: 0, mouseType: evType,
+            position: CGPoint(x: cx, y: cy), mouseButton: btn)
+        if ev == 0 { return .Err(.PlatformFailure) }
+        hostCgEventPost(tap: cgHidEventTap, event: ev)
+        hostCfRelease(obj: ev)
         return .Ok(())
     }
 
     public borrowing func injectMouseMoveScaled(x: Int32, y: Int32, srcWidth: UInt32,
         srcHeight: UInt32): Result<Void, HostHalError> {
         if srcWidth == 0 || srcHeight == 0 { return .Err(.InvalidArgument) }
-        var sizeBuf = makeZeroBuffer(count: 8)
-        let drc = nativeHostDisplaySize(handle: self.handle, outSize: &sizeBuf)
-        if drc != 0 { return .Err(mapHostError(code: drc)) }
-        let dispW = readU32LE(buf: sizeBuf, offset: 0)
-        let dispH = readU32LE(buf: sizeBuf, offset: 4)
-        if dispW == 0 || dispH == 0 {
+        var info = makeZeroBuffer(count: 12)
+        let irc = nativeHostDisplayInfo(handle: self.handle, outInfo: &info)
+        if irc != 0 { return .Err(mapHostError(code: irc)) }
+        let bounds = hostCgDisplayBounds(display: readU32LE(buf: info, offset: 0))
+        let bw = bounds.size.width
+        let bh = bounds.size.height
+        if bw <= 0.0 || bh <= 0.0 {
             return self.injectMouseMove(x: x, y: y, relative: false)
         }
-        let bw = dispW as Double
-        let bh = dispH as Double
         let sw = srcWidth as Double
         let sh = srcHeight as Double
         let sx = sw / bw
@@ -583,15 +738,32 @@ public struct MacHostControlHandle {
         if ny < 0.0 { ny = 0.0 }
         if nx >= bw { nx = bw - 1.0 }
         if ny >= bh { ny = bh - 1.0 }
-        let rc = nativeHostInjectMouseMove(handle: self.handle,
-            x: (nx as Int) as Int32, y: (ny as Int) as Int32, relative: false)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
-        return .Ok(())
+        return self.injectMouseMove(x: (nx as Int) as Int32, y: (ny as Int) as Int32, relative: false)
     }
 
     public borrowing func injectMouseButton(button: UInt8, pressed: Bool): Result<Void, HostHalError> {
-        let rc = nativeHostInjectMouseButton(handle: self.handle, button: button as UInt32, pressed: pressed)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        let state = nativeHostUpdateMouseButton(handle: self.handle,
+            button: button as UInt32, pressed: pressed)
+        if state.rc != 0 { return .Err(mapHostError(code: state.rc)) }
+        let cx = state.x
+        let cy = state.y
+        var evType: UInt32 = if pressed { 1 } else { 2 } // LeftDown / LeftUp
+        var cgBtn: UInt32 = 0
+        if button == 1 {
+            evType = if pressed { 3 } else { 4 } // RightDown / RightUp
+            cgBtn = 1
+        } else if button == 2 {
+            evType = if pressed { 25 } else { 26 } // OtherDown / OtherUp
+            cgBtn = 2
+        } else if button == 3 || button == 4 {
+            evType = if pressed { 25 } else { 26 }
+            cgBtn = button as UInt32
+        }
+        let ev = hostCgCreateMouseEvent(source: 0, mouseType: evType,
+            position: CGPoint(x: cx, y: cy), mouseButton: cgBtn)
+        if ev == 0 { return .Err(.PlatformFailure) }
+        hostCgEventPost(tap: cgHidEventTap, event: ev)
+        hostCfRelease(obj: ev)
         return .Ok(())
     }
 
@@ -631,20 +803,107 @@ public struct MacHostControlHandle {
     }
 
     public borrowing func pollCursorShape(lastSeed: UInt32): Result<Optional<HostCursorSnapshot>, HostHalError> {
-        var header = makeZeroBuffer(count: 16)
-        var rgba = makeZeroBuffer(count: 64 * 64 * 4)
-        let rc = nativeHostPollCursorShape(handle: self.handle, lastSeed: lastSeed,
-            outHeader: &header, outRgba: &rgba, outRgbaCap: (64 * 64 * 4) as Int32)
-        if rc == 0 { return .Ok(.None) }
-        if rc < 0 { return .Err(mapHostError(code: rc)) }
-        let seed = readU32LE(buf: header, offset: 0)
-        let w = readU16LE(buf: header, offset: 4)
-        let h = readU16LE(buf: header, offset: 6)
-        let hx = readU16LE(buf: header, offset: 8)
-        let hy = readU16LE(buf: header, offset: 10)
-        let flags = readU32LE(buf: header, offset: 12)
+        var info = makeZeroBuffer(count: 12)
+        let irc = nativeHostDisplayInfo(handle: self.handle, outInfo: &info)
+        if irc != 0 { return .Err(mapHostError(code: irc)) }
+        let dispId = readU32LE(buf: info, offset: 0)
+        let pxW = readU32LE(buf: info, offset: 4)
+        let pxH = readU32LE(buf: info, offset: 8)
+
+        let seedFn = hostDlsym(handle: -2, symbol: hostCstr(text: "CGSCurrentCursorSeed"))
+        let seed: UInt32 = if seedFn != 0 {
+            hostCallI32NoArgs(fn: seedFn) &as UInt32
+        } else {
+            1
+        }
+        if seed == lastSeed { return .Ok(.None) }
+
+        let pool = hostPoolPush()
+        let send = hostSymbolAddress(name: "objc_msgSend")
+        let cursorCls = hostObjcGetClass(name: hostCstr(text: "NSCursor"))
+        var cursor = hostMsg0Int(fn: send, target: cursorCls,
+            sel: hostSelRegister(name: hostCstr(text: "currentSystemCursor")))
+        if cursor == 0 {
+            cursor = hostMsg0Int(fn: send, target: cursorCls,
+                sel: hostSelRegister(name: hostCstr(text: "arrowCursor")))
+        }
+        if cursor == 0 {
+            hostPoolPop(pool: pool)
+            return .Ok(.None)
+        }
+        let img = hostMsg0Int(fn: send, target: cursor,
+            sel: hostSelRegister(name: hostCstr(text: "image")))
+        if img == 0 {
+            hostPoolPop(pool: pool)
+            return .Ok(.None)
+        }
+        let sz = hostMsg0CGSize(fn: send, target: img,
+            sel: hostSelRegister(name: hostCstr(text: "size")))
+        if sz.width <= 0.0 || sz.height <= 0.0 {
+            hostPoolPop(pool: pool)
+            return .Ok(.None)
+        }
+
+        let bounds = hostCgDisplayBounds(display: dispId)
+        var dstH = pxH as Double
+        if bounds.size.width > 0.0 && bounds.size.height > 0.0 && pxW > 0 && pxH > 0 {
+            let sx = (pxW as Double) / bounds.size.width
+            let sy = (pxH as Double) / bounds.size.height
+            let fitScale = if sx < sy { sx } else { sy }
+            dstH = bounds.size.height * fitScale
+        }
+        var curScale = if bounds.size.height > 0.0 && dstH > 0.0 {
+            dstH / bounds.size.height
+        } else {
+            1.0
+        }
+        if curScale < 0.5 { curScale = 0.5 }
+        if curScale > 3.0 { curScale = 3.0 }
+        if sz.width * curScale > 64.0 { curScale = 64.0 / sz.width }
+        if sz.height * curScale > 64.0 { curScale = 64.0 / sz.height }
+
+        var w = ((sz.width * curScale + 0.5) as Int) as UInt32
+        var h = ((sz.height * curScale + 0.5) as Int) as UInt32
+        if w < 1 { w = 1 }
+        if h < 1 { h = 1 }
+        if w > 64 { w = 64 }
+        if h > 64 { h = 64 }
+
+        let rgbaBytes = (w as Int) * (h as Int) * 4
+        var pixels = makeZeroBuffer(count: rgbaBytes)
+        let cs = hostCgColorSpaceRgb()
+        // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12 = 16384) = 16385
+        let ctx = hostCgBitmapContextCreate(data: &pixels, width: w as UInt64, height: h as UInt64,
+            bitsPerComponent: 8, bytesPerRow: ((w as Int) * 4) as UInt64, space: cs, bitmapInfo: 16385)
+        hostCgColorSpaceRelease(space: cs)
+        if ctx == 0 {
+            hostPoolPop(pool: pool)
+            return .Err(.PlatformFailure)
+        }
+        hostCgContextSetInterpQuality(ctx: ctx, quality: 3)
+        var rectBuf = makeZeroBuffer(count: 32)
+        hostWriteU64LE(buf: &rectBuf, offset: 16, v: hostF64ToBits(value: w as Double))
+        hostWriteU64LE(buf: &rectBuf, offset: 24, v: hostF64ToBits(value: h as Double))
+        let cgImg = hostMsgCGImageForRect(fn: send, target: img,
+            sel: hostSelRegister(name: hostCstr(text: "CGImageForProposedRect:context:hints:")),
+            rect: &rectBuf, ctx: 0, hints: 0)
+        if cgImg != 0 {
+            hostCgContextDrawImage(ctx: ctx,
+                rect: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: w as Double, height: h as Double)),
+                image: cgImg)
+        }
+        hostCgContextRelease(ctx: ctx)
+
+        let hot = hostMsg0CGPoint(fn: send, target: cursor,
+            sel: hostSelRegister(name: hostCstr(text: "hotSpot")))
+        hostPoolPop(pool: pool)
+
+        var hx: UInt16 = if hot.x * curScale > 0.0 { ((hot.x * curScale + 0.5) as Int) as UInt16 } else { 0 }
+        var hy: UInt16 = if hot.y * curScale > 0.0 { ((hot.y * curScale + 0.5) as Int) as UInt16 } else { 0 }
+        if (hx as UInt32) >= w { hx = (w - 1) as UInt16 }
+        if (hy as UInt32) >= h { hy = (h - 1) as UInt16 }
+
         // Un-premultiply RGBA in pure Joyeer for crisp Windows 32bpp cursor alpha compositing.
-        var pixels = copyPrefix(buf: rgba, count: rc as Int)
         let pixelCount = (w as Int) * (h as Int)
         var i = 0
         while i < pixelCount && (i * 4 + 3) < pixels.count {
@@ -664,34 +923,88 @@ public struct MacHostControlHandle {
         }
         return .Ok(.Some(HostCursorSnapshot(
             seed: seed,
-            width: w,
-            height: h,
+            width: w as UInt16,
+            height: h as UInt16,
             hotspotX: hx,
             hotspotY: hy,
-            visible: (flags & 1) != 0,
+            visible: true,
             rgba: pixels)))
     }
 
     public borrowing func pollClipboardUtf8(lastChangeCount: Int,
         maxBytes: Int = 32768): Result<HostClipboardPoll, HostHalError> {
-        var countBuf = makeZeroBuffer(count: 8)
-        var textBuf = makeZeroBuffer(count: maxBytes)
-        let rc = nativeHostPollClipboardUtf8(handle: self.handle, lastChangeCount: lastChangeCount,
-            outChangeCount: &countBuf, outUtf8: &textBuf, outCap: maxBytes as Int32)
-        let newCount = readU64LE(buf: countBuf, offset: 0) &as Int
-        if rc == -100 {
+        if self.handle <= 0 { return .Err(.InvalidHandle) }
+        if maxBytes <= 0 { return .Err(.InvalidArgument) }
+        let pool = hostPoolPush()
+        let send = hostSymbolAddress(name: "objc_msgSend")
+        let pbCls = hostObjcGetClass(name: hostCstr(text: "NSPasteboard"))
+        let pb = hostMsg0Int(fn: send, target: pbCls,
+            sel: hostSelRegister(name: hostCstr(text: "generalPasteboard")))
+        if pb == 0 {
+            hostPoolPop(pool: pool)
+            return .Ok(HostClipboardPoll(changeCount: lastChangeCount, changed: false, text: ""))
+        }
+        let newCount = hostMsg0Int(fn: send, target: pb,
+            sel: hostSelRegister(name: hostCstr(text: "changeCount")))
+        if newCount == lastChangeCount {
+            hostPoolPop(pool: pool)
             return .Ok(HostClipboardPoll(changeCount: newCount, changed: false, text: ""))
         }
-        if rc < 0 { return .Err(mapHostError(code: rc)) }
-        let slice = copyPrefix(buf: textBuf, count: rc as Int)
-        let text = byteString(bytes: slice)
-        return .Ok(HostClipboardPoll(changeCount: newCount, changed: true, text: text))
+        let pbTypeStr = hostLoadU64(address: hostSymPasteboardTypeString()) &as Int
+        let strObj = hostMsg1Int(fn: send, target: pb,
+            sel: hostSelRegister(name: hostCstr(text: "stringForType:")), arg0: pbTypeStr)
+        if strObj == 0 {
+            hostPoolPop(pool: pool)
+            return .Ok(HostClipboardPoll(changeCount: newCount, changed: false, text: ""))
+        }
+        let utf8Ptr = hostMsg0Int(fn: send, target: strObj,
+            sel: hostSelRegister(name: hostCstr(text: "UTF8String")))
+        var outBytes: [UInt8] = []
+        if utf8Ptr != 0 {
+            var n = hostStrlen(cstr: utf8Ptr) as Int
+            if n > maxBytes { n = maxBytes }
+            var i = 0
+            while i < n {
+                &outBytes.append(element: hostLoadU8(address: utf8Ptr + i))
+                i = i + 1
+            }
+        }
+        hostPoolPop(pool: pool)
+        return .Ok(HostClipboardPoll(changeCount: newCount, changed: true, text: byteString(bytes: outBytes)))
     }
 
     public borrowing func setClipboardUtf8(text: String): Result<Void, HostHalError> {
+        if self.handle <= 0 { return .Err(.InvalidHandle) }
         let bytes = text.utf8()
-        let rc = nativeHostSetClipboardUtf8(handle: self.handle, utf8: bytes)
-        if rc != 0 { return .Err(mapHostError(code: rc)) }
+        let pool = hostPoolPush()
+        let send = hostSymbolAddress(name: "objc_msgSend")
+        let nsStrCls = hostObjcGetClass(name: hostCstr(text: "NSString"))
+        let allocObj = hostMsg0Int(fn: send, target: nsStrCls,
+            sel: hostSelRegister(name: hostCstr(text: "alloc")))
+        let srcBuf: [UInt8] = if bytes.count > 0 { bytes } else { [0] }
+        let strObj = hostMsgInitBytes(fn: send, target: allocObj,
+            sel: hostSelRegister(name: hostCstr(text: "initWithBytes:length:encoding:")),
+            bytes: srcBuf, length: bytes.count as UInt64, encoding: 4) // NSUTF8StringEncoding
+        if strObj == 0 {
+            hostPoolPop(pool: pool)
+            return .Err(.InvalidArgument)
+        }
+        let pbCls = hostObjcGetClass(name: hostCstr(text: "NSPasteboard"))
+        let pb = hostMsg0Int(fn: send, target: pbCls,
+            sel: hostSelRegister(name: hostCstr(text: "generalPasteboard")))
+        if pb == 0 {
+            hostMsg0Void(fn: send, target: strObj, sel: hostSelRegister(name: hostCstr(text: "release")))
+            hostPoolPop(pool: pool)
+            return .Err(.PlatformFailure)
+        }
+        hostMsg0Void(fn: send, target: pb, sel: hostSelRegister(name: hostCstr(text: "clearContents")))
+        let pbTypeStr = hostLoadU64(address: hostSymPasteboardTypeString()) &as Int
+        let ok = hostMsg2Bool(fn: send, target: pb,
+            sel: hostSelRegister(name: hostCstr(text: "setString:forType:")),
+            arg0: strObj, arg1: pbTypeStr)
+        hostMsg0Void(fn: send, target: strObj, sel: hostSelRegister(name: hostCstr(text: "release")))
+        hostPoolPop(pool: pool)
+        if !ok { return .Err(.PlatformFailure) }
         return .Ok(())
     }
 }
