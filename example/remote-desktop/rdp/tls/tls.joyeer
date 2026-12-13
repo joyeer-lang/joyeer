@@ -27,6 +27,15 @@ private func storeU32(address: Int, value: UInt32): Void
 @c_extern(symbol: "joyeer_intrinsic_store_u64")
 private func storeU64(address: Int, value: UInt64): Void
 
+@c_extern(symbol: "joyeer_intrinsic_static_slot")
+private func tlsStaticSlot(index: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_load")
+private func tlsAtomicLoad(address: Int): Int
+
+@c_extern(symbol: "joyeer_intrinsic_atomic_cmpxchg")
+private func tlsAtomicCas(address: Int, expected: Int, desired: Int): Int
+
 @c_extern(symbol: "joyeer_intrinsic_darwin_fcntl_int")
 private func darwinFcntlInt(descriptor: Int32, command: Int32, argument: Int32): Int32
 
@@ -171,6 +180,9 @@ private func sslCtxNew(method: Int): Int
 
 @c_extern(symbol: "SSL_CTX_free")
 private func sslCtxFree(ctx: Int): Void
+
+@c_extern(symbol: "SSL_CTX_up_ref")
+private func sslCtxUpRef(ctx: Int): Int32
 
 @c_extern(symbol: "SSL_CTX_ctrl")
 private func sslCtxCtrl(ctx: Int, cmd: Int32, larg: Int, parg: Int): Int
@@ -318,9 +330,18 @@ private func addX509V3Ext(x509: Int, v3ctx: inout [UInt8], name: String, value: 
     }
 }
 
-// Pure-Joyeer self-signed RSA-2048 X.509 v3 server SSL_CTX builder (TLS >= 1.2)
+// Pure-Joyeer process-cached self-signed RSA-2048 X.509 v3 server SSL_CTX builder (TLS >= 1.2)
 // with X.509 v3 extensions expected by Windows Schannel / mstsc.exe.
+// Caching the SSL_CTX across connections is required so mstsc.exe observes the exact same
+// certificate thumbprint when reconnecting after the self-signed certificate prompt.
 private func defaultServerSslCtx(): Int {
+    let cacheSlot = tlsStaticSlot(index: 58)
+    let cached = tlsAtomicLoad(address: cacheSlot)
+    if cached != 0 {
+        let _r = sslCtxUpRef(ctx: cached)
+        return cached
+    }
+
     let ctx = sslCtxNew(method: tlsServerMethod())
     if ctx == 0 { return 0 }
     let _min = sslCtxCtrl(ctx: ctx, cmd: sslCtrlSetMinProtoVersion, larg: tls12Version, parg: 0)
@@ -388,7 +409,18 @@ private func defaultServerSslCtx(): Int {
         sslCtxFree(ctx: ctx)
         return 0
     }
-    return ctx
+
+    // Hold one ref in the process-wide static slot and return one ref to the caller.
+    let _r1 = sslCtxUpRef(ctx: ctx)
+    let winner = tlsAtomicCas(address: cacheSlot, expected: 0, desired: ctx)
+    if winner == 0 {
+        return ctx
+    }
+    // Another thread won the race: drop both of our refs on `ctx` and retain `winner`.
+    sslCtxFree(ctx: ctx)
+    sslCtxFree(ctx: ctx)
+    let _r2 = sslCtxUpRef(ctx: winner)
+    return winner
 }
 
 private func encodeInt32LE(value: Int32): [UInt8] {
