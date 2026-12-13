@@ -427,6 +427,9 @@ public:
     [[nodiscard]] const std::unordered_map<semantic::NodeId, TypeId>& nodeTypeTable() const { return nodeTypes; }
     [[nodiscard]] const TypedCallableSignature* callable(semantic::SymbolId symbol) const;
     [[nodiscard]] const NativeBinding* nativeBinding(semantic::SymbolId symbol) const;
+    // Whether `type` or `symbol` is a validated `@c_struct()` C POD aggregate (spec 19.12).
+    [[nodiscard]] bool isCStructSymbol(semantic::SymbolId symbol) const;
+    [[nodiscard]] bool isCStruct(TypeId type) const;
     [[nodiscard]] std::optional<semantic::SymbolId> referencedSymbol(
             const syntax::NodePtr& node) const;
     [[nodiscard]] std::optional<semantic::SymbolId> callTarget(
@@ -559,6 +562,7 @@ private:
     std::unordered_map<semantic::SymbolId, TypeId> symbolTypes;
     std::unordered_map<semantic::SymbolId, TypedCallableSignature> callables;
     std::unordered_map<semantic::SymbolId, NativeBinding> nativeBindings;
+    std::unordered_set<semantic::SymbolId> cStructSymbols;
     std::unordered_map<semantic::NodeId, semantic::SymbolId> resolvedReferences;
     std::unordered_map<semantic::NodeId, semantic::SymbolId> resolvedCallTargets;
     std::unordered_map<semantic::SymbolId, std::vector<semantic::SymbolId>> genericParameterLists;

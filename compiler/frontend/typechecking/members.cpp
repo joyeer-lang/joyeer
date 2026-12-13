@@ -62,6 +62,8 @@ std::optional<TypeId> TypeCheckingBuilder::functionValueType(const syntax::ExprP
             reason = "it is a '@c_extern' declaration, which uses the C calling convention";
         } else if (binding != nullptr && binding->kind == NativeBindingKind::cCallback) {
             reason = "it is a '@c_callback()' declaration, which uses the C calling convention";
+        } else if (binding != nullptr && binding->kind == NativeBindingKind::cIndirect) {
+            reason = "it is a '@c_indirect()' declaration, which uses the C calling convention";
         } else if (symbol->isRootModule && symbol->name == "main") {
             reason = "it is the program entry point";
         } else if (model->genericParameters(*referenced) != nullptr) {

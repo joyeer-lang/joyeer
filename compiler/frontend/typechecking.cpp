@@ -14,6 +14,9 @@ TypeCheckingResult TypeCheckingBuilder::build(const semantic::SemanticModel::Ptr
 
     const auto& root = semanticModel->compilationRoot();
     if (root != nullptr) {
+        // Pre-register `@c_struct()` symbols before resolving function signatures so
+        // forward references to C structs in `@c_extern`/`@c_indirect()` work in any order.
+        preRegisterCStructs(root);
         // Collect signatures before checking uses: forward references and prelude roles
         // must see the same declarations regardless of source order.
         for (const auto& item : root->items) resolveTopLevelDeclaration(item);
@@ -32,6 +35,7 @@ TypeCheckingResult TypeCheckingBuilder::build(const semantic::SemanticModel::Ptr
         if (diagnostics.size() != declarationDiagnostics) {
             return TypeCheckingResult { model, std::move(diagnostics) };
         }
+        validateCStructFields(root);
         checkConstraintConflicts();
         for (const auto& item : root->items) {
             if (item->kind == syntax::Kind::extensionDecl) {

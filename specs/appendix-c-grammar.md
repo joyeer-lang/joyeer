@@ -49,7 +49,8 @@ function_type     ::= '(' [ param_type , ... ] ')' ':' type      // result exten
 param_type        ::= [ access_effect ] type             // no label, not Never
 nominal_type      ::= identifier ( '.' identifier )*         // primitive types included
 
-struct_decl       ::= [ visibility ] 'struct' identifier [ generic_params ]     // §20.12
+struct_decl       ::= attribute* [ visibility ] [ 'linear' ] 'struct' identifier
+                      [ generic_params ]                                       // §19.12, §20.12
                       '{' struct_member* '}'
 
 // Compiler-bundled prelude only (§20.12.5); not admitted by ordinary or --runtime-module input.
@@ -192,18 +193,25 @@ attribute_arg     ::= [ identifier ':' ] expression
 
 Each annotation fixes its own argument shape: `@c_extern`, `@c_export`, and
 `@c_data` take one `symbol:` string literal ([§19](19-c-interop.md));
-provisional `@c_callback()` takes no arguments ([§19.11](19-c-interop.md#1911-c-callbacks-and-foreign-thread-entry));
+provisional `@c_callback()` and `@c_struct()` take no arguments
+([§19.11](19-c-interop.md#1911-c-callbacks-and-foreign-thread-entry),
+[§19.12](19-c-interop.md#1912-c-structs-c_struct));
+provisional `@c_indirect()` takes optional `pointer:` arguments only
+([§19.13](19-c-interop.md#1913-indirect-c-calls-c_indirect));
 `@platform` takes
 one or more unlabelled platform names ([§11.5](11-annotations.md#115-platform)),
 the one place an annotation argument is unlabelled. An argument of any other
 shape is rejected by the annotation that owns it.
 
 **C declaration constraints (§19).** A missing function body is valid only
-for `@c_extern` and `@c_data`, which must not have a body. Every other function,
-including `@c_export` and `@c_callback()`, requires one. All C annotations
-require an explicit result type; `@c_extern`, `@c_export`, and `@c_data` require
-exactly one `symbol:` string-literal argument, while `@c_callback()` takes no
-arguments. Placement,
+for `@c_extern`, `@c_data`, and `@c_indirect()`, which must not have a body.
+Every other function, including `@c_export` and `@c_callback()`, requires one.
+All C function annotations require an explicit result type; `@c_extern`,
+`@c_export`, and `@c_data` require exactly one `symbol:` string-literal
+argument, `@c_callback()` takes no arguments, and `@c_indirect()` takes
+optional `pointer:` arguments only. `@c_struct()` is placed on a top-level
+`struct` declaration and takes no arguments; `@platform` and function C annotations on a `struct` are
+rejected. Placement,
 authorization, allowed parameter effects, defaults, and scalar ABI types
 are checked by [§19](19-c-interop.md); the optional grammar components do
 not relax those rules. Parameter labels and optional internal names have

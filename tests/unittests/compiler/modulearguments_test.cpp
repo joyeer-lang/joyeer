@@ -186,6 +186,43 @@ TEST(ModuleArgumentsTest, RejectsInvalidLogicalLibrariesOrOutputMode) {
     }
 }
 
+TEST(ModuleArgumentsTest, AcceptsAndValidatesDarwinLinkFrameworks) {
+    // spec: 19-c-interop.md §19.7
+#if defined(__APPLE__)
+    {
+        Diagnostics diagnostics;
+        const auto arguments = parseArguments(diagnostics, {
+            "joyeer", source().string(), "--link-framework", "Foundation",
+            "--link-framework", "CoreGraphics", "-o", "native-test",
+        });
+        EXPECT_TRUE(arguments->accepted);
+        EXPECT_FALSE(diagnostics.hasFailure());
+        EXPECT_EQ(arguments->nativeFrameworks, (std::vector<std::string>{"Foundation", "CoreGraphics"}));
+    }
+#endif
+    for (const auto& flags : std::vector<std::vector<std::string>> {
+            {"-o", "native-test", "--link-framework"},
+            {"-o", "native-test", "--link-framework", ""},
+            {"-o", "native-test", "--link-framework", "-framework"},
+            {"-o", "native-test", "--link-framework", "Foundation.framework"},
+            {"-o", "native-test", "--link-framework", "Core/Graphics"},
+            {"--link-framework", "Foundation"},
+            {"--emit-llvm", "native-test.ll", "--link-framework", "Foundation"},
+            {"--emit-object", "app.o", "--link-framework", "Foundation"},
+            {"-o", "native-test", "--target", "x86_64-unknown-linux-gnu", "--link-framework", "Foundation"},
+        }) {
+        SCOPED_TRACE(testing::PrintToString(flags));
+        auto values = std::vector<std::string>{"joyeer", source().string()};
+        values.insert(values.end(), flags.begin(), flags.end());
+        Diagnostics diagnostics;
+        const auto arguments = parseArguments(diagnostics, values);
+        EXPECT_FALSE(arguments->accepted);
+        EXPECT_TRUE(std::any_of(diagnostics.errors.begin(), diagnostics.errors.end(), [](const auto& error) {
+            return error.code == "driver.native-library-error";
+        }));
+    }
+}
+
 TEST(ModuleArgumentsTest, CollectsExplicitNativeLibrariesAndProtectsTheirPaths) {
     Diagnostics diagnostics;
     const auto arguments = parseArguments(diagnostics, {

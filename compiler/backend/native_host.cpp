@@ -230,8 +230,20 @@ llvm::Value* Builder::emitCall(const ir::Instruction& instruction) {
                 builder.getInt64Ty(), temporary());
     }
     if (callee.isExternal && callee.nativeBinding.has_value()) {
+        const bool isIndirect = callee.nativeBinding->kind == NativeBindingKind::cIndirect;
+        const auto sig = buildNativeSignature(callee);
+        llvm::Value* sretBuf = nullptr;
         std::vector<llvm::Value*> nativeArguments;
-        for (size_t index = 0; index < arguments.size(); ++index) {
+        if (sig.hasSret) {
+            const auto retAbi = classifyCStructAbi(callee.resultType);
+            sretBuf = cStructScratchBuffer(retAbi.size);
+            nativeArguments.push_back(sretBuf);
+        }
+        if (isIndirect) {
+            // Trap deterministically on a null C function pointer after evaluating arguments (spec 19.13).
+            trap(builder.CreateICmpEQ(arguments[0], integer(0), temporary()), "null C function pointer");
+        }
+        for (size_t index = sig.firstParamIndex; index < arguments.size(); ++index) {
             const auto& parameter = callee.parameters[index];
             const auto kind = type(parameter.value.type).kind;
             if (callee.nativeBinding->passesPointer(index)) {
@@ -253,16 +265,45 @@ llvm::Value* Builder::emitCall(const ir::Instruction& instruction) {
             } else if (kind == typing::TypeKind::string || isArrayRole(parameter.value.type)) {
                 nativeArguments.push_back(bufferData(parameter.value.type, arguments[index]));
                 nativeArguments.push_back(builder.CreateExtractValue(arguments[index], 1, temporary()));
+            } else if (isCStruct(parameter.value.type)) {
+                marshalJoyeerCStructArg(
+                        parameter.value.type, sig.paramCStructAbis.at(index), arguments[index], nativeArguments);
             } else {
                 nativeArguments.push_back(arguments[index]);
             }
         }
-        if (const auto* descriptor = intrinsic::find(callee.nativeBinding->symbol)) {
-            return emitIntrinsic(*descriptor, nativeArguments);
+        if (!isIndirect) {
+            if (const auto* descriptor = intrinsic::find(callee.nativeBinding->symbol)) {
+                return emitIntrinsic(*descriptor, nativeArguments);
+            }
         }
-        auto* function = functions.at(callee.id);
-        auto* invocation = builder.CreateCall(function, nativeArguments);
-        invocation->setAttributes(function->getAttributes());
+        llvm::CallInst* invocation = nullptr;
+        if (isIndirect) {
+            auto* fnPtr = builder.CreateIntToPtr(arguments[0], pointer(), temporary());
+            invocation = builder.CreateCall(sig.functionType, fnPtr, nativeArguments);
+            invocation->setCallingConv(llvm::CallingConv::C);
+            invocation->setAttributes(sig.attributes);
+        } else {
+            auto* function = functions.at(callee.id);
+            invocation = builder.CreateCall(function, nativeArguments);
+            invocation->setAttributes(function->getAttributes());
+        }
+        if (isCStruct(callee.resultType)) {
+            const auto retAbi = classifyCStructAbi(callee.resultType);
+            if (retAbi.indirectReturn) {
+                return loadCStructToJoyeer(callee.resultType, sretBuf);
+            }
+            auto* retBuf = cStructScratchBuffer(retAbi.size);
+            if (retAbi.directParamTypes.size() <= 1) {
+                builder.CreateStore(invocation, retBuf);
+            } else {
+                for (unsigned i = 0; i < retAbi.directParamTypes.size(); ++i) {
+                    auto* partPtr = i == 0 ? retBuf : bytes(retBuf, integer(static_cast<uint64_t>(i * 8)));
+                    builder.CreateStore(builder.CreateExtractValue(invocation, {i}, temporary()), partPtr);
+                }
+            }
+            return loadCStructToJoyeer(callee.resultType, retBuf);
+        }
         return invocation;
     }
     if (!callee.isExternal || callee.nativeBinding.has_value()) {

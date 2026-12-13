@@ -94,7 +94,7 @@ const std::vector<ExpectedRow>& expectedRows() {
 
 // Editing the rows changes opcode values: bump `wire::version` with them and update this pin.
 TEST(OpcodeDescriptorTest, EveryOpcodeHasItsPinnedRow) {
-    EXPECT_EQ(joyeer::llvmbackend::wire::version, 30u);
+    EXPECT_EQ(joyeer::llvmbackend::wire::version, 31u);
     const auto rows = opcodeDescriptors();
     const auto& expected = expectedRows();
     ASSERT_EQ(rows.size(), expected.size());

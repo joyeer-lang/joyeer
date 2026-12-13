@@ -164,6 +164,7 @@ std::string dump(const Module& module) {
         if (structure->role == StructureRole::dict) out << " role=dict";
         if (structure->role == StructureRole::dictEntry) out << " role=dict_entry";
         if (structure->copier.has_value()) out << " copier=@" << *structure->copier;
+        if (structure->isCStruct) out << " c_struct";
         out << '\n';
     }
     for (const auto* enumeration : sortedEnumerations) {
@@ -249,6 +250,8 @@ std::string dump(const Module& module) {
         if (function.nativeBinding.has_value()) {
             if (function.nativeBinding->kind == NativeBindingKind::cCallback) {
                 out << " c_callback";
+            } else if (function.nativeBinding->kind == NativeBindingKind::cIndirect) {
+                out << " c_indirect";
             } else {
                 out << (function.nativeBinding->kind == NativeBindingKind::cImport
                                 ? " c_import \"" : " c_export \"")

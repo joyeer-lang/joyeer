@@ -9,12 +9,13 @@
 
 namespace joyeer::llvmbackend::wire {
 
+// 31: add `StructureDefinition::isCStruct` and `NativeBindingKind::cIndirect` (decision 0052).
 // 30: add `c_callback_address` opcode and `NativeBindingKind::cCallback` (decision 0051).
 // 29: the String opcodes `string_utf8`, `count` and `subscript` are removed; String operations are calls to the
 // collections prelude (decision 0028, stage 3). 28 numbered the opcodes densely, in descriptor-table order (stage
 // 4); 27 merged the constant, comparison, conversion, return and type-helper families and added the instruction
 // modifier (stage 2).
-inline constexpr uint32_t version = 30;
+inline constexpr uint32_t version = 31;
 
 // This private wire format carries Joyeer IR, not LLVM assembly. Both sides
 // allocate their own C++ objects; only borrowed bytes cross the backend C ABI.
@@ -78,7 +79,7 @@ template<class Archive> void fields(Archive& archive, ir::FieldDefinition& value
 }
 template<class Archive> void fields(Archive& archive, ir::StructureDefinition& value) {
     archive(value.symbol, value.type, value.name, value.fields, value.deinitializer, value.role,
-            value.copier);
+            value.copier, value.isCStruct);
 }
 template<class Archive> void fields(Archive& archive, ir::EnumCaseDefinition& value) {
     archive(value.symbol, value.name, value.payloadTypes);

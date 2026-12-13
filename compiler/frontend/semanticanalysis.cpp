@@ -85,7 +85,8 @@ private:
         const auto* signature = symbol.has_value() ? model->callable(*symbol) : nullptr;
         if (signature == nullptr) return;
         const auto* binding = model->nativeBinding(*symbol);
-        if (binding != nullptr && binding->kind == NativeBindingKind::cImport) return;
+        if (binding != nullptr &&
+            (binding->kind == NativeBindingKind::cImport || binding->kind == NativeBindingKind::cIndirect)) return;
         for (const auto& parameter : declaration->parameters) {
             if (parameter != nullptr && parameter->defaultValue != nullptr) {
                 (void) analyzeExpression(parameter->defaultValue);
@@ -475,7 +476,8 @@ private:
         linearParameters.clear();
         const auto function = model->semanticModel()->declaredSymbol(declaration);
         const auto* binding = function.has_value() ? model->nativeBinding(*function) : nullptr;
-        if (binding != nullptr && binding->kind == NativeBindingKind::cImport) return;
+        if (binding != nullptr &&
+            (binding->kind == NativeBindingKind::cImport || binding->kind == NativeBindingKind::cIndirect)) return;
         for (const auto& parameter : declaration->parameters) {
             if (parameter == nullptr || parameter->defaultValue == nullptr) continue;
             InitializationState defaultState;

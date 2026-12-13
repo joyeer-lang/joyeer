@@ -20,6 +20,7 @@ struct ModuleSpec {
     let nativeBindings: Bool
     var nativeSearchPaths: [String]
     var nativeNames: [String]
+    var nativeFrameworks: [String]
     let pos: Int
 }
 
@@ -605,6 +606,19 @@ private func manifestNativeName(name: String): Bool {
     return true
 }
 
+private func manifestFrameworkName(name: String): Bool {
+    if name.count == 0 { return false }
+    if !manifestLetter(byte: name[0]) && !manifestDigit(byte: name[0]) { return false }
+    var index = 1
+    while index < name.count {
+        let byte = name[index]
+        if !manifestLetter(byte: byte) && !manifestDigit(byte: byte) &&
+            byte != b'_' && byte != b'+' && byte != b'-' { return false }
+        index = index + 1
+    }
+    return true
+}
+
 private func manifestArray(p: inout ManifestCursor, category: String): Result<[String], ToolError> {
     let pos = p.pos
     if p.pos >= p.input.count || manifestCurrent(p: p) != b'[' {
@@ -653,6 +667,10 @@ private func manifestArray(p: inout ManifestCursor, category: String): Result<[S
         } else if category == "native-libs" {
             if !manifestNativeName(name: value) {
                 return .Err(ToolError(message: "invalid logical native library name: " + value, pos: itemPos))
+            }
+        } else if category == "native-frameworks" {
+            if !manifestFrameworkName(name: value) {
+                return .Err(ToolError(message: "invalid Darwin framework name (omit '.framework'): " + value, pos: itemPos))
             }
         } else if category == "members" {
             if value != "." && !manifestSourcePath(path: value) {
@@ -813,7 +831,8 @@ private func manifestModuleBody(p: inout ManifestCursor, pos: Int): Result<Modul
     return .Ok(ModuleSpec(name: name, kind: kind, output: output,
         sources: sources, dependencies: dependencies, pathDependencies: pathDependencies,
         gitDependencies: gitDependencies, registryDependencies: registryDependencies, nativeLibraries: nativeLibraries,
-        nativeBindings: nativeBindings, nativeSearchPaths: nativeSearchPaths, nativeNames: nativeNames, pos: pos))
+        nativeBindings: nativeBindings, nativeSearchPaths: nativeSearchPaths, nativeNames: nativeNames,
+        nativeFrameworks: [], pos: pos))
 }
 
 @platform(windows)
@@ -825,15 +844,21 @@ private func nativePlatformTable(): String { return "native.linux" }
 @platform(macos)
 private func nativePlatformTable(): String { return "native.macos" }
 
-private func manifestNativeTable(p: inout ManifestCursor, spec: inout ModuleSpec, active: Bool): Result<Void, ToolError> {
+private func manifestNativeTable(p: inout ManifestCursor, spec: inout ModuleSpec, tableName: String,
+    active: Bool): Result<Void, ToolError> {
+    let isDarwinTable = tableName == "native.macos" || tableName == "native.ios"
     var hasSearch = false
     var hasNames = false
+    var hasFrameworks = false
     while true {
         manifestTrivia(p: &p)?
         if p.pos >= p.input.count || manifestCurrent(p: p) == b'[' { return .Ok(()) }
         let keyPos = p.pos
         let key = manifestKey(p: &p)?
         if key == "libs" {
+            if spec.kind == "source" {
+                return .Err(ToolError(message: "source modules do not declare native link names or search directories", pos: keyPos))
+            }
             if hasNames { return .Err(ToolError(message: "duplicate native table libs", pos: keyPos)) }
             let names = manifestArray(p: &p, category: "native-libs")?
             if active {
@@ -841,12 +866,25 @@ private func manifestNativeTable(p: inout ManifestCursor, spec: inout ModuleSpec
             }
             hasNames = true
         } else if key == "search" {
+            if spec.kind == "source" {
+                return .Err(ToolError(message: "source modules do not declare native link names or search directories", pos: keyPos))
+            }
             if hasSearch { return .Err(ToolError(message: "duplicate native table search", pos: keyPos)) }
             let paths = manifestArray(p: &p, category: "native-search")?
             if active {
                 for path in paths { &spec.nativeSearchPaths.append(element: path) }
             }
             hasSearch = true
+        } else if key == "frameworks" {
+            if !isDarwinTable {
+                return .Err(ToolError(message: "native table frameworks is only valid under [native.macos] or [native.ios]", pos: keyPos))
+            }
+            if hasFrameworks { return .Err(ToolError(message: "duplicate native table frameworks", pos: keyPos)) }
+            let frameworks = manifestArray(p: &p, category: "native-frameworks")?
+            if active {
+                for fw in frameworks { &spec.nativeFrameworks.append(element: fw) }
+            }
+            hasFrameworks = true
         } else {
             return .Err(ToolError(message: "unknown native platform key: " + key, pos: keyPos))
         }
@@ -933,11 +971,13 @@ func parseManifest(contents: String): Result<ModuleSpec, ToolError> {
             return .Err(ToolError(message: "only one [module] table is allowed; use workspace.toml for multiple modules", pos: platform.pos))
         }
         if platform.array || (platform.name != "native.windows" && platform.name != "native.linux" &&
-            platform.name != "native.macos") {
+            platform.name != "native.macos" && platform.name != "native.ios") {
             return .Err(ToolError(message: "unknown native platform table: " + platform.name, pos: platform.pos))
         }
         if spec.kind == "source" {
-            return .Err(ToolError(message: "source modules do not declare native link names or search directories", pos: platform.pos))
+            if (platform.name != "native.macos" && platform.name != "native.ios") || !spec.nativeBindings {
+                return .Err(ToolError(message: "source modules do not declare native link names or search directories", pos: platform.pos))
+            }
         }
         for earlier in platforms {
             if earlier == platform.name {
@@ -945,7 +985,8 @@ func parseManifest(contents: String): Result<ModuleSpec, ToolError> {
             }
         }
         &platforms.append(element: platform.name)
-        manifestNativeTable(p: &p, spec: &spec, active: platform.name == nativePlatformTable())?
+        manifestNativeTable(p: &p, spec: &spec, tableName: platform.name,
+            active: platform.name == nativePlatformTable())?
     }
     return .Ok(spec)
 }

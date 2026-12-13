@@ -552,7 +552,8 @@ void TypeCheckingBuilder::checkParameterDefaults(
             [](const syntax::AttributeSyntax& attr) {
                 return attr.name != nullptr &&
                         (attr.name->rawValue == "c_extern" || attr.name->rawValue == "c_export" ||
-                         attr.name->rawValue == "c_callback");
+                         attr.name->rawValue == "c_callback" || attr.name->rawValue == "c_indirect" ||
+                         attr.name->rawValue == "c_data");
             });
     const bool isNative = model->nativeBinding(functionSymbol) != nullptr || hasNativeAttr;
     const bool isRootMain = !function->isMethod() &&

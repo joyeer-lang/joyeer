@@ -561,3 +561,57 @@ foreach(profile IN ITEMS Debug Optimized OptimizedDebug)
             LABELS "c-interop;native" TIMEOUT 30)
     endif()
 endforeach()
+
+# Authorized `@c_struct()` by-value C ABI and `@c_indirect()` calls (spec 19.12, 19.13).
+add_library(CInteropCStructs STATIC native-cstructs.c)
+set_target_properties(CInteropCStructs PROPERTIES
+    C_STANDARD 11 C_STANDARD_REQUIRED ON MSVC_RUNTIME_LIBRARY MultiThreaded)
+
+foreach(profile IN ITEMS Debug Optimized OptimizedDebug)
+    if(profile STREQUAL Debug)
+        set(compile_flags -O0 ${joyeer_test_native_debug})
+    elseif(profile STREQUAL OptimizedDebug)
+        set(compile_flags -O2 ${joyeer_test_native_debug})
+    else()
+        set(compile_flags -O2 -g0)
+    endif()
+    set(cstructs_args
+        "--module-name;runtime.cstructs;--runtime-module;runtime.cstructs;--link-library;$<TARGET_FILE:CInteropCStructs>;${compile_flags}")
+    add_test(NAME "JoyeerCInterop.CStructsIndirect${profile}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+            "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cstructs-indirect.joyeer"
+            "-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/cstructs-indirect-${profile}${CMAKE_EXECUTABLE_SUFFIX}"
+            "-DCOMPILER_ARGS=${cstructs_args}"
+            "-DEXPECTED_OUTPUT=cstructs and cindirect passed\n"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+    set_tests_properties("JoyeerCInterop.CStructsIndirect${profile}" PROPERTIES
+        LABELS "c-interop;native" TIMEOUT 60)
+
+    add_test(NAME "JoyeerCInterop.CIndirectNullTrap${profile}"
+        COMMAND "${CMAKE_COMMAND}"
+            "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+            "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/cstructs-indirect.joyeer"
+            "-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/cindirect-null-${profile}${CMAKE_EXECUTABLE_SUFFIX}"
+            "-DCOMPILER_ARGS=${cstructs_args}"
+            "-DPROGRAM_ARGUMENT_1=null"
+            "-DEXPECTED_OUTPUT="
+            "-DEXPECTED_EXIT_CODE=1"
+            "-DEXPECTED_ERROR_PATTERN=null C function pointer"
+            -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+    set_tests_properties("JoyeerCInterop.CIndirectNullTrap${profile}" PROPERTIES
+        LABELS "c-interop;native" TIMEOUT 60)
+
+    if(APPLE)
+        add_test(NAME "JoyeerCInterop.DarwinObjCBlock${profile}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DJOYEER_EXECUTABLE=$<TARGET_FILE:joyeer>"
+                "-DINPUT_FILE=${CMAKE_CURRENT_SOURCE_DIR}/darwin-objc-block.joyeer"
+                "-DOUTPUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/darwin-objc-block-${profile}${CMAKE_EXECUTABLE_SUFFIX}"
+                "-DCOMPILER_ARGS=--module-name;runtime.darwin_objc;--runtime-module;runtime.darwin_objc;--link-framework;Foundation;--link-framework;CoreGraphics;${compile_flags}"
+                "-DEXPECTED_OUTPUT=darwin objc block passed\n"
+                -P "${JOYEER_SOURCE_DIR}/scripts/cmake/verifyNativeExecutable.cmake")
+        set_tests_properties("JoyeerCInterop.DarwinObjCBlock${profile}" PROPERTIES
+            LABELS "c-interop;native" TIMEOUT 60)
+    endif()
+endforeach()

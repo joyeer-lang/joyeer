@@ -268,6 +268,58 @@ void ModuleVerifier::verifyStructures() {
             }
         }
     }
+    // Validate `@c_struct()` POD invariants after every structure has been indexed (spec 19.12).
+    std::unordered_set<TypeId> cStructIds;
+    for (const auto& structure : module.structures) {
+        if (!structure.isCStruct) continue;
+        cStructIds.insert(structure.type);
+        const auto selfType = types.find(structure.type);
+        const bool isNonGenericStruct = selfType != types.end() &&
+                selfType->second->kind == typing::TypeKind::structure &&
+                selfType->second->arguments.empty();
+        if (!isNonGenericStruct || structure.fields.empty() || structure.deinitializer.has_value() ||
+            structure.role != StructureRole::none || structure.copier.has_value()) {
+            report(VerificationErrorId::invalidReference, std::nullopt, std::nullopt, std::nullopt,
+                   "invalid '@c_struct()' structure '" + structure.name +
+                           "': must be non-empty, non-generic POD without deinit or library role");
+            continue;
+        }
+        for (const auto& field : structure.fields) {
+            const auto foundType = types.find(field.type);
+            const bool isScalar = foundType != types.end() && typing::isNativeScalar(foundType->second->kind);
+            const auto foundStruct = structures.find(field.type);
+            const bool isNestedCStruct = foundStruct != structures.end() && foundStruct->second->isCStruct;
+            if (!isScalar && !isNestedCStruct) {
+                report(VerificationErrorId::typeMismatch, std::nullopt, std::nullopt, std::nullopt,
+                       "field '" + field.name + "' of '@c_struct()' '" + structure.name +
+                               "' must be a C scalar or '@c_struct()'");
+            }
+        }
+    }
+    // Reject cyclic `@c_struct()` graphs before any layout walk or backend lowering.
+    std::unordered_map<TypeId, int> cStructColor;
+    auto checkCStructCycle = [&](auto& self, TypeId id) -> void {
+        cStructColor[id] = 1;
+        const auto found = structures.find(id);
+        if (found != structures.end()) {
+            for (const auto& field : found->second->fields) {
+                if (!cStructIds.contains(field.type)) continue;
+                const int col = cStructColor[field.type];
+                if (col == 1) {
+                    report(VerificationErrorId::invalidReference, std::nullopt, std::nullopt, std::nullopt,
+                           "cyclic '@c_struct()' structure '" + found->second->name + "'");
+                } else if (col == 0) {
+                    self(self, field.type);
+                }
+            }
+        }
+        cStructColor[id] = 2;
+    };
+    for (const auto& structure : module.structures) {
+        if (structure.isCStruct && cStructColor[structure.type] == 0) {
+            checkCStructCycle(checkCStructCycle, structure.type);
+        }
+    }
 }
 
 // Fills `enumerations`, and checks each enum's cases and payload types.

@@ -80,6 +80,7 @@ iteration, a progress log, and deletion once every item is done. Start from the
 | [0018](plan/0018-ios-ipados-ui-apps.md) | iOS and iPadOS UI applications: ARM64 cross-compilation, shared Metal/CoreText HAL, host-driven `AppDriver`, UIKit shell, and mobile controls |
 | [0019](plan/0019-windows-macos-remote-desktop.md) | macOS RDP server for Windows `mstsc.exe` in Joyeer: pure-Joyeer `[MS-RDPBCGR]` / `[MS-RDPEGFX]` / `[MS-RDPEUDP]` over `System.udp*` + thin macOS `ScreenCaptureKit`/`VideoToolbox` HAL |
 | [0020](plan/0020-c-callbacks-and-foreign-threads.md) | Asynchronous C callbacks and foreign-thread entry: authorized `@c_callback()`, `joyeer_intrinsic_c_callback_address`, and packed `slot 11` runtime registration |
+| [0021](plan/0021-c-structs-indirect-calls-and-frameworks.md) | Authorized `@c_struct()`, `@c_indirect()`, and Darwin `--link-framework` / Fern `[native.macos].frameworks` |
 
 ## Decisions
 
@@ -135,6 +136,7 @@ in the spec.
 | [0049](decisions/0049-mobile-ui-hal-and-host-driven-appdriver.md) | Mobile UI PlatformHAL extensions (Safe Area, touch, lifecycle) and `AppDriver` / iOS thread-synchronized architecture (accepted) |
 | [0050](decisions/0050-udp-networking.md) | Provisional IPv4 UDP networking in `System`: opaque `UdpSocket`, `UdpDatagram`, `MessageTooLong`, bounded waits, `udpPoll`, and buffer sizing (proposed) |
 | [0051](decisions/0051-c-callbacks-and-foreign-threads.md) | Asynchronous C callbacks and foreign-thread entry: authorized `@c_callback()`, `joyeer_intrinsic_c_callback_address`, and paired runtime lock registration (proposed) |
+| [0052](decisions/0052-c-structs-indirect-calls-and-frameworks.md) | Authorized by-value C structs (`@c_struct()`), indirect C calls (`@c_indirect()`), and Darwin framework linking (proposed) |
 
 ## Conventions
 

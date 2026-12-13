@@ -240,7 +240,7 @@ states the reason):
 - the compiler-known builtins (`print`, `byteToInt`,
   `byteToString`) and the runtime intrinsics (§19.4.5, §19.11.2, §20.12.5); a user declaration
   that shadows a builtin is an ordinary function and is a value;
-- `@c_extern`, `@c_data`, and provisional `@c_callback()` declarations (§19.5, §19.11.1);
+- `@c_extern`, `@c_data`, provisional `@c_callback()`, and provisional `@c_indirect()` declarations (§19.5, §19.11.1, §19.13);
 - the root module's `main` (§3.2.6); a dependency's `main` is ordinary.
 
 The prelude `spawn` and `channel` are generic source-library functions (§21), not builtin functions;

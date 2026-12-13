@@ -50,7 +50,7 @@ The call has type `JoinHandle<R>`, where `R` is the function's result type (`Voi
 The function must be:
 
 - a top-level function (not any method);
-- not `@c_extern`, `@c_export`, `@c_data`, or `@c_callback()` (§19), and not the root module's `main` (§3.2.6)
+- not `@c_extern`, `@c_export`, `@c_data`, `@c_callback()`, or `@c_indirect()` (§19), and not the root module's `main` (§3.2.6)
   (`spawn-target-unsupported`);
 - declared with **exactly one parameter**, and that parameter is `consuming` (§4.2)
   (`spawn-target-parameters`). A `borrowing`, `inout` or `initializing` parameter is rejected because a
@@ -192,7 +192,7 @@ Type checking unless noted.
 | ID | Rejects |
 |---|---|
 | `spawn-target-not-function` | `function:` is not a name that resolves to a function (a variable, an expression) |
-| `spawn-target-unsupported` | the target is a method, `@c_extern`/`@c_export`/`@c_data`/`@c_callback()` or `main` |
+| `spawn-target-unsupported` | the target is a method, `@c_extern`/`@c_export`/`@c_data`/`@c_callback()`/`@c_indirect()` or `main` |
 | `spawn-target-parameters` | the target does not have exactly one parameter, or it is not `consuming` |
 | `spawn-target-never` | the target returns `Never` |
 | `name-resolution.argument-out-of-order`, `argument-count-mismatch`, `unexpected-argument-label` | wrong labels, order, or a missing or extra argument of `spawn` |

@@ -44,6 +44,8 @@ struct LinkOptions {
     std::vector<std::filesystem::path> nativeSearchPaths;
     // Normalized LLVM target triple for object emission; empty selects the host default.
     std::string targetTriple;
+    // Darwin frameworks forwarded to ld64.lld as `-framework <name>`.
+    std::vector<std::string> nativeFrameworks;
 };
 
 struct LinkResult {

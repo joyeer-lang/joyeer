@@ -285,6 +285,9 @@ private:
     std::vector<DiagnosticSourceNote> instantiationChain(std::optional<size_t> instance) const;
 
     // native.cpp
+    void preRegisterCStructs(const syntax::SourceFileSyntax::Ptr& root);
+    void validateCStructFields(const syntax::SourceFileSyntax::Ptr& root);
+    [[nodiscard]] bool sameNativeCStructLayout(TypeId left, TypeId right) const;
     [[nodiscard]] bool allowedInCoreUnit(TypeId type) const;
     [[nodiscard]] static bool declaresLiteralAddress(const syntax::FunctionDeclSyntax& declaration);
     void requireCoreType(const syntax::NodePtr& node, TypeId type);

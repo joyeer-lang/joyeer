@@ -5,11 +5,17 @@
 > Imports also support the restricted buffer ABI below, and authorized units
 > support provisional internal-linkage C callbacks and foreign-thread entry
 > ([§19.11](../../specs/19-c-interop.md#1911-c-callbacks-and-foreign-thread-entry),
-> [decision 0051](../decisions/0051-c-callbacks-and-foreign-threads.md)).
+> [decision 0051](../decisions/0051-c-callbacks-and-foreign-threads.md)),
+> authorized C11 by-value POD structs (`@c_struct()`,
+> [§19.12](../../specs/19-c-interop.md#1912-c-value-structs-c_struct)),
+> typed indirect C calls (`@c_indirect()`,
+> [§19.13](../../specs/19-c-interop.md#1913-typed-indirect-c-calls-c_indirect)),
+> and Darwin `--link-framework <name>` linking
+> ([decision 0052](../decisions/0052-c-structs-indirect-calls-and-frameworks.md)).
 > Platform acceptance is recorded separately below. See
 > [§19.10](../../specs/19-c-interop.md#1910-scoped-native-memory)
 > for the explicit wrapper contracts. General native addresses/output pointers,
-> C aggregates, public typed C function pointers, variadic calls, and public
+> C unions/bit-fields, public typed C function pointers, variadic calls, and public
 > user FFI remain unsupported.
 
 ## 1. Current scalar boundary
@@ -20,8 +26,11 @@
 | Export | `@c_export(symbol: "...")` on a top-level Joyeer definition |
 | Data symbol | `@c_data(symbol: "...")` on a bodyless `func name(): Int` |
 | Callback (provisional) | `@c_callback()` on a top-level Joyeer definition (internal C adapter, §19.11) + `joyeer_intrinsic_c_callback_address(function:)` + `joyeer_runtime_foreign_callback_acquire`/`release` |
-| Native parameters | Borrowing scalars; imports additionally accept the buffer forms below |
-| Native result | Any supported scalar, or explicit `Void` / `()` mapping to C `void` |
+| C value struct (provisional) | `@c_struct()` on a top-level non-empty, non-generic, non-`linear`, non-`deinit` struct of C scalars and nested `@c_struct()` values (§19.12); lowered with target C11 ABI (ARM64 AAPCS64 HFA/GP/indirect+`sret`, SysV x86-64 eightbyte/`byval`+`sret`, Win64 1/2/4/8B/indirect+`sret`) and `Bool` `i1`↔`i8` + padding hygiene |
+| Indirect C call (provisional) | `@c_indirect()` (plus optional `pointer:` labels) on a bodyless top-level function with leading `borrowing Int` target address (§19.13); traps deterministically on null (`null C function pointer`) |
+| Darwin frameworks | Repeatable `--link-framework <name>` (executable outputs on Darwin only; rejects `.framework` suffix) |
+| Native parameters | Borrowing scalars and `@c_struct()` values; `@c_extern` and `@c_indirect()` additionally accept the buffer and `pointer:` forms below |
+| Native result | Any supported scalar or `@c_struct()`, explicit `Void` / `()` mapping to C `void`, or `Never` (not on `@c_callback()`) |
 | Empty parameter list | A fixed C11 `(void)` prototype |
 | Source names | Ordinary labels, optional separate internal parameter names, and visibility |
 | Authorization | Explicit named-unit selection with `--runtime-module` |

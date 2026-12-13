@@ -106,6 +106,8 @@ std::vector<Diagnostic> Builder::build() {
             const auto& binding = *function.nativeBinding;
             if (binding.kind == NativeBindingKind::cCallback) {
                 nativeCallbacks.emplace(function.id, declareNativeCallback(function));
+            } else if (binding.kind == NativeBindingKind::cIndirect) {
+                continue;
             } else if (binding.dataSymbol) {
                 declareDataSymbol(binding.symbol);
             } else if (const auto* descriptor = intrinsic::find(binding.symbol); descriptor != nullptr) {
@@ -121,7 +123,9 @@ std::vector<Diagnostic> Builder::build() {
         for (const auto& function : source.functions) {
             if (!function.isExternal) {
                 functions.emplace(function.id, declareFunction(function));
-            } else if (function.nativeBinding.has_value() && !function.nativeBinding->dataSymbol &&
+            } else if (function.nativeBinding.has_value() &&
+                       function.nativeBinding->kind == NativeBindingKind::cImport &&
+                       !function.nativeBinding->dataSymbol &&
                        !intrinsic::reserved(function.nativeBinding->symbol)) {
                 functions.emplace(function.id, declareNativeFunction(function));
             }
@@ -429,63 +433,378 @@ llvm::GlobalVariable* Builder::declareDataSymbol(const std::string& symbol) {
             llvm::GlobalValue::ExternalLinkage, nullptr, symbol);
 }
 
-llvm::Function* Builder::declareNativeFunction(const ir::Function& function) {
+llvm::StructType* Builder::cStructLlvmType(ir::TypeId id) {
+    if (const auto found = cStructTypes.find(id); found != cStructTypes.end()) return found->second;
+    std::unordered_set<ir::TypeId> visiting;
+    auto buildType = [&](auto& self, ir::TypeId current) -> llvm::StructType* {
+        if (const auto found = cStructTypes.find(current); found != cStructTypes.end()) return found->second;
+        if (!visiting.insert(current).second) {
+            throw std::runtime_error("cyclic '@c_struct()' type in backend");
+        }
+        const auto& definition = *structures.at(current);
+        std::vector<llvm::Type*> fields;
+        fields.reserve(definition.fields.size());
+        for (const auto& field : definition.fields) {
+            const auto kind = type(field.type).kind;
+            if (kind == typing::TypeKind::boolean) {
+                // C11 _Bool occupies 1 full byte; avoid LLVM i1 memory/bitcast poison.
+                fields.push_back(builder.getInt8Ty());
+            } else if (isCStruct(field.type)) {
+                fields.push_back(self(self, field.type));
+            } else {
+                fields.push_back(llvmType(field.type));
+            }
+        }
+        visiting.erase(current);
+        auto* structTy = llvm::StructType::create(context(), fields, "joyeer.cstruct." + std::to_string(current));
+        cStructTypes.emplace(current, structTy);
+        return structTy;
+    };
+    return buildType(buildType, id);
+}
+
+Builder::CStructAbi Builder::classifyCStructAbi(ir::TypeId id) {
+    CStructAbi plan;
+    plan.cType = cStructLlvmType(id);
+
+    struct Leaf {
+        typing::TypeKind kind;
+        size_t offset;
+        size_t size;
+    };
+    const auto scalarLayout = [](typing::TypeKind kind) -> std::pair<size_t, size_t> {
+        switch (kind) {
+            case typing::TypeKind::boolean:
+            case typing::TypeKind::int8:
+            case typing::TypeKind::uint8: return {1, 1};
+            case typing::TypeKind::int16:
+            case typing::TypeKind::uint16: return {2, 2};
+            case typing::TypeKind::int32:
+            case typing::TypeKind::uint32:
+            case typing::TypeKind::float32: return {4, 4};
+            case typing::TypeKind::integer:
+            case typing::TypeKind::int64:
+            case typing::TypeKind::unsignedInteger:
+            case typing::TypeKind::uint64:
+            case typing::TypeKind::float64: return {8, 8};
+            default: return {0, 1};
+        }
+    };
+    std::vector<Leaf> leaves;
+    std::unordered_set<ir::TypeId> visiting;
+    auto flatten = [&](auto& self, ir::TypeId current, size_t baseOffset, std::vector<Leaf>& out)
+            -> std::pair<size_t, size_t> {
+        const auto kind = type(current).kind;
+        if (typing::isNativeScalar(kind)) {
+            const auto [sz, al] = scalarLayout(kind);
+            out.push_back(Leaf { kind, baseOffset, sz });
+            return {sz, al};
+        }
+        if (!visiting.insert(current).second) {
+            throw std::runtime_error("cyclic '@c_struct()' type in backend ABI classification");
+        }
+        const auto& def = *structures.at(current);
+        size_t offset = 0;
+        size_t maxAlign = 1;
+        for (const auto& field : def.fields) {
+            std::vector<Leaf> probe;
+            const auto [fSize, fAlign] = self(self, field.type, 0, probe);
+            offset = alignTo(offset, fAlign);
+            maxAlign = std::max(maxAlign, fAlign);
+            for (const auto& leaf : probe) {
+                out.push_back(Leaf { leaf.kind, baseOffset + offset + leaf.offset, leaf.size });
+            }
+            offset += fSize;
+        }
+        visiting.erase(current);
+        return {alignTo(offset, maxAlign), maxAlign};
+    };
+    const auto [totalSize, totalAlign] = flatten(flatten, id, 0, leaves);
+    plan.size = totalSize;
+    plan.align = totalAlign;
+
+    if (targetTriple.isAArch64()) {
+        // ARM64 AAPCS64 (macOS, iOS, Linux AArch64, Windows ARM64):
+        // 1. HFA: 1..4 homogeneous float or double leaves -> [N x float/double] in s0..s3 / d0..d3.
+        bool isHfa = !leaves.empty() && leaves.size() <= 4 &&
+                (leaves[0].kind == typing::TypeKind::float32 || leaves[0].kind == typing::TypeKind::float64);
+        for (const auto& leaf : leaves) {
+            if (leaf.kind != leaves[0].kind) isHfa = false;
+        }
+        if (isHfa) {
+            auto* elemTy = leaves[0].kind == typing::TypeKind::float32
+                    ? builder.getFloatTy() : builder.getDoubleTy();
+            auto* arrTy = llvm::ArrayType::get(elemTy, leaves.size());
+            plan.passKind = CStructPassKind::directTypes;
+            plan.directParamTypes = {arrTy};
+            plan.directReturnType = arrTy;
+            plan.indirectReturn = false;
+            return plan;
+        }
+        if (totalSize <= 8) {
+            // AAPCS64 / Darwin ARM64: composite parameters <= 8 bytes always occupy a full
+            // 64-bit GP register or 8-byte stack slot (never tightly packed i8/i16/i32).
+            const unsigned retBits = totalSize <= 1 ? 8u : totalSize <= 2 ? 16u : totalSize <= 4 ? 32u : 64u;
+            plan.passKind = CStructPassKind::directTypes;
+            plan.directParamTypes = {builder.getInt64Ty()};
+            plan.directReturnType = llvm::IntegerType::get(context(), retBits);
+            plan.indirectReturn = false;
+            return plan;
+        }
+        if (totalSize <= 16) {
+            auto* pairTy = llvm::ArrayType::get(builder.getInt64Ty(), 2);
+            plan.passKind = CStructPassKind::directTypes;
+            plan.directParamTypes = {pairTy};
+            plan.directReturnType = pairTy;
+            plan.indirectReturn = false;
+            return plan;
+        }
+        // > 16 bytes non-HFA: caller passes pointer to copy in xN; returned via sret in x8.
+        plan.passKind = CStructPassKind::indirectPtr;
+        plan.indirectReturn = true;
+        return plan;
+    }
+
+    if (targetTriple.isOSWindows()) {
+        // Windows x64 MSVC ABI: power-of-two sizes 1, 2, 4, 8 pass/return in GP register;
+        // all other sizes pass by pointer to caller copy and return via hidden sret pointer.
+        if (totalSize == 1 || totalSize == 2 || totalSize == 4 || totalSize == 8) {
+            auto* intTy = llvm::IntegerType::get(context(), static_cast<unsigned>(totalSize * 8));
+            plan.passKind = CStructPassKind::directTypes;
+            plan.directParamTypes = {intTy};
+            plan.directReturnType = intTy;
+            plan.indirectReturn = false;
+            return plan;
+        }
+        plan.passKind = CStructPassKind::indirectPtr;
+        plan.indirectReturn = true;
+        return plan;
+    }
+
+    // Linux x86-64 System V AMD64 ABI:
+    if (totalSize > 16) {
+        plan.passKind = CStructPassKind::byVal;
+        plan.indirectReturn = true;
+        return plan;
+    }
+    const size_t chunkCount = totalSize > 8 ? 2 : 1;
+    std::vector<llvm::Type*> chunkTypes;
+    for (size_t chunk = 0; chunk < chunkCount; ++chunk) {
+        const size_t lo = chunk * 8;
+        const size_t hi = std::min(totalSize, lo + 8);
+        const size_t chunkBytes = hi - lo;
+        bool hasAny = false;
+        bool allFloatOrDouble = true;
+        bool allFloat32 = true;
+        size_t maxLeafEnd = lo;
+        for (const auto& leaf : leaves) {
+            if (leaf.offset + leaf.size <= lo || leaf.offset >= hi) continue;
+            hasAny = true;
+            maxLeafEnd = std::max(maxLeafEnd, std::min(hi, leaf.offset + leaf.size));
+            if (leaf.kind != typing::TypeKind::float32 && leaf.kind != typing::TypeKind::float64) {
+                allFloatOrDouble = false;
+                allFloat32 = false;
+            } else if (leaf.kind != typing::TypeKind::float32) {
+                allFloat32 = false;
+            }
+        }
+        if (hasAny && allFloatOrDouble) {
+            if (allFloat32 && maxLeafEnd - lo <= 4) {
+                chunkTypes.push_back(builder.getFloatTy());
+            } else if (allFloat32) {
+                chunkTypes.push_back(llvm::FixedVectorType::get(builder.getFloatTy(), 2));
+            } else {
+                chunkTypes.push_back(builder.getDoubleTy());
+            }
+        } else {
+            const unsigned bits = chunkBytes <= 1 ? 8u : chunkBytes <= 2 ? 16u : chunkBytes <= 4 ? 32u : 64u;
+            chunkTypes.push_back(llvm::IntegerType::get(context(), bits));
+        }
+    }
+    plan.passKind = CStructPassKind::directTypes;
+    plan.directParamTypes = chunkTypes;
+    plan.directReturnType = chunkTypes.size() == 1
+            ? chunkTypes[0]
+            : static_cast<llvm::Type*>(llvm::StructType::get(context(), chunkTypes));
+    plan.indirectReturn = false;
+    return plan;
+}
+
+Builder::NativeSignature Builder::buildNativeSignature(const ir::Function& function) {
+    NativeSignature sig;
+    sig.firstParamIndex = function.nativeBinding->kind == NativeBindingKind::cIndirect ? 1u : 0u;
     std::vector<llvm::Type*> parameters;
-    std::vector<typing::TypeKind> kinds;
-    for (size_t index = 0; index < function.parameters.size(); ++index) {
+    llvm::AttributeList attributes;
+    const llvm::Triple& target = targetTriple;
+
+    const auto resultKind = type(function.resultType).kind;
+    llvm::Type* llvmResult = nullptr;
+    if (isCStruct(function.resultType)) {
+        const auto retAbi = classifyCStructAbi(function.resultType);
+        if (retAbi.indirectReturn) {
+            sig.hasSret = true;
+            llvmResult = builder.getVoidTy();
+            parameters.push_back(pointer());
+            attributes = attributes.addParamAttribute(context(), 0,
+                    llvm::Attribute::getWithStructRetType(context(), retAbi.cType));
+        } else {
+            llvmResult = retAbi.directReturnType;
+        }
+    } else if (unit(function.resultType)) {
+        llvmResult = builder.getVoidTy();
+    } else {
+        llvmResult = llvmType(function.resultType);
+        if (resultKind == typing::TypeKind::never) {
+            attributes = attributes.addFnAttribute(context(), llvm::Attribute::NoReturn);
+        } else {
+            const auto retExt = cExtension(target, llvmResult, typing::isSignedInteger(resultKind));
+            if (retExt != llvm::Attribute::None) {
+                attributes = attributes.addRetAttribute(context(), retExt);
+            }
+        }
+    }
+
+    // SysV AMD64 ABI §3.2.3: track remaining GP (6, minus 1 if sret) and SSE (8) registers so a
+    // 2-eightbyte struct that straddles the register boundary spills wholesale via `byval`.
+    const bool trackSysVRegs = !target.isAArch64() && !target.isOSWindows();
+    int sysVGpRegs = sig.hasSret ? 5 : 6;
+    int sysVSseRegs = 8;
+
+    for (size_t index = sig.firstParamIndex; index < function.parameters.size(); ++index) {
         const auto& parameter = function.parameters[index];
         const auto kind = type(parameter.value.type).kind;
-        if (function.nativeBinding->passesPointer(index)) {
-            // A bare data pointer: no count follows.
+        if (function.nativeBinding->passesPointer(index) || parameter.isInitializing) {
             parameters.push_back(pointer());
-            kinds.push_back(typing::TypeKind::voidType);
-        } else if (parameter.isInitializing) {
-            parameters.push_back(pointer());
-            kinds.push_back(typing::TypeKind::voidType);
+            if (trackSysVRegs && sysVGpRegs > 0) --sysVGpRegs;
         } else if (kind == typing::TypeKind::string || isArrayRole(parameter.value.type)) {
             parameters.push_back(pointer());
             parameters.push_back(builder.getInt64Ty());
-            kinds.push_back(typing::TypeKind::voidType);
-            kinds.push_back(typing::TypeKind::integer);
+            if (trackSysVRegs) sysVGpRegs = std::max(0, sysVGpRegs - 2);
+        } else if (isCStruct(parameter.value.type)) {
+            auto paramAbi = classifyCStructAbi(parameter.value.type);
+            if (trackSysVRegs && paramAbi.passKind == CStructPassKind::directTypes) {
+                int needGp = 0;
+                int needSse = 0;
+                for (auto* partTy : paramAbi.directParamTypes) {
+                    if (partTy->isIntegerTy()) ++needGp;
+                    else ++needSse;
+                }
+                if (needGp <= sysVGpRegs && needSse <= sysVSseRegs) {
+                    sysVGpRegs -= needGp;
+                    sysVSseRegs -= needSse;
+                } else {
+                    paramAbi.passKind = CStructPassKind::byVal;
+                }
+            }
+            if (paramAbi.passKind == CStructPassKind::directTypes) {
+                for (auto* partTy : paramAbi.directParamTypes) {
+                    parameters.push_back(partTy);
+                }
+            } else {
+                const unsigned llvmIdx = static_cast<unsigned>(parameters.size());
+                parameters.push_back(pointer());
+                if (paramAbi.passKind == CStructPassKind::byVal) {
+                    attributes = attributes.addParamAttribute(context(), llvmIdx,
+                            llvm::Attribute::getWithByValType(context(), paramAbi.cType));
+                }
+            }
+            sig.paramCStructAbis.emplace(index, std::move(paramAbi));
         } else {
-            parameters.push_back(llvmType(parameter.value.type));
-            kinds.push_back(kind);
+            const unsigned llvmIdx = static_cast<unsigned>(parameters.size());
+            auto* paramTy = llvmType(parameter.value.type);
+            parameters.push_back(paramTy);
+            if (trackSysVRegs) {
+                if (paramTy->isFloatingPointTy()) {
+                    if (sysVSseRegs > 0) --sysVSseRegs;
+                } else {
+                    if (sysVGpRegs > 0) --sysVGpRegs;
+                }
+            }
+            const auto ext = cExtension(target, paramTy, typing::isSignedInteger(kind));
+            if (ext != llvm::Attribute::None) {
+                attributes = attributes.addParamAttribute(context(), llvmIdx, ext);
+            }
         }
     }
-    auto* result = unit(function.resultType) ? builder.getVoidTy() : llvmType(function.resultType);
-    return declareCFunction(function.nativeBinding->symbol, result, parameters,
-            kinds, type(function.resultType).kind);
+
+    sig.functionType = llvm::FunctionType::get(llvmResult, parameters, false);
+    sig.attributes = attributes;
+    return sig;
+}
+
+llvm::Function* Builder::declareNativeFunction(const ir::Function& function) {
+    const auto sig = buildNativeSignature(function);
+    const std::string& name = function.nativeBinding->symbol;
+    const llvm::StringRef symbol(name.data(), name.size());
+    if (auto* existing = module().getFunction(symbol)) {
+        const auto& dl = module().getDataLayout();
+        const auto compatibleParamAttrs = [&](const llvm::AttributeSet& a, const llvm::AttributeSet& b) -> bool {
+            if (a == b) return true;
+            if (a.getNumAttributes() != b.getNumAttributes()) return false;
+            for (const auto& attr : a) {
+                if (attr.isTypeAttribute()) {
+                    const auto kind = attr.getKindAsEnum();
+                    if (!b.hasAttribute(kind)) return false;
+                    auto* ta = attr.getValueAsType();
+                    auto* tb = b.getAttribute(kind).getValueAsType();
+                    if (ta == tb) continue;
+                    if (dl.getTypeAllocSize(ta) != dl.getTypeAllocSize(tb) ||
+                        dl.getABITypeAlign(ta) != dl.getABITypeAlign(tb)) {
+                        return false;
+                    }
+                } else if (attr.isEnumAttribute()) {
+                    if (!b.hasAttribute(attr.getKindAsEnum())) return false;
+                } else if (attr.isIntAttribute()) {
+                    const auto kind = attr.getKindAsEnum();
+                    if (!b.hasAttribute(kind) ||
+                        b.getAttribute(kind).getValueAsInt() != attr.getValueAsInt()) {
+                        return false;
+                    }
+                } else if (attr.isStringAttribute()) {
+                    const auto k = attr.getKindAsString();
+                    if (!b.hasAttribute(k) ||
+                        b.getAttribute(k).getValueAsString() != attr.getValueAsString()) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        bool compatible = existing->getAttributes().getRetAttrs() == sig.attributes.getRetAttrs();
+        for (unsigned index = 0; index < sig.functionType->getNumParams(); ++index) {
+            compatible &= compatibleParamAttrs(
+                    existing->getAttributes().getParamAttrs(index),
+                    sig.attributes.getParamAttrs(index));
+        }
+        if (existing->getFunctionType() != sig.functionType ||
+                existing->getCallingConv() != llvm::CallingConv::C || !compatible) {
+            const auto message = "conflicting C signatures for native symbol '" + name + "'";
+            report(DiagnosticId::conflictingNativeSymbol, function.nativeBinding->span, message);
+            throw std::runtime_error(message);
+        }
+        return existing;
+    }
+    if (module().getNamedValue(symbol) != nullptr) {
+        const auto message = "native symbol '" + name + "' is declared as both a function and a data symbol";
+        report(DiagnosticId::conflictingNativeSymbol, function.nativeBinding->span, message);
+        throw std::runtime_error(message);
+    }
+    auto* entry = llvm::Function::Create(
+            sig.functionType, llvm::GlobalValue::ExternalLinkage, symbol, module());
+    entry->setCallingConv(llvm::CallingConv::C);
+    entry->setAttributes(sig.attributes);
+    return entry;
 }
 
 llvm::Function* Builder::declareNativeCallback(const ir::Function& function) {
-    std::vector<llvm::Type*> parameters;
-    std::vector<typing::TypeKind> kinds;
-    for (const auto& parameter : function.parameters) {
-        parameters.push_back(llvmType(parameter.value.type));
-        kinds.push_back(type(parameter.value.type).kind);
-    }
-    auto* result = unit(function.resultType) ? builder.getVoidTy() : llvmType(function.resultType);
-    const auto resultKind = type(function.resultType).kind;
-    auto* signature = llvm::FunctionType::get(result, parameters, false);
-    const llvm::Triple& target = targetTriple;
-    llvm::AttributeList attributes;
-    const auto returnExtension = cExtension(target, result, typing::isSignedInteger(resultKind));
-    if (returnExtension != llvm::Attribute::None) {
-        attributes = attributes.addRetAttribute(context(), returnExtension);
-    }
-    for (unsigned index = 0; index < parameters.size(); ++index) {
-        const auto extension = cExtension(target, parameters[index], typing::isSignedInteger(kinds[index]));
-        if (extension != llvm::Attribute::None) {
-            attributes = attributes.addParamAttribute(context(), index, extension);
-        }
-    }
+    const auto sig = buildNativeSignature(function);
     auto* entry = llvm::Function::Create(
-            signature,
+            sig.functionType,
             llvm::GlobalValue::InternalLinkage,
             "joyeer.c_callback." + std::to_string(function.id),
             module());
     entry->setCallingConv(llvm::CallingConv::C);
-    entry->setAttributes(attributes);
+    entry->setAttributes(sig.attributes);
     return entry;
 }
 

@@ -82,10 +82,12 @@ void FunctionVerifier::verifyNativeBinding() {
     };
     const bool importing = binding.kind == NativeBindingKind::cImport;
     const bool callback = binding.kind == NativeBindingKind::cCallback;
-    bool valid = (importing || binding.kind == NativeBindingKind::cExport || callback) &&
+    const bool indirect = binding.kind == NativeBindingKind::cIndirect;
+    const bool bodyless = importing || indirect;
+    bool valid = (importing || binding.kind == NativeBindingKind::cExport || callback || indirect) &&
             function.runtimeContext &&
-            (callback ? binding.symbol.empty() : isCIdentifier(binding.symbol)) &&
-            function.isExternal == importing &&
+            ((callback || indirect) ? binding.symbol.empty() : isCIdentifier(binding.symbol)) &&
+            function.isExternal == bodyless &&
             !(function.isRootModule && function.name == "main") &&
             (!function.coreContext || function.runtimeContext) &&
             (binding.kind != NativeBindingKind::cExport || !isCEntrySymbol(binding.symbol) ||
@@ -93,15 +95,27 @@ void FunctionVerifier::verifyNativeBinding() {
     const auto scalar = [&](TypeId id) {
         return types.contains(id) && typing::isNativeScalar(types.at(id)->kind);
     };
-    const bool scalarResult = scalar(function.resultType);
+    const auto cStruct = [&](TypeId id) {
+        const auto found = structures.find(id);
+        return found != structures.end() && found->second->isCStruct;
+    };
+    const bool valueResult = scalar(function.resultType) || cStruct(function.resultType);
     // A data symbol is an import with no parameters whose result is its address.
     valid &= !binding.dataSymbol ||
             (importing && function.parameters.empty() && binding.pointerParameters.empty() &&
              hasKind(function.resultType, typing::TypeKind::integer) &&
              !isCEntrySymbol(binding.symbol) && !intrinsic::reserved(binding.symbol));
-    valid &= (scalarResult || hasKind(function.resultType, typing::TypeKind::voidType) ||
+    valid &= (valueResult || hasKind(function.resultType, typing::TypeKind::voidType) ||
                (!callback && hasKind(function.resultType, typing::TypeKind::never))) &&
-            function.returnsValue == scalarResult;
+            function.returnsValue == valueResult;
+    if (indirect) {
+        valid &= !binding.dataSymbol && !function.parameters.empty() &&
+                !binding.passesPointer(0) &&
+                hasKind(function.parameters[0].value.type, typing::TypeKind::integer) &&
+                function.parameters[0].value.category == ValueCategory::value &&
+                !function.parameters[0].isMutable && !function.parameters[0].isConsuming &&
+                !function.parameters[0].isInitializing && !function.parameters[0].acceptsAnyType;
+    }
     const auto bufferKind = [&](TypeId id) {
         return typing::nativeBufferKind(id, [&](TypeId value) {
             const auto found = types.find(value);
@@ -111,12 +125,19 @@ void FunctionVerifier::verifyNativeBinding() {
             return found != structures.end() && found->second->role == StructureRole::array;
         });
     };
+    std::unordered_set<uint32_t> seenPointers;
     for (const auto pointer : binding.pointerParameters) {
-        valid &= importing && pointer < function.parameters.size();
+        valid &= bodyless && pointer < function.parameters.size() && (!indirect || pointer > 0) &&
+                seenPointers.insert(pointer).second;
     }
     for (size_t parameterIndex = 0; parameterIndex < function.parameters.size(); ++parameterIndex) {
+        if (indirect && parameterIndex == 0) continue;
         const auto& parameter = function.parameters[parameterIndex];
         const auto buffer = bufferKind(parameter.value.type);
+        if (function.coreContext && buffer != typing::NativeBufferKind::none &&
+            (indirect || !intrinsic::reserved(binding.symbol))) {
+            valid = false;
+        }
         if (binding.passesPointer(parameterIndex)) {
             // A bare data pointer: borrowed bytes, or a mutable byte buffer.
             valid &= buffer == typing::NativeBufferKind::bytes &&
@@ -126,19 +147,19 @@ void FunctionVerifier::verifyNativeBinding() {
             continue;
         }
         const bool borrowed =
-                (scalar(parameter.value.type) ||
-                 (importing && buffer != typing::NativeBufferKind::none)) &&
+                (scalar(parameter.value.type) || cStruct(parameter.value.type) ||
+                 (bodyless && buffer != typing::NativeBufferKind::none)) &&
                 parameter.value.category == ValueCategory::value &&
                 !parameter.isMutable && !parameter.isConsuming &&
                 !parameter.isInitializing && !parameter.acceptsAnyType;
-        const bool output = importing && buffer != typing::NativeBufferKind::none &&
+        const bool output = bodyless && buffer != typing::NativeBufferKind::none &&
                 buffer != typing::NativeBufferKind::byteArrays &&
                 parameter.value.category == ValueCategory::address &&
                 parameter.isMutable && parameter.isInitializing &&
                 !parameter.isConsuming && !parameter.acceptsAnyType;
         valid &= borrowed || output;
     }
-    if (!callback && intrinsic::reserved(binding.symbol)) {
+    if (!callback && !indirect && intrinsic::reserved(binding.symbol)) {
         // A compiler intrinsic must be a known import with exactly its signature.
         const auto* descriptor = intrinsic::find(binding.symbol);
         std::vector<typing::TypeKind> kinds;
@@ -156,13 +177,91 @@ void FunctionVerifier::verifyNativeBinding() {
     }
     if (!valid) {
         report(VerificationErrorId::invalidInstruction, functionId, {}, {},
-               "invalid or unauthorized C binding; expected scalar ABI or supported C import buffers");
+               "invalid or unauthorized C binding; expected scalar/@c_struct ABI or supported C import buffers");
     }
-    if (callback) return;
+    if (callback || indirect) return;
     const auto [previous, inserted] = context.nativeSymbols.emplace(binding.symbol, &function);
     if (!inserted) {
         const auto& other = *previous->second;
+        const auto sameCStructLayout = [&](TypeId a, TypeId b) {
+            if (!cStruct(a) || !cStruct(b)) return false;
+            if (a == b) return true;
+            struct Leaf { typing::TypeKind kind; size_t offset; };
+            const auto scalarLayout = [](typing::TypeKind kind) -> std::pair<size_t, size_t> {
+                switch (kind) {
+                    case typing::TypeKind::boolean:
+                    case typing::TypeKind::int8:
+                    case typing::TypeKind::uint8: return {1, 1};
+                    case typing::TypeKind::int16:
+                    case typing::TypeKind::uint16: return {2, 2};
+                    case typing::TypeKind::int32:
+                    case typing::TypeKind::uint32:
+                    case typing::TypeKind::float32: return {4, 4};
+                    case typing::TypeKind::integer:
+                    case typing::TypeKind::int64:
+                    case typing::TypeKind::unsignedInteger:
+                    case typing::TypeKind::uint64:
+                    case typing::TypeKind::float64: return {8, 8};
+                    default: return {0, 1};
+                }
+            };
+            const auto alignTo = [](size_t value, size_t alignment) -> size_t {
+                return alignment <= 1 ? value : ((value + alignment - 1) / alignment) * alignment;
+            };
+            std::unordered_set<TypeId> visiting;
+            auto flatten = [&](auto& self, TypeId id, size_t baseOffset, std::vector<Leaf>& out)
+                    -> std::optional<std::pair<size_t, size_t>> {
+                const auto foundType = types.find(id);
+                if (foundType == types.end()) return std::nullopt;
+                if (typing::isNativeScalar(foundType->second->kind)) {
+                    const auto [sz, al] = scalarLayout(foundType->second->kind);
+                    if (sz == 0) return std::nullopt;
+                    out.push_back(Leaf { foundType->second->kind, baseOffset });
+                    return std::pair<size_t, size_t> { sz, al };
+                }
+                if (!cStruct(id) || !visiting.insert(id).second) return std::nullopt;
+                const auto foundStruct = structures.find(id);
+                if (foundStruct == structures.end() || foundStruct->second->fields.empty()) {
+                    visiting.erase(id);
+                    return std::nullopt;
+                }
+                size_t offset = 0;
+                size_t maxAlign = 1;
+                for (const auto& field : foundStruct->second->fields) {
+                    std::vector<Leaf> probe;
+                    const auto fLayout = self(self, field.type, 0, probe);
+                    if (!fLayout.has_value()) {
+                        visiting.erase(id);
+                        return std::nullopt;
+                    }
+                    const auto [fSize, fAlign] = *fLayout;
+                    offset = alignTo(offset, fAlign);
+                    maxAlign = std::max(maxAlign, fAlign);
+                    for (const auto& leaf : probe) {
+                        out.push_back(Leaf { leaf.kind, baseOffset + offset + leaf.offset });
+                    }
+                    offset += fSize;
+                }
+                visiting.erase(id);
+                return std::pair<size_t, size_t> { alignTo(offset, maxAlign), maxAlign };
+            };
+            std::vector<Leaf> leftLeaves, rightLeaves;
+            const auto leftLayout = flatten(flatten, a, 0, leftLeaves);
+            const auto rightLayout = flatten(flatten, b, 0, rightLeaves);
+            if (!leftLayout.has_value() || !rightLayout.has_value()) return false;
+            const auto [lSize, lAlign] = *leftLayout;
+            const auto [rSize, rAlign] = *rightLayout;
+            if (lSize != rSize || lAlign != rAlign || leftLeaves.size() != rightLeaves.size()) return false;
+            for (size_t i = 0; i < leftLeaves.size(); ++i) {
+                if (leftLeaves[i].offset != rightLeaves[i].offset ||
+                    !typing::sameNativeRepresentation(leftLeaves[i].kind, rightLeaves[i].kind)) {
+                    return false;
+                }
+            }
+            return true;
+        };
         const auto compatible = [&](TypeId a, TypeId b) {
+            if (cStruct(a) || cStruct(b)) return sameCStructLayout(a, b);
             if (bufferKind(a) != typing::NativeBufferKind::none ||
                 bufferKind(b) != typing::NativeBufferKind::none) {
                 return bufferKind(a) == bufferKind(b);
