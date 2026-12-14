@@ -48,7 +48,7 @@ struct RtMouseState {
 private func rtStaticSlot(index: Int): Int
 
 @c_extern(symbol: "joyeer_intrinsic_symbol_address")
-private func rtSymbolAddress(name: String): Int
+internal func rtSymbolAddress(name: String): Int
 
 @c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
 private func rtBytesAddress(bytes: inout [UInt8]): Int
@@ -128,34 +128,34 @@ private func rtSymStackBlockIsa(): Int
 private func rtDispatchQueueCreate(label: [UInt8], attr: Int): Int
 
 @c_extern(symbol: "dispatch_semaphore_create")
-private func rtDispatchSemCreate(value: Int): Int
+internal func rtDispatchSemCreate(value: Int): Int
 
 @c_extern(symbol: "dispatch_semaphore_signal")
-private func rtDispatchSemSignal(sem: Int): Int
+internal func rtDispatchSemSignal(sem: Int): Int
 
 @c_extern(symbol: "dispatch_semaphore_wait")
-private func rtDispatchSemWait(sem: Int, timeout: UInt64): Int
+internal func rtDispatchSemWait(sem: Int, timeout: UInt64): Int
 
 @c_extern(symbol: "dispatch_time")
-private func rtDispatchTime(when: UInt64, deltaNs: Int64): UInt64
+internal func rtDispatchTime(when: UInt64, deltaNs: Int64): UInt64
 
 @c_extern(symbol: "dispatch_sync", pointer: "block")
 private func rtDispatchSync(queue: Int, block: inout [UInt8]): Void
 
 @c_extern(symbol: "dispatch_release")
-private func rtDispatchRelease(obj: Int): Void
+internal func rtDispatchRelease(obj: Int): Void
 
 @c_extern(symbol: "objc_getClass", pointer: "name")
-private func rtObjcGetClass(name: [UInt8]): Int
+internal func rtObjcGetClass(name: [UInt8]): Int
 
 @c_extern(symbol: "objc_lookUpClass", pointer: "name")
 private func rtObjcLookUpClass(name: [UInt8]): Int
 
 @c_extern(symbol: "objc_allocateClassPair", pointer: "name")
-private func rtObjcAllocClassPair(superclass: Int, name: [UInt8], extraBytes: UInt64): Int
+internal func rtObjcAllocClassPair(superclass: Int, name: [UInt8], extraBytes: UInt64): Int
 
 @c_extern(symbol: "objc_registerClassPair")
-private func rtObjcRegisterClassPair(cls: Int): Void
+internal func rtObjcRegisterClassPair(cls: Int): Void
 
 @c_extern(symbol: "objc_getProtocol", pointer: "name")
 private func rtObjcGetProtocol(name: [UInt8]): Int
@@ -164,7 +164,7 @@ private func rtObjcGetProtocol(name: [UInt8]): Int
 private func rtClassAddIvar(cls: Int, name: [UInt8], size: UInt64, alignmentLog2: UInt8, types: [UInt8]): Bool
 
 @c_extern(symbol: "class_addMethod", pointer: "types")
-private func rtClassAddMethod(cls: Int, sel: Int, imp: Int, types: [UInt8]): Bool
+internal func rtClassAddMethod(cls: Int, sel: Int, imp: Int, types: [UInt8]): Bool
 
 @c_extern(symbol: "class_addProtocol")
 private func rtClassAddProtocol(cls: Int, proto: Int): Bool
@@ -179,24 +179,24 @@ private func rtObjectGetClass(obj: Int): Int
 private func rtIvarGetOffset(ivar: Int): Int
 
 @c_extern(symbol: "sel_registerName", pointer: "name")
-private func rtSel(name: [UInt8]): Int
+internal func rtSel(name: [UInt8]): Int
 
 @c_extern(symbol: "objc_retain")
-private func rtObjcRetain(obj: Int): Int
+internal func rtObjcRetain(obj: Int): Int
 
 @c_extern(symbol: "objc_release")
-private func rtObjcRelease(obj: Int): Void
+internal func rtObjcRelease(obj: Int): Void
 
 @c_extern(symbol: "objc_autoreleasePoolPush")
-private func rtPoolPush(): Int
+internal func rtPoolPush(): Int
 
 @c_extern(symbol: "objc_autoreleasePoolPop")
-private func rtPoolPop(pool: Int): Void
+internal func rtPoolPop(pool: Int): Void
 
 // ---- CoreFoundation / CoreGraphics / CoreVideo / CoreMedia / VideoToolbox ----
 
 @c_data(symbol: "kCFBooleanTrue")
-private func rtSymCfTrue(): Int
+internal func rtSymCfTrue(): Int
 
 @c_data(symbol: "kCFBooleanFalse")
 private func rtSymCfFalse(): Int
@@ -291,7 +291,7 @@ private func rtVtInvalidate(session: Int): Void
 // ---- Typed `@c_indirect()` objc_msgSend wrappers (spec §19.13) ----
 
 @c_indirect()
-private func rtMsg0Int(fn: Int, target: Int, sel: Int): Int
+internal func rtMsg0Int(fn: Int, target: Int, sel: Int): Int
 
 @c_indirect()
 private func rtMsg0U32(fn: Int, target: Int, sel: Int): UInt32
@@ -300,10 +300,10 @@ private func rtMsg0U32(fn: Int, target: Int, sel: Int): UInt32
 private func rtMsg0U64(fn: Int, target: Int, sel: Int): UInt64
 
 @c_indirect()
-private func rtMsg0Void(fn: Int, target: Int, sel: Int): Void
+internal func rtMsg0Void(fn: Int, target: Int, sel: Int): Void
 
 @c_indirect()
-private func rtMsg1Int(fn: Int, target: Int, sel: Int, a0: Int): Int
+internal func rtMsg1Int(fn: Int, target: Int, sel: Int, a0: Int): Int
 
 @c_indirect()
 private func rtMsg1U32RetInt(fn: Int, target: Int, sel: Int, a0: UInt32): Int
@@ -312,7 +312,7 @@ private func rtMsg1U32RetInt(fn: Int, target: Int, sel: Int, a0: UInt32): Int
 private func rtMsg1U64RetInt(fn: Int, target: Int, sel: Int, a0: UInt64): Int
 
 @c_indirect()
-private func rtMsg1IntRetBool(fn: Int, target: Int, sel: Int, a0: Int): Bool
+internal func rtMsg1IntRetBool(fn: Int, target: Int, sel: Int, a0: Int): Bool
 
 @c_indirect()
 private func rtMsg1U64Void(fn: Int, target: Int, sel: Int, a0: UInt64): Void
@@ -321,10 +321,10 @@ private func rtMsg1U64Void(fn: Int, target: Int, sel: Int, a0: UInt64): Void
 private func rtMsg1U32Void(fn: Int, target: Int, sel: Int, a0: UInt32): Void
 
 @c_indirect()
-private func rtMsg1IntVoid(fn: Int, target: Int, sel: Int, a0: Int): Void
+internal func rtMsg1IntVoid(fn: Int, target: Int, sel: Int, a0: Int): Void
 
 @c_indirect()
-private func rtMsg1BoolVoid(fn: Int, target: Int, sel: Int, a0: Bool): Void
+internal func rtMsg1BoolVoid(fn: Int, target: Int, sel: Int, a0: Bool): Void
 
 @c_indirect()
 private func rtMsg1RectVoid(fn: Int, target: Int, sel: Int, a0: RtCGRect): Void
@@ -336,13 +336,13 @@ private func rtMsg1CMTimeVoid(fn: Int, target: Int, sel: Int, a0: RtCMTime): Voi
 private func rtMsg1SizeRetInt(fn: Int, target: Int, sel: Int, a0: RtCGSize): Int
 
 @c_indirect()
-private func rtMsg2IntVoid(fn: Int, target: Int, sel: Int, a0: Int, a1: Int): Void
+internal func rtMsg2IntVoid(fn: Int, target: Int, sel: Int, a0: Int, a1: Int): Void
 
 @c_indirect()
-private func rtMsg2IntRetInt(fn: Int, target: Int, sel: Int, a0: Int, a1: Int): Int
+internal func rtMsg2IntRetInt(fn: Int, target: Int, sel: Int, a0: Int, a1: Int): Int
 
 @c_indirect()
-private func rtMsg3IntRetInt(fn: Int, target: Int, sel: Int, a0: Int, a1: Int, a2: Int): Int
+internal func rtMsg3IntRetInt(fn: Int, target: Int, sel: Int, a0: Int, a1: Int, a2: Int): Int
 
 @c_indirect()
 private func rtMsgModeInit(fn: Int, target: Int, sel: Int, w: UInt32, h: UInt32, rate: Double): Int
@@ -427,7 +427,7 @@ private let rtNsecPerSec: Int64 = 1000000000
 
 // ---- Low-level byte & ObjC helpers ----
 
-private func rtCstr(text: String): [UInt8] {
+internal func rtCstr(text: String): [UInt8] {
     var out = text.utf8()
     &out.append(element: 0)
     return out
@@ -468,7 +468,7 @@ private func rtReadU64LE(buf: [UInt8], offset: Int): UInt64 {
     return acc
 }
 
-private func rtLoadPtr(address: Int): Int {
+internal func rtLoadPtr(address: Int): Int {
     return rtLoadU64(address: address) &as Int
 }
 
@@ -484,7 +484,7 @@ private func rtCmTimeMake(value: Int64, timescale: Int32): RtCMTime {
     return RtCMTime(value: value, timescale: timescale, flags: 1, epoch: 0)
 }
 
-private func rtNsString(send: Int, text: String): Int {
+internal func rtNsString(send: Int, text: String): Int {
     let cls = rtObjcGetClass(name: rtCstr(text: "NSString"))
     return rtMsgUtf8RetInt(fn: send, target: cls,
         sel: rtSel(name: rtCstr(text: "stringWithUTF8String:")),

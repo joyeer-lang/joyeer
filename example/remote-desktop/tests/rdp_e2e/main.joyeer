@@ -23,6 +23,43 @@ private func check(name: String, ok: Bool): Int {
     return 0
 }
 
+private func testMenuPermissions(): Int {
+    let first = missingRdpPermissions(screenRecording: false, accessibility: false)
+    var failures = check(name: "guide offers both permissions on a new Mac",
+        ok: first.count == 2 && first[0] == .ScreenRecording && first[1] == .Accessibility)
+    let input = missingRdpPermissions(screenRecording: true, accessibility: false)
+    failures = failures + check(name: "only request input control after recording is granted",
+        ok: input.count == 1 && input[0] == .Accessibility)
+    let screen = missingRdpPermissions(screenRecording: false, accessibility: true)
+    failures = failures + check(name: "revoked screen access is required again",
+        ok: screen.count == 1 && screen[0] == .ScreenRecording)
+    failures = failures + check(name: "no prompt needed when ready",
+        ok: missingRdpPermissions(screenRecording: true, accessibility: true).count == 0)
+    return failures
+}
+
+private func testMenuSettings(): Int {
+    let defaults = rdpMenuSettings(network: 0, port: 0, fps: 0, bitrate: 0,
+        direct: false, showCursor: false, virtualDisplay: false)
+    let args = defaults.arguments()
+    var failures = check(name: "menu starts with loopback and normal server defaults",
+        ok: args.count == 11 && args[0] == "--menu-worker" && args[2] == "127.0.0.1" &&
+            args[4] == "3389" && args[6] == "60" && args[8] == "16000000" &&
+            args[10] == "productivity")
+    let custom = rdpMenuSettings(network: 1, port: 1, fps: 1, bitrate: 1,
+        direct: true, showCursor: true, virtualDisplay: true)
+    let changed = custom.arguments()
+    failures = failures + check(name: "menu choices map to CLI arguments",
+        ok: changed.count == 13 && changed[2] == "0.0.0.0" && changed[4] == "3390" &&
+            changed[6] == "30" && changed[8] == "8000000" && changed[10] == "direct" &&
+            changed[11] == "--show-cursor" && changed[12] == "--virtual-display")
+    let invalid = rdpMenuSettings(network: -1, port: 9, fps: 99, bitrate: -1,
+        direct: false, showCursor: false, virtualDisplay: false)
+    failures = failures + check(name: "invalid preferences never widen access",
+        ok: !invalid.allInterfaces && invalid.port == 3389 && invalid.fps == 60 && invalid.mbps == 16)
+    return failures
+}
+
 private struct ServerWorkerInput {
     var listener: RdpTcpListener
     var options: RdpServerOptions
@@ -483,6 +520,8 @@ private func testMacHalResizeAndPollSmoke(): Int {
 
 func main(args: [String]): Int {
     var failures = 0
+    failures = failures + testMenuPermissions()
+    failures = failures + testMenuSettings()
     failures = failures + testScancodeAndWireUnits()
     failures = failures + testMacHalResizeAndPollSmoke()
     failures = failures + testFullTlsRdpServerLoopback()

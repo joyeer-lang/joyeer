@@ -3,6 +3,7 @@
 
 import System
 import Foundation
+import remote_desktop.host.hal
 import remote_desktop.rdp.wire
 import remote_desktop.rdp.tls
 import remote_desktop.rdp.session
@@ -34,7 +35,7 @@ private func parseOptions(args: [String]): RdpServerOptions {
     var maxFrames = 0
     var singleConnection = false
 
-    var i = 1
+    var i = 0
     while i < args.count {
         let arg = args[i]
         if arg == "--bind" && i + 1 < args.count {
@@ -106,19 +107,35 @@ private func parseOptions(args: [String]): RdpServerOptions {
 }
 
 func main(args: [String]): Int {
+    let worker = args.count > 0 && args[0] == "--menu-worker"
+    if !worker && ((args.count > 0 && args[0] == "--menu-bar") || isRdpAppBundle()) {
+        return runRdpMenu()
+    }
+    if worker && (args.count < 3 || args[1] != "--bind") {
+        let _usage = writeStderr(contents: "rdp-server: menu worker requires a bind address\n")
+        return 1
+    }
+    if worker { return runMenuWorker(args: args, serve: serve) }
+    return serve(args: args, worker: false)
+}
+
+private func serve(args: [String], worker: Bool): Int {
     let options = parseOptions(args: args)
     match listenRdpTcp(bindAddress: options.bindAddress, port: options.port) {
         .Ok(listener) => {
             let boundPort = match listener.localPort() { .Ok(p) => p, .Err(_) => options.port }
             let _l1 = writeStderr(contents: "[rdp-server] listening on \(options.bindAddress):\(decimalString(value: boundPort))\n")
+            if worker && !notifyRdpMenu(client: false) { return 1 }
             while true {
                 match listener.accept(timeoutMillis: 1000) {
                     .Ok(optConn) => match consume optConn {
                         .Some(conn) => {
+                            if worker && !notifyRdpMenu(client: true) { return 1 }
                             let _l2 = writeStderr(contents: "[rdp-server] client connected\n")
                             let stats = serveRdpSession(conn: consume conn, options: options)
                             let _l3 = writeStderr(contents: "[rdp-server] session ended (handshake=\(if stats.handshakeOk { "ok" } else { "fail" }), egfx=\(if stats.egfxActive { "avc420" } else { "none" }), frames=\(decimalString(value: stats.framesSent)), acked=\(decimalString(value: stats.framesAcked)), input=\(decimalString(value: stats.inputEventsHandled)))\n")
                             if options.singleConnection { break }
+                            if worker && !notifyRdpMenu(client: false) { return 1 }
                         },
                         .None => { },
                     },
@@ -132,7 +149,12 @@ func main(args: [String]): Int {
             return 0
         },
         .Err(_) => {
-            print(value: "rdp-server: failed to listen on \(options.bindAddress):\(decimalString(value: options.port))")
+            let message = "rdp-server: failed to listen on \(options.bindAddress):\(decimalString(value: options.port))"
+            if worker {
+                let _error = writeStderr(contents: message + "\n")
+            } else {
+                print(value: message)
+            }
             return 1
         },
     }

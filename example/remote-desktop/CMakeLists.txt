@@ -23,6 +23,26 @@ if(APPLE)
             DEPENDS "${JOYEER_OPENSSL_SSL_ARCHIVE}" "${JOYEER_OPENSSL_CRYPTO_ARCHIVE}"
             COMMENT "Bundling pure OpenSSL 3 archive libJoyeerRemoteDesktopTls.a (zero C sources)")
         add_custom_target(JoyeerRemoteDesktopTls ALL DEPENDS "${JOYEER_RDP_TLS_ARCHIVE}")
+
+        find_program(JOYEER_FERN NAMES fern HINTS "${CMAKE_CURRENT_SOURCE_DIR}/../../out/build/macos-release/bin")
+        if(JOYEER_FERN)
+            set(app "${CMAKE_CURRENT_BINARY_DIR}/Joyeer Remote Desktop.app")
+            add_custom_target(JoyeerRemoteDesktopApp
+                COMMAND "${CMAKE_COMMAND}" -E make_directory "${app}/Contents/MacOS" "${app}/Contents/Resources"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/rdp/server/Info.plist" "${app}/Contents/Info.plist"
+                COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/rdp/server/AppIcon.icns" "${app}/Contents/Resources/AppIcon.icns"
+                COMMAND "${JOYEER_FERN}" build --release
+                    --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/rdp/server/project.toml"
+                    --bin-dir "${app}/Contents/MacOS"
+                COMMAND /usr/bin/codesign --force --sign - "${app}"
+                DEPENDS JoyeerRemoteDesktopTls
+                COMMENT "Building Joyeer Remote Desktop.app"
+                VERBATIM)
+        else()
+            message(STATUS "Set JOYEER_FERN to a fern executable to build JoyeerRemoteDesktopApp.")
+        endif()
     else()
         message(WARNING "OpenSSL 3 static archives not found; skipping JoyeerRemoteDesktopTls.")
     endif()
