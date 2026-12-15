@@ -9,6 +9,7 @@
 *.bin binary
 *.png binary
 *.ico binary
+*.icns binary
 *.a binary
 *.lib binary
 *.o binary

@@ -1,6 +1,6 @@
 # 0019: macOS RDP server for Windows `mstsc.exe` in Joyeer
 
-- Status: in progress (updated 2026-12-08)
+- Status: moved to [`joyeer-lang/joyeer-remote-desktop`](https://github.com/joyeer-lang/joyeer-remote-desktop) (updated 2026-12-15)
 - Decisions: builds on
   [0015](../decisions/0015-noncopyable-and-linear-types.md) (noncopyable
   `deinit` resource owners),
@@ -255,6 +255,9 @@ macOS RDP Server (Joyeer)                           Windows Client (built-in)
 
 ## Progress log
 
+- 2026-12-15: Extracted `example/remote-desktop/` into its own repository
+  [`joyeer-lang/joyeer-remote-desktop`](https://github.com/joyeer-lang/joyeer-remote-desktop)
+  and removed `example/remote-desktop/` from this repository.
 - 2026-12-08: Simplified `example/remote-desktop/` to a macOS-only RDP server
   for Windows `mstsc.exe`: removed the custom Windows `client/`, custom JRDP
   UDP `host/` CLI, and custom JRDP `protocol/` prototype; moved the macOS HAL

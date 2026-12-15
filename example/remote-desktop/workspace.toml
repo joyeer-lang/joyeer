@@ -1,7 +1,0 @@
-schema-version = 1
-
-[workspace]
-members = [
-    "rdp/protocol",
-    "tests/rdp_wire",
-]
