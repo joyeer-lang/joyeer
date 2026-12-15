@@ -1,8 +1,0 @@
-schema-version = 1
-
-[module]
-name = "remote_desktop.rdp.session"
-kind = "source"
-sources = ["session.joyeer"]
-path-dependencies = ["../../hal", "../tls", "../protocol"]
-dependencies = ["remote_desktop.host.hal", "remote_desktop.rdp.tls", "remote_desktop.rdp.wire", "System", "Foundation"]
