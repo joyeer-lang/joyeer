@@ -15,6 +15,7 @@ endif()
 # --no-stdlib, so System and the Foundation it needs are named explicitly.
 set(compression_system_args "")
 foreach(source IN ITEMS Foundation/text.joyeer Foundation/checksum.joyeer Foundation/sha256.joyeer
+        Foundation/base64.joyeer Foundation/utf16.joyeer Foundation/sse.joyeer Foundation/json.joyeer
         System/path.joyeer System/messages.joyeer System/owned_files.joyeer System/filesystem.joyeer
         System/filesystem_windows.joyeer System/filesystem_posix.joyeer System/filesystem_linux.joyeer
         System/transactions.joyeer System/transactions_linux.joyeer

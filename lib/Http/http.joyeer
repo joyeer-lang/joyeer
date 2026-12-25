@@ -1,0 +1,190 @@
+import Foundation
+
+// Portable HTTP/HTTPS client and incremental line-by-line stream (e.g. SSE).
+// Platform backends live in http_windows.joyeer (WinHTTP) and http_posix.joyeer.
+
+// Noncopyable RAII wrapper for a native HTTP handle.
+struct HttpHandle {
+    var raw: Int
+
+    deinit() {
+        if self.raw != 0 {
+            nativeCloseHttpHandle(handle: self.raw)
+        }
+    }
+}
+
+public struct HttpResponse {
+    public let statusCode: Int
+    public let body: String
+}
+
+extension HttpResponse: Equatable {}
+
+private func joinChunks(pieces: inout [String]): String {
+    if pieces.count == 0 { return "" }
+    var active = pieces.count
+    while active > 1 {
+        var source = 0
+        var destination = 0
+        while source < active {
+            var combined = pieces[source]
+            if active - source > 1 {
+                combined = combined + pieces[source + 1]
+                source += 2
+            } else {
+                source += 1
+            }
+            &pieces[destination] = combined
+            destination += 1
+        }
+        active = destination
+    }
+    return pieces[0]
+}
+
+private func bytesToString(bytes: [UInt8]): String {
+    if bytes.count == 0 { return "" }
+    var pieces: [String] = []
+    var index = 0
+    while index < bytes.count {
+        var chunk = ""
+        var count = 0
+        while index < bytes.count && count < 64 {
+            chunk = chunk + byteToString(value: bytes[index])
+            index += 1
+            count += 1
+        }
+        &pieces.append(element: chunk)
+    }
+    return joinChunks(pieces: &pieces)
+}
+
+// Noncopyable streaming HTTP response handle that yields UTF-8 lines incrementally
+// as bytes arrive (suitable for line-by-line SSE / JSONL streaming).
+// Field order ensures reverse-order deinit closes request -> connect -> session.
+public struct HttpLineStream {
+    var session: HttpHandle
+    var connect: HttpHandle
+    var request: HttpHandle
+    public let statusCode: Int
+    var pending: String
+    var eof: Bool
+
+    public mutating func readNextLine(): Result<Optional<String>, String> {
+        while true {
+            var nlPos = -1
+            var i = 0
+            while i < self.pending.count {
+                if self.pending[i] == b'\n' {
+                    nlPos = i
+                    break
+                }
+                i += 1
+            }
+            if nlPos >= 0 {
+                let line = substring(text: self.pending, start: 0, end: nlPos)
+                &self.pending = substring(text: self.pending, start: nlPos + 1, end: self.pending.count)
+                return .Ok(.Some(line))
+            }
+            if self.eof {
+                if self.pending.count > 0 {
+                    let rest = self.pending
+                    &self.pending = ""
+                    return .Ok(.Some(rest))
+                }
+                return .Ok(.None)
+            }
+            let chunkRes = nativeReadHttpChunk(requestRaw: self.request.raw, maxBytes: 16384)
+            let chunk = chunkRes?
+            if chunk.count == 0 {
+                &self.eof = true
+                continue
+            }
+            &self.pending = self.pending + bytesToString(bytes: chunk)
+        }
+        return .Ok(.None)
+    }
+
+    public mutating func readAllRemaining(): Result<String, String> {
+        var pieces: [String] = []
+        while true {
+            let lineRes = &self.readNextLine()
+            let lineOpt = lineRes?
+            match lineOpt {
+                .Some(line) => {
+                    if pieces.count > 0 { &pieces.append(element: "\n") }
+                    &pieces.append(element: line)
+                },
+                .None => { return .Ok(joinChunks(pieces: &pieces)) },
+            }
+        }
+        return .Ok(joinChunks(pieces: &pieces))
+    }
+}
+
+public func openHttpStream(
+    method: String,
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String = "",
+    body: [UInt8] = [],
+    timeoutMs: Int = 60000,
+    userAgent: String = "JoyeerHttp/1.0"
+): Result<HttpLineStream, String> {
+    if method.count == 0 {
+        return .Err("HTTP method must not be empty")
+    }
+    if host.count == 0 {
+        return .Err("HTTP host must not be empty")
+    }
+    if path.count == 0 {
+        return .Err("HTTP path must not be empty")
+    }
+    if port <= 0 || port > 65535 {
+        return .Err("invalid HTTP port \(port)")
+    }
+    if timeoutMs <= 0 || timeoutMs > 2147483647 {
+        return .Err("invalid HTTP timeout \(timeoutMs)")
+    }
+    return nativeOpenHttpStream(
+        method: method,
+        useTls: useTls,
+        host: host,
+        port: port,
+        path: path,
+        headers: headers,
+        body: body,
+        timeoutMs: timeoutMs,
+        userAgent: userAgent
+    )
+}
+
+public func httpRequest(
+    method: String,
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String = "",
+    body: [UInt8] = [],
+    timeoutMs: Int = 30000,
+    userAgent: String = "JoyeerHttp/1.0"
+): Result<HttpResponse, String> {
+    var stream = openHttpStream(
+        method: method,
+        useTls: useTls,
+        host: host,
+        port: port,
+        path: path,
+        headers: headers,
+        body: body,
+        timeoutMs: timeoutMs,
+        userAgent: userAgent
+    )?
+    let textRes = &stream.readAllRemaining()
+    let text = textRes?
+    return .Ok(HttpResponse(statusCode: stream.statusCode, body: text))
+}

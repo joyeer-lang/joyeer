@@ -1,5 +1,31 @@
 // Foundation text helpers. Strings are byte sequences; offsets are byte-based.
 
+// Joins non-empty string chunks pairwise so large results stay O(n log n) in
+// allocations rather than O(n^2) repeated prefix copies.
+func joinStringPieces(pieces: inout [String]): String {
+    if pieces.count == 0 { return "" }
+    var active = pieces.count
+    while active > 1 {
+        var source = 0
+        var destination = 0
+        while source < active {
+            let first = pieces[source]
+            var combined = first
+            if active - source > 1 {
+                let second = pieces[source + 1]
+                combined = first + second
+                source = source + 2
+            } else {
+                source = source + 1
+            }
+            &pieces[destination] = combined
+            destination = destination + 1
+        }
+        active = destination
+    }
+    return pieces[0]
+}
+
 // Returns the bytes in [start, end). Out-of-range endpoints are clamped, and
 // an empty or inverted range yields "". Never traps on arbitrary input.
 public func substring(text: String, start: Int, end: Int): String {
@@ -21,26 +47,7 @@ public func substring(text: String, start: Int, end: Int): String {
         }
         &pieces.append(element: piece)
     }
-    var active = pieces.count
-    while active > 1 {
-        var source = 0
-        var destination = 0
-        while source < active {
-            let first = pieces[source]
-            var combined = first
-            if active - source > 1 {
-                let second = pieces[source + 1]
-                combined = first + second
-                source = source + 2
-            } else {
-                source = source + 1
-            }
-            &pieces[destination] = combined
-            destination = destination + 1
-        }
-        active = destination
-    }
-    return pieces[0]
+    return joinStringPieces(pieces: &pieces)
 }
 
 // Base-10 text of any Int, including the minimum value. Linear in the digits.

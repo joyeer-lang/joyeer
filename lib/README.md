@@ -2,7 +2,7 @@
 
 Everything here is written in Joyeer (plus the C each part needs for its native side).
 
-- `Foundation/`, `System/`, `Compression/` are **standard modules**: programs
+- `Foundation/`, `System/`, `Http/`, `Compression/` are **standard modules**: programs
   `import` them, and the toolchain ships them as source under `<toolchain>/lib`
   (staged by `scripts/cmake/stageStandardLibrary.cmake`).
 - `Runtime/` is **not a module** (it has no `project.toml` and its source directory is never staged).

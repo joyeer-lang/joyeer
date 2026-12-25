@@ -1,0 +1,98 @@
+// RFC 4648 standard Base64 encoding and decoding.
+
+public func encodeBase64(bytes: [UInt8]): String {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var pieces: [String] = []
+    var chunk = ""
+    var index = 0
+    while index < bytes.count {
+        let b0 = byteToInt(value: bytes[index])
+        let has1 = index + 1 < bytes.count
+        let has2 = index + 2 < bytes.count
+        let b1 = if has1 { byteToInt(value: bytes[index + 1]) } else { 0 }
+        let b2 = if has2 { byteToInt(value: bytes[index + 2]) } else { 0 }
+        let triple = (b0 << 16) | (b1 << 8) | b2
+        chunk = chunk + byteToString(value: alphabet[(triple >> 18) & 63])
+        chunk = chunk + byteToString(value: alphabet[(triple >> 12) & 63])
+        chunk = chunk + if has1 { byteToString(value: alphabet[(triple >> 6) & 63]) } else { "=" }
+        chunk = chunk + if has2 { byteToString(value: alphabet[triple & 63]) } else { "=" }
+        if chunk.count >= 64 {
+            &pieces.append(element: chunk)
+            chunk = ""
+        }
+        index += 3
+    }
+    if chunk.count > 0 {
+        &pieces.append(element: chunk)
+    }
+    return joinStringPieces(pieces: &pieces)
+}
+
+private func base64Value(b: UInt8): Int {
+    if b >= b'A' && b <= b'Z' { return byteToInt(value: b) - 65 }
+    if b >= b'a' && b <= b'z' { return byteToInt(value: b) - 71 }
+    if b >= b'0' && b <= b'9' { return byteToInt(value: b) + 4 }
+    if b == b'+' { return 62 }
+    if b == b'/' { return 63 }
+    return -1
+}
+
+public func decodeBase64(text: String): Result<[UInt8], String> {
+    if text.count == 0 {
+        return .Ok([])
+    }
+    if (text.count & 3) != 0 {
+        return .Err("Base64 input length must be a multiple of 4")
+    }
+    var out: [UInt8] = []
+    var index = 0
+    while index < text.count {
+        let isLast = index + 4 == text.count
+        let c0 = text[index]
+        let c1 = text[index + 1]
+        let c2 = text[index + 2]
+        let c3 = text[index + 3]
+        let v0 = base64Value(b: c0)
+        if v0 < 0 {
+            return .Err("invalid Base64 byte at offset \(index)")
+        }
+        let v1 = base64Value(b: c1)
+        if v1 < 0 {
+            return .Err("invalid Base64 byte at offset \(index + 1)")
+        }
+        if c2 == b'=' {
+            if !isLast || c3 != b'=' {
+                return .Err("invalid Base64 padding at offset \(index + 2)")
+            }
+            if (v1 & 0x0F) != 0 {
+                return .Err("non-zero Base64 padding bits at offset \(index + 1)")
+            }
+            &out.append(element: ((v0 << 2) | (v1 >> 4)) as UInt8)
+        } else {
+            let v2 = base64Value(b: c2)
+            if v2 < 0 {
+                return .Err("invalid Base64 byte at offset \(index + 2)")
+            }
+            if c3 == b'=' {
+                if !isLast {
+                    return .Err("invalid Base64 padding at offset \(index + 3)")
+                }
+                if (v2 & 0x03) != 0 {
+                    return .Err("non-zero Base64 padding bits at offset \(index + 2)")
+                }
+                &out.append(element: ((v0 << 2) | (v1 >> 4)) as UInt8)
+                &out.append(element: (((v1 & 0x0F) << 4) | (v2 >> 2)) as UInt8)
+            } else {
+                let v3 = base64Value(b: c3)
+                if v3 < 0 {
+                    return .Err("invalid Base64 byte at offset \(index + 3)")
+                }
+                &out.append(element: ((v0 << 2) | (v1 >> 4)) as UInt8)
+                &out.append(element: (((v1 & 0x0F) << 4) | (v2 >> 2)) as UInt8)
+                &out.append(element: (((v2 & 0x03) << 6) | v3) as UInt8)
+            }
+        }
+        index += 4
+    }
+    return .Ok(out)
+}

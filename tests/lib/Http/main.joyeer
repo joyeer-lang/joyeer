@@ -1,0 +1,220 @@
+import Foundation
+import System
+import Http
+
+func check(name: String, ok: Bool): Int {
+    if ok { return 0 }
+    print(value: "FAIL: " + name)
+    return 1
+}
+
+func containsSubstring(haystack: String, needle: String): Bool {
+    if needle.count == 0 { return true }
+    if needle.count > haystack.count { return false }
+    var start = 0
+    while start <= haystack.count - needle.count {
+        var matched = true
+        var offset = 0
+        while offset < needle.count {
+            if haystack[start + offset] != needle[offset] {
+                matched = false
+                break
+            }
+            offset += 1
+        }
+        if matched { return true }
+        start += 1
+    }
+    return false
+}
+
+func readRequestHeadAndBody(connection: TcpConnection, expectedBodyFragment: String): String {
+    var received = ""
+    var attempts = 0
+    while attempts < 16 {
+        match tcpReceive(connection: connection, maximumBytes: 4096, timeoutMillis: 2000) {
+            .Ok(chunk) => {
+                if chunk.count == 0 { break }
+                received = received + chunk
+                if containsSubstring(haystack: received, needle: "\r\n\r\n") &&
+                   (expectedBodyFragment.count == 0 ||
+                    containsSubstring(haystack: received, needle: expectedBodyFragment)) {
+                    break
+                }
+            },
+            .Err(_) => { break },
+        }
+        attempts += 1
+    }
+    return received
+}
+
+func handleFirstRequest(listener: TcpListener): Bool {
+    return match tcpAccept(listener: listener, timeoutMillis: 5000) {
+        .Ok(firstConn) => {
+            let req1 = readRequestHeadAndBody(connection: firstConn, expectedBodyFragment: "\"hello\":\"world\"")
+            let req1Ok = containsSubstring(haystack: req1, needle: "POST /echo HTTP/1.") &&
+                containsSubstring(haystack: req1, needle: "X-Test: joyeer") &&
+                containsSubstring(haystack: req1, needle: "{\"hello\":\"world\"}")
+            let resp1 = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"ok\":true,\"n\":42}"
+            let sent1 = match tcpSend(connection: firstConn, contents: resp1) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+            tcpCloseConnection(connection: consume firstConn)
+            return req1Ok && sent1
+        },
+        .Err(_) => false,
+    }
+}
+
+func handleSecondRequest(listener: TcpListener): Bool {
+    return match tcpAccept(listener: listener, timeoutMillis: 5000) {
+        .Ok(secondConn) => {
+            let req2 = readRequestHeadAndBody(connection: secondConn, expectedBodyFragment: "")
+            let req2Ok = containsSubstring(haystack: req2, needle: "GET /stream HTTP/1.")
+            let resp2 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" +
+                ": keepalive\r\n" +
+                "data: {\"delta\":\"hi\"}\r\n" +
+                "data: [DONE]\r\n"
+            let sent2 = match tcpSend(connection: secondConn, contents: resp2) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+            tcpCloseConnection(connection: consume secondConn)
+            return req2Ok && sent2
+        },
+        .Err(_) => false,
+    }
+}
+
+func serveLoopbackRequests(listener: consuming TcpListener): Bool {
+    let ok1 = handleFirstRequest(listener: listener)
+    let ok2 = handleSecondRequest(listener: listener)
+    tcpCloseListener(listener: consume listener)
+    return ok1 && ok2
+}
+
+func isErrResponse(r: Result<HttpResponse, String>): Bool {
+    return match r {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+func isErrStream(r: Result<HttpLineStream, String>): Bool {
+    return match r {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+func runWindowsLoopbackTests(): Int {
+    return match tcpListen(address: "127.0.0.1", port: 0, backlog: 8) {
+        .Ok(listener) => {
+            var subFailures = 0
+            let port = match tcpLocalPort(listener: listener) {
+                .Ok(p) => p,
+                .Err(_) => -1,
+            }
+            if port <= 0 {
+                tcpCloseListener(listener: consume listener)
+                print(value: "FAIL: tcpLocalPort failed")
+                return 1
+            }
+            let server = spawn(function: serveLoopbackRequests, input: consume listener)
+
+            let postRes = httpRequest(
+                method: "POST",
+                useTls: false,
+                host: "127.0.0.1",
+                port: port,
+                path: "/echo",
+                headers: "Content-Type: application/json\r\nX-Test: joyeer",
+                body: "{\"hello\":\"world\"}".utf8(),
+                timeoutMs: 5000
+            )
+            let postOk = match postRes {
+                .Ok(resp) => {
+                    if resp.statusCode != 201 {
+                        false
+                    } else {
+                        match parseJson(input: resp.body) {
+                            .Ok(parsed) =>
+                                jsonAsBool(value: jsonObjectGet(value: parsed, key: "ok") ?? .Null) == .Some(true) &&
+                                jsonAsInt(value: jsonObjectGet(value: parsed, key: "n") ?? .Null) == .Some(42),
+                            .Err(_) => false,
+                        }
+                    }
+                },
+                .Err(err) => {
+                    print(value: "POST error: " + err)
+                    false
+                },
+            }
+            subFailures = subFailures + check(name: "loopback POST JSON request/response", ok: postOk)
+
+            let streamRes = openHttpStream(
+                method: "GET",
+                useTls: false,
+                host: "127.0.0.1",
+                port: port,
+                path: "/stream",
+                timeoutMs: 5000
+            )
+            let streamOk = match consume streamRes {
+                .Ok(opened) => {
+                    var stream = consume opened
+                    if stream.statusCode != 200 {
+                        false
+                    } else {
+                        let l1 = match &stream.readNextLine() { .Ok(.Some(s)) => parseSseLine(line: s) == .Ignore, _ => false }
+                        let l2 = match &stream.readNextLine() { .Ok(.Some(s)) => parseSseLine(line: s) == .Data("{\"delta\":\"hi\"}"), _ => false }
+                        let l3 = match &stream.readNextLine() { .Ok(.Some(s)) => parseSseLine(line: s) == .Done, _ => false }
+                        let l4 = match &stream.readNextLine() { .Ok(.None) => true, _ => false }
+                        l1 && l2 && l3 && l4
+                    }
+                },
+                .Err(err) => {
+                    print(value: "SSE stream error: " + err)
+                    false
+                },
+            }
+            subFailures = subFailures + check(name: "loopback GET incremental SSE stream", ok: streamOk)
+
+            let serverOk = consume server.join()
+            subFailures = subFailures + check(name: "loopback server received expected requests", ok: serverOk)
+            return subFailures
+        },
+        .Err(_) => {
+            print(value: "FAIL: tcpListen failed")
+            return 1
+        },
+    }
+}
+
+func main(args: [String]): Int {
+    var failures = 0
+
+    // Portable argument validation checks.
+    failures = failures + check(name: "rejects empty method",
+        ok: isErrResponse(r: httpRequest(method: "", useTls: false, host: "127.0.0.1", port: 80, path: "/")))
+    failures = failures + check(name: "rejects empty host",
+        ok: isErrResponse(r: httpRequest(method: "GET", useTls: false, host: "", port: 80, path: "/")))
+    failures = failures + check(name: "rejects empty path",
+        ok: isErrResponse(r: httpRequest(method: "GET", useTls: false, host: "127.0.0.1", port: 80, path: "")))
+    failures = failures + check(name: "rejects port zero",
+        ok: isErrStream(r: openHttpStream(method: "GET", useTls: false, host: "127.0.0.1", port: 0, path: "/")))
+    failures = failures + check(name: "rejects port > 65535",
+        ok: isErrStream(r: openHttpStream(method: "GET", useTls: false, host: "127.0.0.1", port: 65536, path: "/")))
+    failures = failures + check(name: "rejects non-positive timeout",
+        ok: isErrStream(r: openHttpStream(method: "GET", useTls: false, host: "127.0.0.1", port: 80, path: "/", timeoutMs: 0)))
+
+    // Native loopback HTTP + SSE end-to-end test on Windows (WinHTTP).
+    if isWindows() {
+        failures = failures + runWindowsLoopbackTests()
+    }
+
+    if failures == 0 { print(value: "Http tests passed") }
+    return failures
+}

@@ -1,0 +1,25 @@
+// POSIX placeholder backend for Http.
+
+@platform(posix)
+func nativeCloseHttpHandle(handle: Int) {
+}
+
+@platform(posix)
+func nativeReadHttpChunk(requestRaw: Int, maxBytes: Int): Result<[UInt8], String> {
+    return .Err("HTTP client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeOpenHttpStream(
+    method: String,
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String,
+    body: [UInt8],
+    timeoutMs: Int,
+    userAgent: String
+): Result<HttpLineStream, String> {
+    return .Err("HTTP client backend is not yet implemented on POSIX")
+}
