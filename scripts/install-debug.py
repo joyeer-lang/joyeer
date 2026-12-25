@@ -152,7 +152,7 @@ def inspect_debug_build(build_dir: Path, source_dir: Path, system: str) -> Debug
 
     stdlib_dir = binary_dir / "lib"
     artifacts["lib/index.toml"] = stdlib_dir / "index.toml"
-    modules = ["Foundation", "System", "Benchmark"]
+    modules = ["Foundation", "System", "Http", "Benchmark"]
     if cache.get("JOYEER_BUILD_COMPRESSION", "").upper() in {"1", "ON", "YES", "TRUE", "Y"}:
         modules.append("Compression")
     if cache.get("JOYEER_BUILD_UI", "").upper() in {"1", "ON", "YES", "TRUE", "Y"}:

@@ -109,6 +109,81 @@ func main(args: [String]): Int {
         ok: acceptedRange && !rejectedRange &&
             sha256Digest(state: segment) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
 
+    // RFC 4648 Base64 vectors and error cases.
+    failures = failures + check(name: "base64 encode empty", ok: encodeBase64(bytes: []) == "")
+    failures = failures + check(name: "base64 encode f", ok: encodeBase64(bytes: "f".utf8()) == "Zg==")
+    failures = failures + check(name: "base64 encode fo", ok: encodeBase64(bytes: "fo".utf8()) == "Zm8=")
+    failures = failures + check(name: "base64 encode foo", ok: encodeBase64(bytes: "foo".utf8()) == "Zm9v")
+    failures = failures + check(name: "base64 encode foobar", ok: encodeBase64(bytes: "foobar".utf8()) == "Zm9vYmFy")
+    failures = failures + check(name: "base64 decode empty", ok: decodeBase64(text: "") == .Ok([]))
+    failures = failures + check(name: "base64 decode f", ok: decodeBase64(text: "Zg==") == .Ok("f".utf8()))
+    failures = failures + check(name: "base64 decode fo", ok: decodeBase64(text: "Zm8=") == .Ok("fo".utf8()))
+    failures = failures + check(name: "base64 decode foobar", ok: decodeBase64(text: "Zm9vYmFy") == .Ok("foobar".utf8()))
+    failures = failures + check(name: "base64 roundtrip all bytes",
+        ok: decodeBase64(text: encodeBase64(bytes: everyByte)) == .Ok(everyByte))
+    let badBase64Len = match decodeBase64(text: "abc") { .Err(_) => true, .Ok(_) => false }
+    let badBase64Char = match decodeBase64(text: "Zm9!") { .Err(_) => true, .Ok(_) => false }
+    let badBase64PadBits = match decodeBase64(text: "Zh==") { .Err(_) => true, .Ok(_) => false }
+    let badBase64MidPad = match decodeBase64(text: "Zg==Zg==") { .Err(_) => true, .Ok(_) => false }
+    failures = failures + check(name: "base64 rejects malformed input",
+        ok: badBase64Len && badBase64Char && badBase64PadBits && badBase64MidPad)
+
+    // UTF-8 <-> UTF-16LE round-trips (ASCII, CJK, non-BMP surrogate pairs, NUL, lone surrogates).
+    let u16Raw = utf8ToUtf16Le(text: "A中")
+    failures = failures + check(name: "utf8ToUtf16Le ASCII+CJK",
+        ok: u16Raw == [0x41, 0x00, 0x2D, 0x4E])
+    let u16Z = utf8ToUtf16LeZ(text: "A中😀")
+    failures = failures + check(name: "utf8ToUtf16LeZ includes surrogate pair and NUL",
+        ok: u16Z == [0x41, 0x00, 0x2D, 0x4E, 0x3D, 0xD8, 0x00, 0xDE, 0x00, 0x00])
+    failures = failures + check(name: "utf16LeToUtf8 stops at NUL",
+        ok: utf16LeToUtf8(bytes: u16Z, unitCount: 10) == "A中😀")
+    failures = failures + check(name: "utf16LeToUtf8 respects unitCount",
+        ok: utf16LeToUtf8(bytes: u16Z, unitCount: 2) == "A中")
+    let fffdA = byteToString(value: 0xEF) + byteToString(value: 0xBF) + byteToString(value: 0xBD) + "A"
+    failures = failures + check(name: "utf16LeToUtf8 replaces lone surrogate with U+FFFD",
+        ok: utf16LeToUtf8(bytes: [0x00, 0xD8, 0x41, 0x00], unitCount: 2) == fffdA)
+
+    // SSE line framing.
+    failures = failures + check(name: "sse empty line", ok: parseSseLine(line: "\r") == .Ignore)
+    failures = failures + check(name: "sse comment", ok: parseSseLine(line: ": keepalive\r") == .Ignore)
+    failures = failures + check(name: "sse event field ignored", ok: parseSseLine(line: "event: message") == .Ignore)
+    failures = failures + check(name: "sse done", ok: parseSseLine(line: "data: [DONE]\r") == .Done)
+    failures = failures + check(name: "sse data with space", ok: parseSseLine(line: "data: {\"ok\":true}") == .Data("{\"ok\":true}"))
+    failures = failures + check(name: "sse data without space", ok: parseSseLine(line: "data:hello") == .Data("hello"))
+
+    // JSON parsing, accessors, escaping, and serialization.
+    let sampleJson = JsonValue.ObjectVal([
+        JsonField(key: "model", value: .StringVal("joyeer")),
+        JsonField(key: "ok", value: .BoolVal(true)),
+        JsonField(key: "min", value: .IntVal(-9223372036854775807 - 1)),
+        JsonField(key: "max", value: .IntVal(9223372036854775807)),
+        JsonField(key: "empty", value: .Null),
+        JsonField(key: "items", value: .ArrayVal([
+            .StringVal("line1\nline2\"quoted\"\\ctrl" + byteToString(value: 7)),
+            .IntVal(-42),
+        ])),
+    ])
+    let jsonText = stringifyJson(value: sampleJson)
+    failures = failures + check(name: "json round-trip", ok: parseJson(input: jsonText) == .Ok(sampleJson))
+    failures = failures + check(name: "json accessors",
+        ok: jsonAsString(value: jsonObjectGet(value: sampleJson, key: "model") ?? .Null) == .Some("joyeer") &&
+            jsonAsBool(value: jsonObjectGet(value: sampleJson, key: "ok") ?? .Null) == .Some(true) &&
+            jsonAsInt(value: jsonObjectGet(value: sampleJson, key: "max") ?? .Null) == .Some(9223372036854775807) &&
+            jsonObjectGet(value: sampleJson, key: "missing") == .None)
+    let jsonArrOk = match jsonAsArray(value: jsonObjectGet(value: sampleJson, key: "items") ?? .Null) {
+        .Some(items) => items.count == 2,
+        .None => false,
+    }
+    failures = failures + check(name: "jsonAsArray", ok: jsonArrOk)
+    failures = failures + check(name: "json \\uXXXX BMP and surrogate pair",
+        ok: parseJson(input: "\"\\u0041\\u4e2d\\uD83D\\uDE00\"") == .Ok(.StringVal("A中😀")))
+    let badJsonTrailing = match parseJson(input: "{\"a\":1} trailing") { .Err(_) => true, .Ok(_) => false }
+    let badJsonOverflow = match parseJson(input: "9223372036854775808") { .Err(_) => true, .Ok(_) => false }
+    let badJsonUnderflow = match parseJson(input: "-9223372036854775809") { .Err(_) => true, .Ok(_) => false }
+    let badJsonSurrogate = match parseJson(input: "\"\\uD83D\"") { .Err(_) => true, .Ok(_) => false }
+    failures = failures + check(name: "json rejects invalid inputs",
+        ok: badJsonTrailing && badJsonOverflow && badJsonUnderflow && badJsonSurrogate)
+
     if failures == 0 { print(value: "Foundation tests passed") }
     return failures
 }

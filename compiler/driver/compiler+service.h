@@ -27,6 +27,11 @@ public:
         return implicitLibraries;
     }
 
+    // Logical system libraries declared by standard modules actually imported for the target platform.
+    [[nodiscard]] const std::vector<std::string>& implicitNativeLinkLibs() const {
+        return implicitLinkLibs;
+    }
+
     [[nodiscard]] std::span<const SourceFile::Ptr> parsedSources() const {
         return std::span(compilationSources).first(parsedSourceCount);
     }
@@ -45,6 +50,7 @@ private:
     std::unordered_map<std::filesystem::path, SourceFile::Ptr> sourceFiles;
     SourceFile::Ptr lastCompiledSourceFile;
     std::vector<std::filesystem::path> implicitLibraries;
+    std::vector<std::string> implicitLinkLibs;
     std::vector<SourceFile::Ptr> compilationSources;
     size_t parsedSourceCount = 0;
 

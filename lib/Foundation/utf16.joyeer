@@ -1,0 +1,133 @@
+// UTF-8 <-> UTF-16LE encoding helpers.
+
+// Encodes a Unicode scalar value (U+0000..U+10FFFF, excluding surrogates) as UTF-8.
+// Out-of-range or surrogate values are encoded as U+FFFD.
+func encodeCodePointUtf8(codePoint: Int): String {
+    var cp = codePoint
+    if cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+        cp = 0xFFFD
+    }
+    if cp < 0x80 {
+        return byteToString(value: cp as UInt8)
+    }
+    if cp < 0x800 {
+        let b1 = (0xC0 | (cp >> 6)) as UInt8
+        let b2 = (0x80 | (cp & 0x3F)) as UInt8
+        return byteToString(value: b1) + byteToString(value: b2)
+    }
+    if cp < 0x10000 {
+        let b1 = (0xE0 | (cp >> 12)) as UInt8
+        let b2 = (0x80 | ((cp >> 6) & 0x3F)) as UInt8
+        let b3 = (0x80 | (cp & 0x3F)) as UInt8
+        return byteToString(value: b1) + byteToString(value: b2) + byteToString(value: b3)
+    }
+    let b0 = (0xF0 | (cp >> 18)) as UInt8
+    let b1 = (0x80 | ((cp >> 12) & 0x3F)) as UInt8
+    let b2 = (0x80 | ((cp >> 6) & 0x3F)) as UInt8
+    let b3 = (0x80 | (cp & 0x3F)) as UInt8
+    return byteToString(value: b0) + byteToString(value: b1) +
+        byteToString(value: b2) + byteToString(value: b3)
+}
+
+// Encodes UTF-8 text into a UTF-16LE byte buffer (without a trailing NUL).
+// Ill-formed UTF-8 byte sequences are replaced with U+FFFD.
+public func utf8ToUtf16Le(text: String): [UInt8] {
+    var out: [UInt8] = []
+    var index = 0
+    while index < text.count {
+        let first = byteToInt(value: text[index])
+        var codePoint = 0xFFFD
+        var step = 1
+        if first < 0x80 {
+            codePoint = first
+        } else if first >= 0xC2 && first <= 0xDF && index + 1 < text.count {
+            let b1 = byteToInt(value: text[index + 1])
+            if (b1 & 0xC0) == 0x80 {
+                codePoint = ((first & 0x1F) << 6) | (b1 & 0x3F)
+                step = 2
+            }
+        } else if first >= 0xE0 && first <= 0xEF && index + 2 < text.count {
+            let b1 = byteToInt(value: text[index + 1])
+            let b2 = byteToInt(value: text[index + 2])
+            let b1Min = if first == 0xE0 { 0xA0 } else { 0x80 }
+            let b1Max = if first == 0xED { 0x9F } else { 0xBF }
+            if b1 >= b1Min && b1 <= b1Max && (b2 & 0xC0) == 0x80 {
+                codePoint = ((first & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
+                step = 3
+            }
+        } else if first >= 0xF0 && first <= 0xF4 && index + 3 < text.count {
+            let b1 = byteToInt(value: text[index + 1])
+            let b2 = byteToInt(value: text[index + 2])
+            let b3 = byteToInt(value: text[index + 3])
+            let b1Min = if first == 0xF0 { 0x90 } else { 0x80 }
+            let b1Max = if first == 0xF4 { 0x8F } else { 0xBF }
+            if b1 >= b1Min && b1 <= b1Max && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 {
+                codePoint = ((first & 0x07) << 18) | ((b1 & 0x3F) << 12) |
+                    ((b2 & 0x3F) << 6) | (b3 & 0x3F)
+                step = 4
+            }
+        }
+        if codePoint <= 0xFFFF {
+            &out.append(element: (codePoint & 0xFF) as UInt8)
+            &out.append(element: ((codePoint >> 8) & 0xFF) as UInt8)
+        } else {
+            let adjusted = codePoint - 0x10000
+            let high = 0xD800 | (adjusted >> 10)
+            let low = 0xDC00 | (adjusted & 0x3FF)
+            &out.append(element: (high & 0xFF) as UInt8)
+            &out.append(element: ((high >> 8) & 0xFF) as UInt8)
+            &out.append(element: (low & 0xFF) as UInt8)
+            &out.append(element: ((low >> 8) & 0xFF) as UInt8)
+        }
+        index += step
+    }
+    return out
+}
+
+// Encodes UTF-8 text into a NUL-terminated UTF-16LE byte buffer.
+public func utf8ToUtf16LeZ(text: String): [UInt8] {
+    var out = utf8ToUtf16Le(text: text)
+    &out.append(element: 0)
+    &out.append(element: 0)
+    return out
+}
+
+// Decodes a UTF-16LE byte slice (up to `unitCount` UTF-16 code units or first NUL) into UTF-8.
+// Lone surrogates are replaced with U+FFFD.
+public func utf16LeToUtf8(bytes: [UInt8], unitCount: Int): String {
+    var pieces: [String] = []
+    var chunk = ""
+    let maxUnits = bytes.count / 2
+    let limit = if unitCount >= 0 && unitCount < maxUnits { unitCount } else { maxUnits }
+    var idx = 0
+    while idx < limit {
+        let lo = byteToInt(value: bytes[idx * 2])
+        let hi = byteToInt(value: bytes[idx * 2 + 1])
+        let unit = lo | (hi << 8)
+        if unit == 0 { break }
+        if unit >= 0xD800 && unit <= 0xDBFF && idx + 1 < limit {
+            let lo2 = byteToInt(value: bytes[(idx + 1) * 2])
+            let hi2 = byteToInt(value: bytes[(idx + 1) * 2 + 1])
+            let lowUnit = lo2 | (hi2 << 8)
+            if lowUnit >= 0xDC00 && lowUnit <= 0xDFFF {
+                let cp = 0x10000 + ((unit - 0xD800) << 10) + (lowUnit - 0xDC00)
+                chunk = chunk + encodeCodePointUtf8(codePoint: cp)
+                idx += 2
+            } else {
+                chunk = chunk + encodeCodePointUtf8(codePoint: 0xFFFD)
+                idx += 1
+            }
+        } else {
+            chunk = chunk + encodeCodePointUtf8(codePoint: unit)
+            idx += 1
+        }
+        if chunk.count >= 64 {
+            &pieces.append(element: chunk)
+            chunk = ""
+        }
+    }
+    if chunk.count > 0 {
+        &pieces.append(element: chunk)
+    }
+    return joinStringPieces(pieces: &pieces)
+}

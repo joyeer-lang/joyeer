@@ -290,8 +290,8 @@ def stage_release(build: Path, destination: Path, notices: Path, source: Path, s
     archive = "JoyeerRuntime.lib" if system == "Windows" else "libJoyeerRuntime.a"
     required = {f"joyeer{suffix}", backend, f"lib/{archive}", "licenses/LICENSE",
                 "lib/index.toml", "lib/Foundation/project.toml", "lib/System/project.toml",
-                "lib/Benchmark/project.toml"}
-    for module in ("Foundation", "System"):
+                "lib/Http/project.toml", "lib/Benchmark/project.toml"}
+    for module in ("Foundation", "System", "Http"):
         source_files = list((source / "lib" / module).glob("*.joyeer"))
         if not source_files:
             raise InstallError(f"No {module} sources in the Joyeer checkout.")

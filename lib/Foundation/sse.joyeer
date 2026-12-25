@@ -1,0 +1,35 @@
+// Server-Sent Events (SSE) line framing parser.
+
+public enum SseEvent {
+    Ignore,
+    Data(String),
+    Done,
+}
+
+extension SseEvent: Equatable {}
+
+public func parseSseLine(line: String): SseEvent {
+    var end = line.count
+    if end > 0 && line[end - 1] == b'\r' {
+        end -= 1
+    }
+    let clean = substring(text: line, start: 0, end: end)
+    if clean.count == 0 || clean[0] == b':' {
+        return .Ignore
+    }
+    if clean.count < 5 {
+        return .Ignore
+    }
+    if substring(text: clean, start: 0, end: 5) != "data:" {
+        return .Ignore
+    }
+    var payloadStart = 5
+    if payloadStart < clean.count && clean[payloadStart] == b' ' {
+        payloadStart += 1
+    }
+    let payload = substring(text: clean, start: payloadStart, end: clean.count)
+    if payload == "[DONE]" {
+        return .Done
+    }
+    return .Data(payload)
+}
