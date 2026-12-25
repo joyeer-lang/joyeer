@@ -1,0 +1,447 @@
+// Pure-Joyeer JSON parser and serializer.
+
+public struct JsonField {
+    public let key: String
+    public let value: JsonValue
+}
+
+public enum JsonValue {
+    Null,
+    BoolVal(Bool),
+    IntVal(Int),
+    StringVal(String),
+    ArrayVal([JsonValue]),
+    ObjectVal([JsonField]),
+}
+
+extension JsonField: Equatable {}
+extension JsonValue: Equatable {}
+
+private struct JsonCursor {
+    let source: String
+    var offset: Int
+    var depth: Int
+}
+
+private let maxJsonDepth: Int = 64
+
+public func jsonObjectGet(value: JsonValue, key: String): Optional<JsonValue> {
+    return match value {
+        .ObjectVal(fields) => {
+            var index = 0
+            while index < fields.count {
+                if fields[index].key == key {
+                    return .Some(fields[index].value)
+                }
+                index += 1
+            }
+            return .None
+        },
+        _ => .None,
+    }
+}
+
+public func jsonAsBool(value: JsonValue): Optional<Bool> {
+    return match value {
+        .BoolVal(flag) => .Some(flag),
+        _ => .None,
+    }
+}
+
+public func jsonAsString(value: JsonValue): Optional<String> {
+    return match value {
+        .StringVal(text) => .Some(text),
+        _ => .None,
+    }
+}
+
+public func jsonAsInt(value: JsonValue): Optional<Int> {
+    return match value {
+        .IntVal(number) => .Some(number),
+        _ => .None,
+    }
+}
+
+public func jsonAsArray(value: JsonValue): Optional<[JsonValue]> {
+    return match value {
+        .ArrayVal(items) => .Some(items),
+        _ => .None,
+    }
+}
+
+private func hexDigit(nibble: Int): String {
+    let table = "0123456789abcdef"
+    return byteToString(value: table[nibble & 15])
+}
+
+public func jsonEscapeString(text: String): String {
+    var pieces: [String] = []
+    var chunk = "\""
+    var index = 0
+    while index < text.count {
+        let b = text[index]
+        let code = byteToInt(value: b)
+        if b == b'"' {
+            chunk = chunk + "\\\""
+        } else if b == b'\\' {
+            chunk = chunk + "\\\\"
+        } else if b == b'\n' {
+            chunk = chunk + "\\n"
+        } else if b == b'\r' {
+            chunk = chunk + "\\r"
+        } else if b == b'\t' {
+            chunk = chunk + "\\t"
+        } else if code < 32 {
+            chunk = chunk + "\\u00" + hexDigit(nibble: code >> 4) + hexDigit(nibble: code & 15)
+        } else {
+            chunk = chunk + byteToString(value: b)
+        }
+        if chunk.count >= 64 {
+            &pieces.append(element: chunk)
+            chunk = ""
+        }
+        index += 1
+    }
+    chunk = chunk + "\""
+    &pieces.append(element: chunk)
+    return joinStringPieces(pieces: &pieces)
+}
+
+public func stringifyJson(value: JsonValue): String {
+    return match value {
+        .Null => "null",
+        .BoolVal(flag) => if flag { "true" } else { "false" },
+        .IntVal(number) => decimalString(value: number),
+        .StringVal(text) => jsonEscapeString(text: text),
+        .ArrayVal(items) => {
+            var pieces: [String] = ["["]
+            var index = 0
+            while index < items.count {
+                if index > 0 { &pieces.append(element: ",") }
+                &pieces.append(element: stringifyJson(value: items[index]))
+                index += 1
+            }
+            &pieces.append(element: "]")
+            return joinStringPieces(pieces: &pieces)
+        },
+        .ObjectVal(fields) => {
+            var pieces: [String] = ["{"]
+            var index = 0
+            while index < fields.count {
+                if index > 0 { &pieces.append(element: ",") }
+                &pieces.append(element: jsonEscapeString(text: fields[index].key) + ":" + stringifyJson(value: fields[index].value))
+                index += 1
+            }
+            &pieces.append(element: "}")
+            return joinStringPieces(pieces: &pieces)
+        },
+    }
+}
+
+private func skipWhitespace(cursor: inout JsonCursor) {
+    while cursor.offset < cursor.source.count {
+        let b = cursor.source[cursor.offset]
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            &cursor.offset += 1
+        } else {
+            break
+        }
+    }
+}
+
+private func hexValue(b: UInt8): Int {
+    if b >= b'0' && b <= b'9' { return byteToInt(value: b) - 48 }
+    if b >= b'a' && b <= b'f' { return byteToInt(value: b) - 87 }
+    if b >= b'A' && b <= b'F' { return byteToInt(value: b) - 55 }
+    return -1
+}
+
+private func parseHex4(cursor: inout JsonCursor): Result<Int, String> {
+    if cursor.source.count - cursor.offset < 4 {
+        return .Err("incomplete \\uXXXX escape")
+    }
+    let h0 = hexValue(b: cursor.source[cursor.offset])
+    let h1 = hexValue(b: cursor.source[cursor.offset + 1])
+    let h2 = hexValue(b: cursor.source[cursor.offset + 2])
+    let h3 = hexValue(b: cursor.source[cursor.offset + 3])
+    if h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0 {
+        return .Err("invalid hex digit in \\uXXXX escape")
+    }
+    &cursor.offset += 4
+    return .Ok((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+}
+
+private func parseStringRaw(cursor: inout JsonCursor): Result<String, String> {
+    if cursor.offset >= cursor.source.count || cursor.source[cursor.offset] != b'"' {
+        return .Err("expected '\"' at offset \(cursor.offset)")
+    }
+    &cursor.offset += 1
+    var pieces: [String] = []
+    var chunk = ""
+    while cursor.offset < cursor.source.count {
+        let b = cursor.source[cursor.offset]
+        if b == b'"' {
+            &cursor.offset += 1
+            if chunk.count > 0 { &pieces.append(element: chunk) }
+            return .Ok(joinStringPieces(pieces: &pieces))
+        }
+        if byteToInt(value: b) < 32 {
+            return .Err("unescaped control character in JSON string")
+        }
+        if b == b'\\' {
+            &cursor.offset += 1
+            if cursor.offset >= cursor.source.count {
+                return .Err("unterminated JSON string escape")
+            }
+            let esc = cursor.source[cursor.offset]
+            &cursor.offset += 1
+            if esc == b'"' {
+                chunk = chunk + "\""
+            } else if esc == b'\\' {
+                chunk = chunk + "\\"
+            } else if esc == b'/' {
+                chunk = chunk + "/"
+            } else if esc == b'n' {
+                chunk = chunk + "\n"
+            } else if esc == b'r' {
+                chunk = chunk + "\r"
+            } else if esc == b't' {
+                chunk = chunk + "\t"
+            } else if esc == b'b' {
+                chunk = chunk + byteToString(value: 8 as UInt8)
+            } else if esc == b'f' {
+                chunk = chunk + byteToString(value: 12 as UInt8)
+            } else if esc == b'u' {
+                let unit = parseHex4(cursor: &cursor)?
+                if unit >= 0xD800 && unit <= 0xDBFF {
+                    if cursor.source.count - cursor.offset < 6 ||
+                       cursor.source[cursor.offset] != b'\\' ||
+                       cursor.source[cursor.offset + 1] != b'u' {
+                        return .Err("unpaired high surrogate in JSON string")
+                    }
+                    &cursor.offset += 2
+                    let lowUnit = parseHex4(cursor: &cursor)?
+                    if lowUnit < 0xDC00 || lowUnit > 0xDFFF {
+                        return .Err("invalid low surrogate in JSON string")
+                    }
+                    let cp = 0x10000 + ((unit - 0xD800) << 10) + (lowUnit - 0xDC00)
+                    chunk = chunk + encodeCodePointUtf8(codePoint: cp)
+                } else if unit >= 0xDC00 && unit <= 0xDFFF {
+                    return .Err("unpaired low surrogate in JSON string")
+                } else {
+                    chunk = chunk + encodeCodePointUtf8(codePoint: unit)
+                }
+            } else {
+                return .Err("unsupported JSON escape sequence")
+            }
+        } else {
+            chunk = chunk + byteToString(value: b)
+            &cursor.offset += 1
+        }
+        if chunk.count >= 64 {
+            &pieces.append(element: chunk)
+            chunk = ""
+        }
+    }
+    return .Err("unterminated JSON string")
+}
+
+private func consumeLiteral(cursor: inout JsonCursor, expected: String): Bool {
+    if cursor.source.count - cursor.offset < expected.count {
+        return false
+    }
+    var index = 0
+    while index < expected.count {
+        if cursor.source[cursor.offset + index] != expected[index] {
+            return false
+        }
+        index += 1
+    }
+    &cursor.offset += expected.count
+    return true
+}
+
+private func parseNumber(cursor: inout JsonCursor): Result<JsonValue, String> {
+    var negative = false
+    if cursor.offset < cursor.source.count && cursor.source[cursor.offset] == b'-' {
+        negative = true
+        &cursor.offset += 1
+    }
+    if cursor.offset >= cursor.source.count {
+        return .Err("unexpected end of JSON number")
+    }
+    let first = cursor.source[cursor.offset]
+    if first < b'0' || first > b'9' {
+        return .Err("invalid JSON number at offset \(cursor.offset)")
+    }
+    // Accumulate as a non-positive Int so INT64_MIN (-9223372036854775808) does not overflow.
+    let limit = if negative { -9223372036854775807 - 1 } else { -9223372036854775807 }
+    let limitDiv10 = -922337203685477580
+    var negValue = 0
+    if first == b'0' {
+        &cursor.offset += 1
+    } else {
+        while cursor.offset < cursor.source.count {
+            let b = cursor.source[cursor.offset]
+            if b < b'0' || b > b'9' { break }
+            let digit = byteToInt(value: b) - 48
+            if negValue < limitDiv10 {
+                return .Err("JSON integer overflow")
+            }
+            let scaled = negValue * 10
+            if scaled < limit + digit {
+                return .Err("JSON integer overflow")
+            }
+            negValue = scaled - digit
+            &cursor.offset += 1
+        }
+    }
+    // Accept optional fractional and exponent suffixes (integer portion retained in IntVal).
+    if cursor.offset < cursor.source.count && cursor.source[cursor.offset] == b'.' {
+        &cursor.offset += 1
+        var fracDigits = 0
+        while cursor.offset < cursor.source.count {
+            let b = cursor.source[cursor.offset]
+            if b < b'0' || b > b'9' { break }
+            fracDigits += 1
+            &cursor.offset += 1
+        }
+        if fracDigits == 0 {
+            return .Err("expected fractional digits in JSON number")
+        }
+    }
+    if cursor.offset < cursor.source.count &&
+       (cursor.source[cursor.offset] == b'e' || cursor.source[cursor.offset] == b'E') {
+        &cursor.offset += 1
+        if cursor.offset < cursor.source.count &&
+           (cursor.source[cursor.offset] == b'+' || cursor.source[cursor.offset] == b'-') {
+            &cursor.offset += 1
+        }
+        var expDigits = 0
+        while cursor.offset < cursor.source.count {
+            let b = cursor.source[cursor.offset]
+            if b < b'0' || b > b'9' { break }
+            expDigits += 1
+            &cursor.offset += 1
+        }
+        if expDigits == 0 {
+            return .Err("expected exponent digits in JSON number")
+        }
+    }
+    if negative {
+        return .Ok(.IntVal(negValue))
+    }
+    return .Ok(.IntVal(0 - negValue))
+}
+
+private func parseValue(cursor: inout JsonCursor): Result<JsonValue, String> {
+    skipWhitespace(cursor: &cursor)
+    if cursor.offset >= cursor.source.count {
+        return .Err("unexpected end of JSON input")
+    }
+    if cursor.depth >= maxJsonDepth {
+        return .Err("JSON nesting exceeds maximum depth")
+    }
+    let b = cursor.source[cursor.offset]
+    if b == b'"' {
+        let text = parseStringRaw(cursor: &cursor)?
+        return .Ok(.StringVal(text))
+    }
+    if b == b'{' {
+        &cursor.offset += 1
+        &cursor.depth += 1
+        skipWhitespace(cursor: &cursor)
+        var fields: [JsonField] = []
+        if cursor.offset < cursor.source.count && cursor.source[cursor.offset] == b'}' {
+            &cursor.offset += 1
+            &cursor.depth -= 1
+            return .Ok(.ObjectVal(fields))
+        }
+        while true {
+            skipWhitespace(cursor: &cursor)
+            let key = parseStringRaw(cursor: &cursor)?
+            skipWhitespace(cursor: &cursor)
+            if cursor.offset >= cursor.source.count || cursor.source[cursor.offset] != b':' {
+                return .Err("expected ':' after JSON object key")
+            }
+            &cursor.offset += 1
+            let val = parseValue(cursor: &cursor)?
+            &fields.append(element: JsonField(key: key, value: val))
+            skipWhitespace(cursor: &cursor)
+            if cursor.offset >= cursor.source.count {
+                return .Err("unterminated JSON object")
+            }
+            let sep = cursor.source[cursor.offset]
+            if sep == b',' {
+                &cursor.offset += 1
+            } else if sep == b'}' {
+                &cursor.offset += 1
+                &cursor.depth -= 1
+                return .Ok(.ObjectVal(fields))
+            } else {
+                return .Err("expected ',' or '}' in JSON object")
+            }
+        }
+    }
+    if b == b'[' {
+        &cursor.offset += 1
+        &cursor.depth += 1
+        skipWhitespace(cursor: &cursor)
+        var items: [JsonValue] = []
+        if cursor.offset < cursor.source.count && cursor.source[cursor.offset] == b']' {
+            &cursor.offset += 1
+            &cursor.depth -= 1
+            return .Ok(.ArrayVal(items))
+        }
+        while true {
+            let item = parseValue(cursor: &cursor)?
+            &items.append(element: item)
+            skipWhitespace(cursor: &cursor)
+            if cursor.offset >= cursor.source.count {
+                return .Err("unterminated JSON array")
+            }
+            let sep = cursor.source[cursor.offset]
+            if sep == b',' {
+                &cursor.offset += 1
+            } else if sep == b']' {
+                &cursor.offset += 1
+                &cursor.depth -= 1
+                return .Ok(.ArrayVal(items))
+            } else {
+                return .Err("expected ',' or ']' in JSON array")
+            }
+        }
+    }
+    if b == b't' {
+        if consumeLiteral(cursor: &cursor, expected: "true") {
+            return .Ok(.BoolVal(true))
+        }
+        return .Err("invalid JSON literal at offset \(cursor.offset)")
+    }
+    if b == b'f' {
+        if consumeLiteral(cursor: &cursor, expected: "false") {
+            return .Ok(.BoolVal(false))
+        }
+        return .Err("invalid JSON literal at offset \(cursor.offset)")
+    }
+    if b == b'n' {
+        if consumeLiteral(cursor: &cursor, expected: "null") {
+            return .Ok(.Null)
+        }
+        return .Err("invalid JSON literal at offset \(cursor.offset)")
+    }
+    if b == b'-' || (b >= b'0' && b <= b'9') {
+        return parseNumber(cursor: &cursor)
+    }
+    return .Err("unexpected byte in JSON at offset \(cursor.offset)")
+}
+
+public func parseJson(input: String): Result<JsonValue, String> {
+    var cursor = JsonCursor(source: input, offset: 0, depth: 0)
+    let value = parseValue(cursor: &cursor)?
+    skipWhitespace(cursor: &cursor)
+    if cursor.offset != cursor.source.count {
+        return .Err("trailing content after JSON value at offset \(cursor.offset)")
+    }
+    return .Ok(value)
+}

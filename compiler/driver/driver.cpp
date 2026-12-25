@@ -291,7 +291,7 @@ int Driver::run() {
                     "driver.missing-source-result",
                     "compiler produced no source result");
         } else {
-            // Standard modules that were actually imported bring their native archives.
+            // Standard modules that were actually imported bring their native archives and system libs.
             auto linkLibraries = arguments->nativeLibraries;
             auto linkInputs = arguments->nativeLinkInputs;
             if (arguments->outputMode == joyeer::OutputMode::executable) {
@@ -299,6 +299,16 @@ int Driver::run() {
                     if (std::find(linkLibraries.begin(), linkLibraries.end(), library) == linkLibraries.end()) {
                         linkLibraries.push_back(library);
                         linkInputs.emplace_back(library);
+                    }
+                }
+                for (const auto& logicalName : compiler.implicitNativeLinkLibs()) {
+                    const bool alreadyPresent = std::any_of(linkInputs.begin(), linkInputs.end(),
+                            [&](const auto& input) {
+                                const auto* existing = std::get_if<std::string>(&input);
+                                return existing != nullptr && *existing == logicalName;
+                            });
+                    if (!alreadyPresent) {
+                        linkInputs.emplace_back(logicalName);
                     }
                 }
             }

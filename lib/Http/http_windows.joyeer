@@ -1,0 +1,288 @@
+import Foundation
+
+// Windows HTTP/HTTPS backend implemented in pure Joyeer over WinHTTP (`winhttp.lib`).
+
+private let winHttpAccessTypeAutomaticProxy: UInt32 = 4
+private let winHttpFlagSecure: UInt32 = 0x00800000
+private let winHttpAddReqFlagAdd: UInt32 = 0x20000000
+private let winHttpQueryStatusCodeNumber: UInt32 = 0x20000013 // WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER
+private let winHttpHeaderLenNul: UInt32 = 0xFFFFFFFF
+
+@platform(windows)
+@c_extern(symbol: "GetLastError")
+private func getLastErrorW(): UInt32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpOpen", pointer: "agent")
+private func winHttpOpenW(
+    agent: [UInt8],
+    accessType: UInt32,
+    proxyName: Int,
+    proxyBypass: Int,
+    flags: UInt32
+): Int
+
+@platform(windows)
+@c_extern(symbol: "WinHttpConnect", pointer: "serverName")
+private func winHttpConnectW(
+    session: Int,
+    serverName: [UInt8],
+    port: UInt16,
+    reserved: UInt32
+): Int
+
+@platform(windows)
+@c_extern(symbol: "WinHttpOpenRequest", pointer: "verb", pointer: "objectName")
+private func winHttpOpenRequestW(
+    connect: Int,
+    verb: [UInt8],
+    objectName: [UInt8],
+    version: Int,
+    referrer: Int,
+    acceptTypes: Int,
+    flags: UInt32
+): Int
+
+@platform(windows)
+@c_extern(symbol: "WinHttpSetTimeouts")
+private func winHttpSetTimeoutsW(
+    handle: Int,
+    resolveMs: Int32,
+    connectMs: Int32,
+    sendMs: Int32,
+    receiveMs: Int32
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpAddRequestHeaders", pointer: "headers")
+private func winHttpAddRequestHeadersW(
+    request: Int,
+    headers: [UInt8],
+    headersLen: UInt32,
+    modifiers: UInt32
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpSendRequest", pointer: "body")
+private func winHttpSendRequestW(
+    request: Int,
+    headers: Int,
+    headersLen: UInt32,
+    body: [UInt8],
+    optionalLen: UInt32,
+    totalLen: UInt32,
+    context: UInt64
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpReceiveResponse")
+private func winHttpReceiveResponseW(request: Int, reserved: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpQueryHeaders", pointer: "buffer", pointer: "bufferLen")
+private func winHttpQueryHeadersW(
+    request: Int,
+    infoLevel: UInt32,
+    headerName: Int,
+    buffer: inout [UInt8],
+    bufferLen: inout [UInt8],
+    indexPtr: Int
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpQueryDataAvailable", pointer: "bytesAvailable")
+private func winHttpQueryDataAvailableW(request: Int, bytesAvailable: inout [UInt8]): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpReadData", pointer: "buffer", pointer: "bytesRead")
+private func winHttpReadDataW(
+    request: Int,
+    buffer: inout [UInt8],
+    bytesToRead: UInt32,
+    bytesRead: inout [UInt8]
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpCloseHandle")
+private func winHttpCloseHandleW(handle: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "joyeer_native_bytes_assign", pointer: "bytes")
+private func assignBytesPrefix(output: initializing [UInt8], bytes: [UInt8], count: Int): Void
+
+@platform(windows)
+private func readU32LE(buf: [UInt8]): Int {
+    let b0 = byteToInt(value: buf[0])
+    let b1 = byteToInt(value: buf[1])
+    let b2 = byteToInt(value: buf[2])
+    let b3 = byteToInt(value: buf[3])
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+@platform(windows)
+private func makeZeroBuffer(size: Int): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < size {
+        &out.append(element: 0)
+        i += 1
+    }
+    return out
+}
+
+@platform(windows)
+private func queryStatusCodeW(requestRaw: Int): Result<Int, String> {
+    var codeBuf: [UInt8] = [0, 0, 0, 0]
+    var lenBuf: [UInt8] = [4, 0, 0, 0]
+    if winHttpQueryHeadersW(
+        request: requestRaw,
+        infoLevel: winHttpQueryStatusCodeNumber,
+        headerName: 0,
+        buffer: &codeBuf,
+        bufferLen: &lenBuf,
+        indexPtr: 0
+    ) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpQueryHeaders(status) failed (Win32 error \(err))")
+    }
+    return .Ok(readU32LE(buf: codeBuf))
+}
+
+@platform(windows)
+func nativeCloseHttpHandle(handle: Int) {
+    winHttpCloseHandleW(handle: handle)
+}
+
+@platform(windows)
+func nativeReadHttpChunk(requestRaw: Int, maxBytes: Int): Result<[UInt8], String> {
+    var availBuf: [UInt8] = [0, 0, 0, 0]
+    if winHttpQueryDataAvailableW(request: requestRaw, bytesAvailable: &availBuf) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpQueryDataAvailable failed (Win32 error \(err))")
+    }
+    let avail = readU32LE(buf: availBuf)
+    if avail <= 0 {
+        return .Ok([])
+    }
+    let chunkLen = if avail > maxBytes { maxBytes } else { avail }
+    var readBuf = makeZeroBuffer(size: chunkLen)
+    var gotBuf: [UInt8] = [0, 0, 0, 0]
+    if winHttpReadDataW(
+        request: requestRaw,
+        buffer: &readBuf,
+        bytesToRead: chunkLen as UInt32,
+        bytesRead: &gotBuf
+    ) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpReadData failed (Win32 error \(err))")
+    }
+    let got = readU32LE(buf: gotBuf)
+    if got <= 0 {
+        return .Ok([])
+    }
+    if got == chunkLen {
+        return .Ok(readBuf)
+    }
+    var trimmed: [UInt8]
+    assignBytesPrefix(output: &trimmed, bytes: readBuf, count: got)
+    return .Ok(trimmed)
+}
+
+@platform(windows)
+func nativeOpenHttpStream(
+    method: String,
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String,
+    body: [UInt8],
+    timeoutMs: Int,
+    userAgent: String
+): Result<HttpLineStream, String> {
+    let agentText = if userAgent.count > 0 { userAgent } else { "JoyeerHttp/1.0" }
+    let agentW = utf8ToUtf16LeZ(text: agentText)
+    let rawSession = winHttpOpenW(
+        agent: agentW,
+        accessType: winHttpAccessTypeAutomaticProxy,
+        proxyName: 0,
+        proxyBypass: 0,
+        flags: 0
+    )
+    if rawSession == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpOpen failed (Win32 error \(err))")
+    }
+    let session = HttpHandle(raw: rawSession)
+    let t = timeoutMs as Int32
+    winHttpSetTimeoutsW(handle: session.raw, resolveMs: t, connectMs: t, sendMs: t, receiveMs: t)
+
+    let hostW = utf8ToUtf16LeZ(text: host)
+    let rawConnect = winHttpConnectW(session: session.raw, serverName: hostW, port: port as UInt16, reserved: 0)
+    if rawConnect == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpConnect(\(host):\(port)) failed (Win32 error \(err))")
+    }
+    let connect = HttpHandle(raw: rawConnect)
+
+    let methodW = utf8ToUtf16LeZ(text: method)
+    let pathW = utf8ToUtf16LeZ(text: path)
+    let reqFlags: UInt32 = if useTls { winHttpFlagSecure } else { 0 }
+    let rawRequest = winHttpOpenRequestW(
+        connect: connect.raw,
+        verb: methodW,
+        objectName: pathW,
+        version: 0,
+        referrer: 0,
+        acceptTypes: 0,
+        flags: reqFlags
+    )
+    if rawRequest == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpOpenRequest(\(path)) failed (Win32 error \(err))")
+    }
+    let request = HttpHandle(raw: rawRequest)
+
+    if headers.count > 0 {
+        let headersW = utf8ToUtf16LeZ(text: headers)
+        if winHttpAddRequestHeadersW(
+            request: request.raw,
+            headers: headersW,
+            headersLen: winHttpHeaderLenNul,
+            modifiers: winHttpAddReqFlagAdd
+        ) == 0 {
+            let err = getLastErrorW()
+            return .Err("WinHttpAddRequestHeaders failed (Win32 error \(err))")
+        }
+    }
+
+    let sendBuf: [UInt8] = if body.count > 0 { body } else { [0] }
+    let bodyLen = body.count as UInt32
+    if winHttpSendRequestW(
+        request: request.raw,
+        headers: 0,
+        headersLen: 0,
+        body: sendBuf,
+        optionalLen: bodyLen,
+        totalLen: bodyLen,
+        context: 0
+    ) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpSendRequest(\(host)\(path)) failed (Win32 error \(err))")
+    }
+
+    if winHttpReceiveResponseW(request: request.raw, reserved: 0) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpReceiveResponse failed (Win32 error \(err))")
+    }
+
+    let statusCode = queryStatusCodeW(requestRaw: request.raw)?
+    return .Ok(HttpLineStream(
+        session: consume session,
+        connect: consume connect,
+        request: consume request,
+        statusCode: statusCode,
+        pending: "",
+        eof: false
+    ))
+}

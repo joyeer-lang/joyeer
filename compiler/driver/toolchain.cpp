@@ -1,4 +1,5 @@
 #include "toolchain.h"
+#include "options.h"
 
 #include <algorithm>
 #include <fstream>
@@ -312,6 +313,28 @@ bool StandardLibrary::resolve(const std::string& name, StandardModule& module, s
             }
             module.nativeLibraries.push_back(directory / std::filesystem::u8path(library));
         }
+    }
+    const auto readLogicalLibs = [&](const char* key, std::vector<std::string>& destination) -> bool {
+        const auto found = document.find(key);
+        if (found == document.end()) return true;
+        if (!found->second.isArray) {
+            problem = "standard module '" + name + "' key '" + key + "' must be an array of strings";
+            return false;
+        }
+        for (const auto& item : found->second.items) {
+            if (!isNativeLibraryName(item)) {
+                problem = "standard module '" + name + "' has an invalid native library name '" + item + "'";
+                return false;
+            }
+            destination.push_back(item);
+        }
+        return true;
+    };
+    if (!readLogicalLibs("module.native-libs", module.nativeLibs) ||
+        !readLogicalLibs("native.windows.libs", module.nativeLibsWindows) ||
+        !readLogicalLibs("native.linux.libs", module.nativeLibsLinux) ||
+        !readLogicalLibs("native.macos.libs", module.nativeLibsMacos)) {
+        return false;
     }
     return true;
 }

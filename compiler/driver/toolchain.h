@@ -18,6 +18,10 @@ struct StandardModule {
     std::vector<std::string> dependencies;
     bool nativeBindings = false;
     std::vector<std::filesystem::path> nativeLibraries; // absolute
+    std::vector<std::string> nativeLibs;                // logical library names (all platforms)
+    std::vector<std::string> nativeLibsWindows;         // [native.windows].libs
+    std::vector<std::string> nativeLibsLinux;           // [native.linux].libs
+    std::vector<std::string> nativeLibsMacos;           // [native.macos].libs
 };
 
 // The standard modules that ship with this compiler, described by

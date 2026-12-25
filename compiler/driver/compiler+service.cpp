@@ -133,6 +133,7 @@ void CompilerService::compile(const std::filesystem::path& inputFile) {
     compilationSources.clear();
     parsedSourceCount = 0;
     implicitLibraries.clear();
+    implicitLinkLibs.clear();
     lastCompiledSourceFile.reset();
     if (!options.targetTriple.empty()) {
         const auto parsed = joyeer::parseTargetTriple(options.targetTriple, JOYEER_MACOS_DEPLOYMENT_TARGET);
@@ -404,6 +405,22 @@ void CompilerService::compileModules(const std::filesystem::path& singleFile) {
                 implicitLibraries.end()) {
                 implicitLibraries.push_back(canonicalLibrary);
             }
+        }
+        const auto addLogicalLibs = [&](const std::vector<std::string>& libs) {
+            for (const auto& libName : libs) {
+                if (std::find(implicitLinkLibs.begin(), implicitLinkLibs.end(), libName) ==
+                    implicitLinkLibs.end()) {
+                    implicitLinkLibs.push_back(libName);
+                }
+            }
+        };
+        addLogicalLibs(found.nativeLibs);
+        if (options.targetPlatform == joyeer::semantic::TargetPlatform::windows) {
+            addLogicalLibs(found.nativeLibsWindows);
+        } else if (options.targetPlatform == joyeer::semantic::TargetPlatform::linux) {
+            addLogicalLibs(found.nativeLibsLinux);
+        } else if (options.targetPlatform == joyeer::semantic::TargetPlatform::macos) {
+            addLogicalLibs(found.nativeLibsMacos);
         }
         names.emplace(found.name, graph.size());
         graph.push_back(std::move(module));

@@ -683,7 +683,9 @@ TEST_F(ModuleServiceTest, TheSystemLibraryChecksForEveryTargetPlatform) {
          "    System.startProcess(executable: \"tool\", arguments: [], workingDirectory: \".\")\n}\n");
     options.modules.push_back({"Foundation",
             {library / "Foundation" / "text.joyeer", library / "Foundation" / "checksum.joyeer",
-             library / "Foundation" / "sha256.joyeer"}});
+             library / "Foundation" / "sha256.joyeer", library / "Foundation" / "base64.joyeer",
+             library / "Foundation" / "utf16.joyeer", library / "Foundation" / "sse.joyeer",
+             library / "Foundation" / "json.joyeer"}});
     options.modules.push_back({"System", {
             library / "System" / "path.joyeer", library / "System" / "messages.joyeer", library / "System" / "owned_files.joyeer",
             library / "System" / "filesystem.joyeer", library / "System" / "filesystem_windows.joyeer",
@@ -730,7 +732,9 @@ TEST_F(ModuleServiceTest, MonotonicNanosecondsDoesNotAllocateOnAnyPlatform) {
          "}\n");
     options.modules.push_back({"Foundation",
             {library / "Foundation" / "text.joyeer", library / "Foundation" / "checksum.joyeer",
-             library / "Foundation" / "sha256.joyeer"}});
+             library / "Foundation" / "sha256.joyeer", library / "Foundation" / "base64.joyeer",
+             library / "Foundation" / "utf16.joyeer", library / "Foundation" / "sse.joyeer",
+             library / "Foundation" / "json.joyeer"}});
     options.modules.push_back({"System", {
             library / "System" / "path.joyeer", library / "System" / "messages.joyeer", library / "System" / "owned_files.joyeer",
             library / "System" / "filesystem.joyeer", library / "System" / "filesystem_windows.joyeer",
@@ -802,6 +806,105 @@ TEST_F(ModuleServiceTest, ReferenceToAFunctionWithoutAVariantForTheTargetFails) 
     CompilerService compiler(&diagnostics, options);
     compiler.compile();
     EXPECT_TRUE(hasCode("name-resolution.undefined-name")) << errors();
+}
+
+TEST_F(ModuleServiceTest, TheHttpLibraryChecksForEveryTargetPlatform) {
+    const auto library = std::filesystem::path(JOYEER_LIBRARY_SOURCES);
+    root("main.joyeer",
+         "import Http\n"
+         "func main() {\n"
+         "    Http.httpRequest(method: \"GET\", useTls: true, host: \"example.com\", port: 443, path: \"/\")\n"
+         "    match Http.openHttpStream(method: \"GET\", useTls: false, host: \"127.0.0.1\", port: 80, path: \"/\") {\n"
+         "        .Ok(opened) => {\n"
+         "            var stream = consume opened\n"
+         "            match &stream.readNextLine() {\n"
+         "                .Ok(_) => {},\n"
+         "                .Err(_) => {},\n"
+         "            }\n"
+         "        },\n"
+         "        .Err(_) => {},\n"
+         "    }\n"
+         "}\n");
+    options.modules.push_back({"Foundation",
+            {library / "Foundation" / "text.joyeer", library / "Foundation" / "checksum.joyeer",
+             library / "Foundation" / "sha256.joyeer", library / "Foundation" / "base64.joyeer",
+             library / "Foundation" / "utf16.joyeer", library / "Foundation" / "sse.joyeer",
+             library / "Foundation" / "json.joyeer"}});
+    options.modules.push_back({"Http",
+            {library / "Http" / "http.joyeer", library / "Http" / "http_windows.joyeer",
+             library / "Http" / "http_posix.joyeer"}});
+    options.runtimeModules = {"Http"};
+    for (const auto target : {joyeer::semantic::TargetPlatform::windows, joyeer::semantic::TargetPlatform::linux,
+                              joyeer::semantic::TargetPlatform::macos}) {
+        diagnostics = Diagnostics();
+        options.targetPlatform = target;
+        CompilerService compiler(&diagnostics, options);
+        compiler.compile();
+        ASSERT_FALSE(diagnostics.hasFailure())
+                << joyeer::semantic::platformName(target) << ":\n" << errors();
+    }
+}
+
+TEST_F(ModuleServiceTest, StandardModuleLogicalNativeLibsFollowTargetPlatform) {
+    const auto stdlibRoot = directory / "stdlib";
+    std::filesystem::create_directories(stdlibRoot / "FakeHttp");
+    const auto stamp = joyeer::expectedToolchainStamp();
+    {
+        std::ofstream index(stdlibRoot / "index.toml", std::ios::binary);
+        index << "schema-version = 1\n"
+              << "compiler-version = \"" << stamp.version << "\"\n"
+              << "target = \"" << stamp.target << "\"\n"
+              << "configuration = \"" << stamp.configuration << "\"\n"
+              << "modules = [\"FakeHttp\"]\n";
+    }
+    {
+        std::ofstream manifest(stdlibRoot / "FakeHttp" / "project.toml", std::ios::binary);
+        manifest << "schema-version = 1\n"
+                    "[module]\n"
+                    "name = \"FakeHttp\"\n"
+                    "kind = \"source\"\n"
+                    "sources = [\"fake.joyeer\"]\n"
+                    "dependencies = []\n"
+                    "native-bindings = true\n"
+                    "[native.windows]\n"
+                    "libs = [\"winhttp\"]\n"
+                    "[native.linux]\n"
+                    "libs = [\"curl\"]\n";
+    }
+    {
+        std::ofstream source(stdlibRoot / "FakeHttp" / "fake.joyeer", std::ios::binary);
+        source << "public func ping(): Int { return 200 }\n";
+    }
+    root("main.joyeer", "import FakeHttp\nfunc main() { print(value: ping()) }\n");
+    options.standardLibrary = true;
+    options.libraryDirectory = stdlibRoot;
+
+    options.targetPlatform = joyeer::semantic::TargetPlatform::windows;
+    {
+        diagnostics = Diagnostics();
+        CompilerService compiler(&diagnostics, options);
+        compiler.compile();
+        ASSERT_FALSE(diagnostics.hasFailure()) << errors();
+        EXPECT_EQ(compiler.implicitNativeLinkLibs(), (std::vector<std::string>{"winhttp"}));
+    }
+
+    options.targetPlatform = joyeer::semantic::TargetPlatform::linux;
+    {
+        diagnostics = Diagnostics();
+        CompilerService compiler(&diagnostics, options);
+        compiler.compile();
+        ASSERT_FALSE(diagnostics.hasFailure()) << errors();
+        EXPECT_EQ(compiler.implicitNativeLinkLibs(), (std::vector<std::string>{"curl"}));
+    }
+
+    options.targetPlatform = joyeer::semantic::TargetPlatform::macos;
+    {
+        diagnostics = Diagnostics();
+        CompilerService compiler(&diagnostics, options);
+        compiler.compile();
+        ASSERT_FALSE(diagnostics.hasFailure()) << errors();
+        EXPECT_TRUE(compiler.implicitNativeLinkLibs().empty());
+    }
 }
 
 // Writes <directory>/toolchain/lib with an index stamped for this compiler.

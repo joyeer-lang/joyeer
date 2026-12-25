@@ -13,6 +13,7 @@ endforeach()
 file(REMOVE_RECURSE
     "${DESTINATION}/Foundation"
     "${DESTINATION}/System"
+    "${DESTINATION}/Http"
     "${DESTINATION}/Benchmark"
     "${DESTINATION}/Compression"
     "${DESTINATION}/UI.PlatformHAL"
@@ -20,7 +21,7 @@ file(REMOVE_RECURSE
 file(MAKE_DIRECTORY "${DESTINATION}")
 
 set(modules "")
-foreach(module IN ITEMS Foundation System)
+foreach(module IN ITEMS Foundation System Http)
     file(GLOB files RELATIVE "${LIBRARY_SOURCE}/${module}" "${LIBRARY_SOURCE}/${module}/*")
     foreach(file IN LISTS files)
         file(COPY "${LIBRARY_SOURCE}/${module}/${file}" DESTINATION "${DESTINATION}/${module}")

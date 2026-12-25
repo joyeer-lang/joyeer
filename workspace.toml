@@ -6,6 +6,7 @@ members = [
     "lib/System",
     "tests/lib/Foundation",
     "tests/lib/System",
+    "tests/lib/Http",
     # Moss is a workspace of its own; it needs the Compression standard module.
     "tools/moss",
 ]
