@@ -446,9 +446,11 @@ int64_t joyeer_ui_window_create(
             JoyeerMacView* view = [[JoyeerMacView alloc] initWithFrame:frame];
             view->win = win;
             view.wantsLayer = YES;
+            view.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
             CAMetalLayer* layer = (CAMetalLayer*)view.layer;
             CGFloat scale = nswin.backingScaleFactor > 0.0 ? nswin.backingScaleFactor : 2.0;
             layer.contentsScale = scale;
+            layer.contentsGravity = kCAGravityTopLeft;
             win->dpi_scale = (float)scale;
 
             JoyeerMacWindowDelegate* delegate = [[JoyeerMacWindowDelegate alloc] init];
@@ -502,6 +504,128 @@ int64_t joyeer_ui_window_create(
     }
 }
 
+static bool g_mac_live_resizing = false;
+static JoyeerUiAppleWindow* g_mac_resize_win = NULL;
+static uint32_t g_mac_resize_edges = 0;
+static NSPoint g_mac_resize_start_mouse;
+static NSRect g_mac_resize_start_frame;
+
+// Edge bitmask: 1=right, 2=left, 4=top, 8=bottom.
+static uint32_t mac_detect_resize_edges(NSWindow* nswin, NSPoint loc) {
+    if (!nswin) return 0;
+    if ((nswin.styleMask & NSWindowStyleMaskResizable) == 0) return 0;
+    if ((nswin.styleMask & NSWindowStyleMaskFullScreen) != 0) return 0;
+    NSRect frame = nswin.frame;
+    CGFloat w = frame.size.width;
+    CGFloat h = frame.size.height;
+    const CGFloat edge = 7.0;
+    const CGFloat corner = 16.0;
+    // Exclude traffic-light buttons in the top-left titlebar.
+    if (loc.x >= 4.0 && loc.x <= 76.0 && loc.y >= h - 28.0 && loc.y <= h - 4.0) {
+        return 0;
+    }
+    uint32_t mask = 0;
+    if (loc.x <= edge) mask |= 2u;
+    else if (loc.x >= w - edge) mask |= 1u;
+    if (loc.y <= edge) mask |= 8u;
+    else if (loc.y >= h - 5.0) mask |= 4u;
+    if (mask != 0) {
+        if (loc.x <= corner) mask |= 2u;
+        else if (loc.x >= w - corner) mask |= 1u;
+        if (loc.y <= corner) mask |= 8u;
+        else if (loc.y >= h - corner) mask |= 4u;
+    }
+    return mask;
+}
+
+static void mac_apply_live_resize(void) {
+    if (!g_mac_live_resizing || !g_mac_resize_win || !g_mac_resize_win->native_window) return;
+    NSWindow* nswin = (NSWindow*)g_mac_resize_win->native_window;
+    NSPoint cur = [NSEvent mouseLocation];
+    CGFloat dx = cur.x - g_mac_resize_start_mouse.x;
+    CGFloat dy = cur.y - g_mac_resize_start_mouse.y;
+    NSRect f = g_mac_resize_start_frame;
+    CGFloat minW = nswin.minSize.width > 240.0 ? nswin.minSize.width : 240.0;
+    CGFloat minH = nswin.minSize.height > 180.0 ? nswin.minSize.height : 180.0;
+
+    if (g_mac_resize_edges & 1u) {
+        CGFloat nw = f.size.width + dx;
+        if (nw < minW) nw = minW;
+        f.size.width = nw;
+    }
+    if (g_mac_resize_edges & 2u) {
+        CGFloat nw = f.size.width - dx;
+        if (nw < minW) nw = minW;
+        f.origin.x = f.origin.x + (f.size.width - nw);
+        f.size.width = nw;
+    }
+    if (g_mac_resize_edges & 4u) {
+        CGFloat nh = f.size.height + dy;
+        if (nh < minH) nh = minH;
+        f.size.height = nh;
+    }
+    if (g_mac_resize_edges & 8u) {
+        CGFloat nh = f.size.height - dy;
+        if (nh < minH) nh = minH;
+        f.origin.y = f.origin.y + (f.size.height - nh);
+        f.size.height = nh;
+    }
+    [nswin setFrame:f display:NO];
+}
+
+// Dispatches one NSEvent while intercepting window-border drags non-modally so
+// Joyeer re-layouts and re-renders on every resize tick instead of blocking inside
+// AppKit's modal resize loop until mouse-up.
+static bool mac_dispatch_event(NSEvent* ev) {
+    if (!ev) return false;
+    if (g_mac_live_resizing) {
+        if (ev.type == NSEventTypeLeftMouseDragged) {
+            NSEvent* nextDrag = nil;
+            while ((nextDrag = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged
+                                                  untilDate:[NSDate distantPast]
+                                                     inMode:NSDefaultRunLoopMode
+                                                    dequeue:YES]) != nil) {
+                ev = nextDrag;
+            }
+            mac_apply_live_resize();
+            return true;
+        }
+        if (ev.type == NSEventTypeLeftMouseUp || ([NSEvent pressedMouseButtons] & 1u) == 0) {
+            g_mac_live_resizing = false;
+            g_mac_resize_win = NULL;
+            g_mac_resize_edges = 0;
+            return true;
+        }
+        return false;
+    }
+    if (ev.type == NSEventTypeLeftMouseDown && ev.window != nil) {
+        NSWindow* targetNsWin = ev.window;
+        JoyeerUiAppleWindow* targetWin = NULL;
+        os_unfair_lock_lock(&g_mac_lock);
+        for (uint32_t i = 0; i < JOYEER_UI_MAX_WINDOWS; ++i) {
+            if (g_mac_slots[i].occupied && g_mac_slots[i].window &&
+                g_mac_slots[i].window->native_window == (void*)targetNsWin) {
+                targetWin = g_mac_slots[i].window;
+                break;
+            }
+        }
+        os_unfair_lock_unlock(&g_mac_lock);
+        if (targetWin) {
+            uint32_t edges = mac_detect_resize_edges(targetNsWin, ev.locationInWindow);
+            if (edges != 0) {
+                g_mac_live_resizing = true;
+                g_mac_resize_win = targetWin;
+                g_mac_resize_edges = edges;
+                g_mac_resize_start_mouse = [NSEvent mouseLocation];
+                g_mac_resize_start_frame = targetNsWin.frame;
+                return false;
+            }
+        }
+    }
+    [NSApp sendEvent:ev];
+    return false;
+}
+
 void joyeer_ui_window_destroy(int64_t window) {
     uint32_t slot = 0, gen = 0;
     if (!mac_decode_handle(window, &slot, &gen)) return;
@@ -516,6 +640,11 @@ void joyeer_ui_window_destroy(int64_t window) {
     os_unfair_lock_unlock(&g_mac_lock);
 
     if (!victim) return;
+    if (victim == g_mac_resize_win) {
+        g_mac_live_resizing = false;
+        g_mac_resize_win = NULL;
+        g_mac_resize_edges = 0;
+    }
     @autoreleasepool {
         joyeer_ui_internal_metal_window_detach(victim);
         if (victim->metal_layer) {
@@ -600,12 +729,15 @@ int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms) {
                                                 inMode:NSDefaultRunLoopMode
                                                dequeue:YES];
             if (ev) {
-                [NSApp sendEvent:ev];
-                while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                                untilDate:[NSDate distantPast]
-                                                   inMode:NSDefaultRunLoopMode
-                                                  dequeue:YES]) != nil) {
-                    [NSApp sendEvent:ev];
+                if (!mac_dispatch_event(ev)) {
+                    while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                    untilDate:[NSDate distantPast]
+                                                       inMode:NSDefaultRunLoopMode
+                                                      dequeue:YES]) != nil) {
+                        if (mac_dispatch_event(ev)) {
+                            break;
+                        }
+                    }
                 }
             }
         }

@@ -856,6 +856,12 @@ func hitTestNode(
             y: y,
             ancestorScroll: nextScroll)
         if hit.nodeIndex >= 0 {
+            if hit.actionIndex < 0 && n.actionIndex >= 0 {
+                return HitResult(
+                    nodeIndex: hit.nodeIndex,
+                    actionIndex: n.actionIndex,
+                    scrollNodeIndex: hit.scrollNodeIndex)
+            }
             return hit
         }
         i -= 1

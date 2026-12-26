@@ -46,11 +46,12 @@ that the agent cannot grant, such as an interactive elevation or license
 prompt. Do not silently substitute a different SDK version or a tool-only
 distribution.
 
-CMake may acquire pinned project dependencies as needed: LibXml2 2.14.5
-on Windows, GoogleTest 1.15.2 for unit tests, miniz 3.1.0 for the
-optional [Compression](impl/compression.md) module, and `sokol` (pinned commit)
-for the optional [UI](impl/ui.md) module (`-DJOYEER_BUILD_UI=ON`, Windows in
-M0). First-time dependency population requires network access.
+CMake may acquire pinned project dependencies as needed: LibXml2 2.14.5,
+zlib 1.3.1, and zstd 1.5.7 on Windows, GoogleTest 1.15.2 for unit tests,
+miniz 3.1.0 for the optional [Compression](impl/compression.md) module, and
+`sokol` (pinned commit) for the optional [UI](impl/ui.md) module
+(`-DJOYEER_BUILD_UI=ON`). First-time dependency population requires network
+access.
 
 Python is not required for source builds or compiled programs. The optional
 installer and full-platform validator below require Python 3.9+.

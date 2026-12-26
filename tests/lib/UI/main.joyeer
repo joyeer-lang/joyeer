@@ -1038,6 +1038,32 @@ func testM4TextWrapRichTextAreaAndStream(): Result<Void, String> {
     return .Ok(())
 }
 
+func testHitTestBubblesActionFromChild(): Result<Void, String> {
+    let root: UI.Element<M2TestAction> = UI.View(
+        styles: [.Width(.Px(200.0)), .Height(.Px(60.0)), .Padding(8.0)],
+        onClick: .Some(.ItemClick(77))) {
+        UI.Text(value: "Sidebar Item", key: "label")
+    }
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    UI.reconcile(tree: &tree, root: root, actions: &actions)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 200.0, availableHeight: 60.0)
+
+    let labelIdx = tree.findByIdentity(identity: "root/k:label")
+    if labelIdx < 0 {
+        return .Err("label child missing")
+    }
+    let lr = tree.nodes[labelIdx].paintRect
+    let hit = UI.hitTest(tree: tree, x: lr.x + lr.width * 0.5, y: lr.y + lr.height * 0.5)
+    if hit.actionIndex < 0 {
+        return .Err("expected click on child Text inside clickable View to bubble parent actionIndex")
+    }
+    if actions[hit.actionIndex] != .ItemClick(77) {
+        return .Err("unexpected bubbled action")
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1049,6 +1075,7 @@ func runAll(): Result<Void, String> {
     testM3CollectAndMapAction()?
     testMobileTouchKineticAndSafeArea()?
     testM4TextWrapRichTextAreaAndStream()?
+    testHitTestBubblesActionFromChild()?
     return .Ok(())
 }
 

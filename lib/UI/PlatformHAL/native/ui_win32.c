@@ -401,6 +401,80 @@ bool joyeer_ui_internal_resize_swapchain(JoyeerUiWindow* win, uint32_t width, ui
     return create_window_rtv(win);
 }
 
+static bool g_win32_live_resizing = false;
+static HWND g_win32_resize_hwnd = NULL;
+static UINT g_win32_resize_ht = 0;
+static POINT g_win32_resize_start_pt;
+static RECT g_win32_resize_start_rect;
+static bool g_win32_resized_this_pump = false;
+
+static bool is_resize_hittest(WPARAM ht) {
+    switch (ht) {
+        case HTLEFT:
+        case HTRIGHT:
+        case HTTOP:
+        case HTBOTTOM:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void apply_win32_live_resize(JoyeerUiWindow* win, HWND hwnd) {
+    POINT pt;
+    if (!GetCursorPos(&pt)) return;
+    int dx = pt.x - g_win32_resize_start_pt.x;
+    int dy = pt.y - g_win32_resize_start_pt.y;
+    RECT r = g_win32_resize_start_rect;
+    float scale = (win && win->dpi_scale > 0.0f) ? win->dpi_scale : 1.0f;
+    int min_w = (int)(260.0f * scale);
+    int min_h = (int)(200.0f * scale);
+
+    switch (g_win32_resize_ht) {
+        case HTRIGHT:
+        case HTTOPRIGHT:
+        case HTBOTTOMRIGHT:
+            r.right += dx;
+            if (r.right - r.left < min_w) r.right = r.left + min_w;
+            break;
+        case HTLEFT:
+        case HTTOPLEFT:
+        case HTBOTTOMLEFT:
+            r.left += dx;
+            if (r.right - r.left < min_w) r.left = r.right - min_w;
+            break;
+        default:
+            break;
+    }
+    switch (g_win32_resize_ht) {
+        case HTBOTTOM:
+        case HTBOTTOMLEFT:
+        case HTBOTTOMRIGHT:
+            r.bottom += dy;
+            if (r.bottom - r.top < min_h) r.bottom = r.top + min_h;
+            break;
+        case HTTOP:
+        case HTTOPLEFT:
+        case HTTOPRIGHT:
+            r.top += dy;
+            if (r.bottom - r.top < min_h) r.top = r.bottom - min_h;
+            break;
+        default:
+            break;
+    }
+
+    SetWindowPos(
+        hwnd, NULL,
+        r.left, r.top,
+        r.right - r.left, r.bottom - r.top,
+        SWP_NOZORDER | SWP_NOACTIVATE);
+    g_win32_resized_this_pump = true;
+}
+
 static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     JoyeerUiWindow* win = (JoyeerUiWindow*)(LONG_PTR)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
@@ -463,7 +537,31 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 return 0;
             }
             break;
+        case WM_NCLBUTTONDOWN:
+            if (win && (win->flags & JOYEER_UI_WINDOW_RESIZABLE) != 0 &&
+                !IsZoomed(hwnd) && is_resize_hittest(wparam)) {
+                g_win32_live_resizing = true;
+                g_win32_resize_hwnd = hwnd;
+                g_win32_resize_ht = (UINT)wparam;
+                GetCursorPos(&g_win32_resize_start_pt);
+                GetWindowRect(hwnd, &g_win32_resize_start_rect);
+                SetCapture(hwnd);
+                return 0;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+            if (g_win32_live_resizing && g_win32_resize_hwnd == hwnd) {
+                g_win32_live_resizing = false;
+                g_win32_resize_hwnd = NULL;
+                g_win32_resize_ht = 0;
+                return 0;
+            }
+            break;
         case WM_MOUSEMOVE:
+            if (g_win32_live_resizing && g_win32_resize_hwnd == hwnd) {
+                apply_win32_live_resize(win, hwnd);
+                return 0;
+            }
             if (win) {
                 float scale = win->dpi_scale > 0.0f ? win->dpi_scale : 1.0f;
                 float x = (float)GET_X_LPARAM(lparam) / scale;
@@ -487,6 +585,14 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             break;
         case WM_LBUTTONUP:
+            if (g_win32_live_resizing && g_win32_resize_hwnd == hwnd) {
+                g_win32_live_resizing = false;
+                g_win32_resize_hwnd = NULL;
+                g_win32_resize_ht = 0;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
+            // fall through to normal button up handling
         case WM_RBUTTONUP:
         case WM_MBUTTONUP:
             if (win) {
@@ -865,10 +971,14 @@ int32_t joyeer_ui_window_safe_area(int64_t handle, uint8_t* out_insets_16b) {
 }
 
 static void pump_messages(void) {
+    g_win32_resized_this_pump = false;
     MSG msg;
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+        if (g_win32_resized_this_pump) {
+            break;
+        }
     }
 }
 

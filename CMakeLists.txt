@@ -119,6 +119,55 @@ if(WIN32)
         CACHE PATH "" FORCE)
     set(LIBXML2_LIBRARY LibXml2 CACHE STRING "" FORCE)
 
+    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        joyeer_zlib
+        URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
+        URL_HASH SHA256=9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23
+        SOURCE_SUBDIR joyeer-no-automatic-add-subdirectory
+    )
+    FetchContent_MakeAvailable(joyeer_zlib)
+    FetchContent_GetProperties(joyeer_zlib
+        SOURCE_DIR JOYEER_ZLIB_SOURCE_DIR
+        BINARY_DIR JOYEER_ZLIB_BINARY_DIR)
+    add_subdirectory(
+        "${JOYEER_ZLIB_SOURCE_DIR}"
+        "${JOYEER_ZLIB_BINARY_DIR}"
+        EXCLUDE_FROM_ALL)
+    set_target_properties(zlibstatic PROPERTIES
+        MSVC_RUNTIME_LIBRARY MultiThreaded)
+    if(NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB ALIAS zlibstatic)
+    endif()
+    set(ZLIB_INCLUDE_DIR "${JOYEER_ZLIB_SOURCE_DIR}" CACHE PATH "" FORCE)
+    set(ZLIB_LIBRARY zlibstatic CACHE STRING "" FORCE)
+
+    set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(ZSTD_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+    set(ZSTD_USE_STATIC_RUNTIME ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        joyeer_zstd
+        URL https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+        URL_HASH SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+        SOURCE_SUBDIR joyeer-no-automatic-add-subdirectory
+    )
+    FetchContent_MakeAvailable(joyeer_zstd)
+    FetchContent_GetProperties(joyeer_zstd
+        SOURCE_DIR JOYEER_ZSTD_SOURCE_DIR
+        BINARY_DIR JOYEER_ZSTD_BINARY_DIR)
+    add_subdirectory(
+        "${JOYEER_ZSTD_SOURCE_DIR}/build/cmake"
+        "${JOYEER_ZSTD_BINARY_DIR}"
+        EXCLUDE_FROM_ALL)
+    set_target_properties(libzstd_static PROPERTIES
+        MSVC_RUNTIME_LIBRARY MultiThreaded)
+    if(NOT TARGET zstd::libzstd_static)
+        add_library(zstd::libzstd_static ALIAS libzstd_static)
+    endif()
+
 endif()
 
 find_package(LLVM 23.1.8 EXACT CONFIG REQUIRED
