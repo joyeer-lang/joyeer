@@ -21,6 +21,8 @@ struct ModuleSpec {
     var nativeSearchPaths: [String]
     var nativeNames: [String]
     var nativeFrameworks: [String]
+    var nativeStaticLibs: [String]
+    var nativePackages: [String]
     let pos: Int
 }
 
@@ -619,6 +621,20 @@ private func manifestFrameworkName(name: String): Bool {
     return true
 }
 
+private func manifestPackageName(name: String): Bool {
+    if name.count == 0 { return false }
+    if !manifestLetter(byte: name[0]) && !manifestDigit(byte: name[0]) { return false }
+    var index = 1
+    while index < name.count {
+        let byte = name[index]
+        if !manifestLetter(byte: byte) && !manifestDigit(byte: byte) &&
+            byte != b'_' && byte != b'.' && byte != b'+' && byte != b'-' && byte != b'@' { return false }
+        if byte == b'.' && index > 0 && name[index - 1] == b'.' { return false }
+        index = index + 1
+    }
+    return true
+}
+
 private func manifestArray(p: inout ManifestCursor, category: String): Result<[String], ToolError> {
     let pos = p.pos
     if p.pos >= p.input.count || manifestCurrent(p: p) != b'[' {
@@ -671,6 +687,14 @@ private func manifestArray(p: inout ManifestCursor, category: String): Result<[S
         } else if category == "native-frameworks" {
             if !manifestFrameworkName(name: value) {
                 return .Err(ToolError(message: "invalid Darwin framework name (omit '.framework'): " + value, pos: itemPos))
+            }
+        } else if category == "native-static-libs" {
+            if !manifestNativeName(name: value) {
+                return .Err(ToolError(message: "invalid static native library name: " + value, pos: itemPos))
+            }
+        } else if category == "native-packages" {
+            if !manifestPackageName(name: value) {
+                return .Err(ToolError(message: "invalid native package name: " + value, pos: itemPos))
             }
         } else if category == "members" {
             if value != "." && !manifestSourcePath(path: value) {
@@ -832,7 +856,7 @@ private func manifestModuleBody(p: inout ManifestCursor, pos: Int): Result<Modul
         sources: sources, dependencies: dependencies, pathDependencies: pathDependencies,
         gitDependencies: gitDependencies, registryDependencies: registryDependencies, nativeLibraries: nativeLibraries,
         nativeBindings: nativeBindings, nativeSearchPaths: nativeSearchPaths, nativeNames: nativeNames,
-        nativeFrameworks: [], pos: pos))
+        nativeFrameworks: [], nativeStaticLibs: [], nativePackages: [], pos: pos))
 }
 
 @platform(windows)
@@ -850,6 +874,8 @@ private func manifestNativeTable(p: inout ManifestCursor, spec: inout ModuleSpec
     var hasSearch = false
     var hasNames = false
     var hasFrameworks = false
+    var hasStaticLibs = false
+    var hasPackages = false
     while true {
         manifestTrivia(p: &p)?
         if p.pos >= p.input.count || manifestCurrent(p: p) == b'[' { return .Ok(()) }
@@ -885,6 +911,20 @@ private func manifestNativeTable(p: inout ManifestCursor, spec: inout ModuleSpec
                 for fw in frameworks { &spec.nativeFrameworks.append(element: fw) }
             }
             hasFrameworks = true
+        } else if key == "static-libs" {
+            if hasStaticLibs { return .Err(ToolError(message: "duplicate native table static-libs", pos: keyPos)) }
+            let libs = manifestArray(p: &p, category: "native-static-libs")?
+            if active {
+                for lib in libs { &spec.nativeStaticLibs.append(element: lib) }
+            }
+            hasStaticLibs = true
+        } else if key == "packages" {
+            if hasPackages { return .Err(ToolError(message: "duplicate native table packages", pos: keyPos)) }
+            let pkgs = manifestArray(p: &p, category: "native-packages")?
+            if active {
+                for pkg in pkgs { &spec.nativePackages.append(element: pkg) }
+            }
+            hasPackages = true
         } else {
             return .Err(ToolError(message: "unknown native platform key: " + key, pos: keyPos))
         }
@@ -974,10 +1014,8 @@ func parseManifest(contents: String): Result<ModuleSpec, ToolError> {
             platform.name != "native.macos" && platform.name != "native.ios") {
             return .Err(ToolError(message: "unknown native platform table: " + platform.name, pos: platform.pos))
         }
-        if spec.kind == "source" {
-            if (platform.name != "native.macos" && platform.name != "native.ios") || !spec.nativeBindings {
-                return .Err(ToolError(message: "source modules do not declare native link names or search directories", pos: platform.pos))
-            }
+        if spec.kind == "source" && !spec.nativeBindings {
+            return .Err(ToolError(message: "source modules without native-bindings do not declare native platform tables", pos: platform.pos))
         }
         for earlier in platforms {
             if earlier == platform.name {

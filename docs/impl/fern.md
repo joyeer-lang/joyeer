@@ -81,7 +81,9 @@ libs = ["m"]
 ```
 
 The platform table names are `native.windows`, `native.linux`, `native.macos`,
-and `native.ios`. All four accept `search` and `libs` on `bin`/`test` modules.
+and `native.ios`. All four accept `search` and `libs` on `bin`/`test` modules,
+plus `static-libs` and optional `packages` on `bin`/`test` modules **and** on
+local `source` modules with `native-bindings = true`.
 `native.macos` and `native.ios` additionally accept `frameworks = [...]`
 (Darwin framework names without `.framework` suffix) on `bin`/`test` modules
 **and** on local `source` modules with `native-bindings = true` (revising
@@ -94,7 +96,19 @@ other platform tables are parsed but not used. `search` and `libs` do not
 propagate through dependencies and are rejected on `source` modules; active
 Darwin `frameworks` are collected and deduplicated across the selected module
 closure and forwarded as `--link-framework <name>` when linking executables on
-macOS. Remote source-only packages reject `frameworks`.
+macOS. For native builds (`build`, `run`, `test`), active `static-libs` across
+the selected module closure are resolved to canonical static archive files
+(`lib<name>.a` on POSIX; `<name>.lib` or `lib<name>.lib` on Windows) by
+searching repeatable `--native-lib-dir <dir>` CLI options, `FERN_NATIVE_LIB_DIRS`
+(`:` on POSIX, `;` on Windows), the module's relative `search` paths, package
+directories for each declared `packages` name (e.g. Homebrew
+`/opt/homebrew/opt/<pkg>/lib` and `/usr/local/opt/<pkg>/lib` on macOS) and the
+library's own name, then standard platform library directories (`/opt/homebrew/lib`,
+`/usr/local/lib`, `/opt/local/lib`, `/usr/lib` on macOS; `/usr/local/lib`,
+multiarch `/usr/lib/*-linux-gnu`, `/usr/lib64`, `/usr/lib` on Linux; `VCPKG_ROOT`
+and `LIB` on Windows). Resolved archives are forwarded as `--link-library <path>`
+and fingerprinted by content in the native build cache. Remote source-only
+packages reject `frameworks`, `static-libs`, and `packages`.
 
 Fern does not compile C, fetch dependencies, discover native providers itself,
 or deploy shared libraries. CMake can stage
