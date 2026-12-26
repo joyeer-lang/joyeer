@@ -4,8 +4,9 @@ import UI.PlatformHAL
 func update(
     state: inout AppState,
     action: AppAction,
-    tasks: inout UI.AppTasks<AppAction>): UI.Command<AppAction> {
+    tasks: inout AppTasks<AppAction>): Command<AppAction> {
     match action {
+        .ToggleSidebar => { &state.sidebarVisible = !state.sidebarVisible },
         .SelectSession(id) => {
             &state.activeSessionId = id
         },
@@ -27,11 +28,11 @@ func update(
         },
         .QuickPrompt(prompt) => {
             &state.draft = prompt
-            return UI.commandEmit(action: .SubmitPrompt)
+            return commandEmit(action: .SubmitPrompt)
         },
         .SubmitPrompt => {
             if state.isStreaming || state.draft.count == 0 {
-                return UI.commandNone()
+                return commandNone()
             }
             let prompt = state.draft
             &state.draft = ""
@@ -59,8 +60,8 @@ func update(
             &state.isStreaming = true
 
             var rx: ChannelReceiver<AppAction?>
-            var stream: UI.StreamSender<AppAction>
-            let taskId = UI.openTaskStream(tasks: &tasks, capacity: 128, receiver: &rx, stream: &stream)
+            var stream: StreamSender<AppAction>
+            let taskId = openTaskStream(tasks: &tasks, capacity: 128, receiver: &rx, stream: &stream)
             let req = StreamRequest(
                 sessionId: sessionId,
                 messageId: asstMsgId,
@@ -159,19 +160,19 @@ func update(
             &state.isStreaming = false
         },
     }
-    return UI.commandNone()
+    return commandNone()
 }
 
-func viewToolCallCard(messageId: Int, tool: ToolCall): UI.Element<AppAction> {
+func viewToolCallCard(messageId: Int, tool: ToolCall): Element<AppAction> {
     let badgeBg = match tool.status {
-        .Done => UI.colorRgb8(r: 22, g: 68, b: 48),
-        .Running => UI.colorRgb8(r: 82, g: 56, b: 22),
-        .Error => UI.colorRgb8(r: 92, g: 28, b: 34),
+        .Done => colorRgb8(r: 22, g: 68, b: 48),
+        .Running => colorRgb8(r: 82, g: 56, b: 22),
+        .Error => colorRgb8(r: 92, g: 28, b: 34),
     }
     let badgeFg = match tool.status {
-        .Done => UI.colorRgb8(r: 110, g: 231, b: 183),
-        .Running => UI.colorRgb8(r: 253, g: 224, b: 71),
-        .Error => UI.colorRgb8(r: 252, g: 165, b: 165),
+        .Done => colorRgb8(r: 110, g: 231, b: 183),
+        .Running => colorRgb8(r: 253, g: 224, b: 71),
+        .Error => colorRgb8(r: 252, g: 165, b: 165),
     }
     let statusLabel = match tool.status {
         .Done => "DONE",
@@ -180,93 +181,93 @@ func viewToolCallCard(messageId: Int, tool: ToolCall): UI.Element<AppAction> {
     }
     let chevron = if tool.expanded { "v" } else { ">" }
 
-    return UI.View(
+    return View(
         styles: [
             .FlexDirection(.Column),
             .Gap(6.0),
             .PaddingXY(horizontal: 12.0, vertical: 8.0),
             .CornerRadius(8.0),
-            .Background(UI.colorRgb8(r: 18, g: 23, b: 33)),
-            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 22)),
+            .Background(colorRgb8(r: 18, g: 23, b: 33)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 22)),
             .Transition(ms: 100),
-            .Hover([.Background(UI.colorRgb8(r: 24, g: 31, b: 44))]),
+            .Hover([.Background(colorRgb8(r: 24, g: 31, b: 44))]),
         ],
         key: "tool-\(messageId)-\(tool.id)",
         onClick: .Some(.ToggleToolCall(messageId: messageId, toolId: tool.id))) {
-        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            UI.Text(
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            Text(
                 value: chevron,
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
-            UI.Text(
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            Text(
                 value: tool.name,
                 styles: [
                     .FontFamily(.Mono),
                     .FontSize(12.0),
                     .FontWeight(.SemiBold),
-                    .Color(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                    .Color(colorRgb8(r: 217, g: 119, b: 87)),
                 ])
-            UI.Text(
+            Text(
                 value: tool.summary,
                 styles: [
                     .FontFamily(.Mono),
                     .FontSize(12.0),
-                    .Color(UI.colorRgb8(r: 203, g: 213, b: 225)),
+                    .Color(colorRgb8(r: 203, g: 213, b: 225)),
                     .FlexGrow(1.0),
                 ])
-            UI.Badge(label: statusLabel, background: badgeBg, color: badgeFg)
+            Badge(label: statusLabel, background: badgeBg, color: badgeFg)
         }
         if tool.expanded {
-            UI.Paragraph(
+            Paragraph(
                 value: tool.detail,
                 styles: [
                     .FontFamily(.Mono),
                     .FontSize(12.0),
-                    .Color(UI.colorRgb8(r: 148, g: 163, b: 184)),
+                    .Color(colorRgb8(r: 148, g: 163, b: 184)),
                     .PaddingXY(horizontal: 10.0, vertical: 6.0),
                     .CornerRadius(6.0),
-                    .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+                    .Background(colorRgb8(r: 13, g: 17, b: 23)),
                 ])
         }
     }
 }
 
-func viewDiffCard(diff: DiffCard): UI.Element<AppAction> {
-    return UI.VStack(
+func viewDiffCard(diff: DiffCard): Element<AppAction> {
+    return VStack(
         gap: 4.0,
         styles: [
             .Padding(12.0),
             .CornerRadius(10.0),
-            .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
-            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 24)),
+            .Background(colorRgb8(r: 13, g: 17, b: 23)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 24)),
         ]) {
-        UI.HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
-            UI.Text(
+        HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
+            Text(
                 value: "DIFF",
-                styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
-            UI.Text(
+                styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.Bold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            Text(
                 value: diff.filePath,
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 226, g: 232, b: 240))])
-            UI.Spacer()
-            UI.Text(
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 226, g: 232, b: 240))])
+            Spacer()
+            Text(
                 value: "+\(diff.additions)",
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 74, g: 222, b: 128))])
-            UI.Text(
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 74, g: 222, b: 128))])
+            Text(
                 value: "-\(diff.deletions)",
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 248, g: 113, b: 113))])
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 113, b: 113))])
         }
-        UI.Divider()
+        Divider()
         for line in diff.lines {
             let lineBg = match line.kind {
-                .Added => UI.colorRgba8(r: 34, g: 197, b: 94, a: 34),
-                .Removed => UI.colorRgba8(r: 239, g: 68, b: 68, a: 38),
-                .Context => UI.colorTransparent(),
+                .Added => colorRgba8(r: 34, g: 197, b: 94, a: 34),
+                .Removed => colorRgba8(r: 239, g: 68, b: 68, a: 38),
+                .Context => colorTransparent(),
             }
             let lineFg = match line.kind {
-                .Added => UI.colorRgb8(r: 187, g: 247, b: 208),
-                .Removed => UI.colorRgb8(r: 254, g: 202, b: 202),
-                .Context => UI.colorRgb8(r: 148, g: 163, b: 184),
+                .Added => colorRgb8(r: 187, g: 247, b: 208),
+                .Removed => colorRgb8(r: 254, g: 202, b: 202),
+                .Context => colorRgb8(r: 148, g: 163, b: 184),
             }
-            UI.Paragraph(
+            Paragraph(
                 value: line.text,
                 styles: [
                     .FontFamily(.Mono),
@@ -281,47 +282,47 @@ func viewDiffCard(diff: DiffCard): UI.Element<AppAction> {
     }
 }
 
-func viewMarkdownBlock(block: MdBlock): UI.Element<AppAction> {
-    let bodyColor = UI.colorRgb8(r: 226, g: 232, b: 240)
+func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
+    let bodyColor = colorRgb8(r: 226, g: 232, b: 240)
     return match block {
-        .Heading(level: lvl, text: txt) => UI.Paragraph(
+        .Heading(level: lvl, text: txt) => Paragraph(
             value: txt,
             styles: [
                 .FontSize(if lvl <= 2 { 16.0 } else { 14.5 }),
                 .FontWeight(.SemiBold),
-                .Color(UI.colorRgb8(r: 248, g: 250, b: 252)),
+                .Color(colorRgb8(r: 248, g: 250, b: 252)),
             ]),
-        .Paragraph(text: txt) => UI.RichText(
+        .Paragraph(text: txt) => RichText(
             spans: parseInlineSpans(text: txt, baseColor: bodyColor),
             styles: [.FontSize(14.0), .LineHeight(1.5), .Color(bodyColor)]),
-        .Bullet(text: txt) => UI.HStack(gap: 8.0, styles: [.Align(.Start)]) {
-            UI.Text(
+        .Bullet(text: txt) => HStack(gap: 8.0, styles: [.Align(.Start)]) {
+            Text(
                 value: "•",
-                styles: [.FontSize(14.0), .Color(UI.colorRgb8(r: 217, g: 119, b: 87))])
-            UI.RichText(
+                styles: [.FontSize(14.0), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+            RichText(
                 spans: parseInlineSpans(text: txt, baseColor: bodyColor),
                 styles: [.FontSize(14.0), .LineHeight(1.45), .Color(bodyColor), .FlexGrow(1.0)])
         },
-        .CodeBlock(lang: lang, lines: codeLines) => UI.VStack(
+        .CodeBlock(lang: lang, lines: codeLines) => VStack(
             gap: 2.0,
             styles: [
                 .Padding(12.0),
                 .CornerRadius(8.0),
-                .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
-                .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
             ]) {
             if lang.count > 0 {
-                UI.Text(
+                Text(
                     value: lang,
                     styles: [
                         .FontFamily(.Mono),
                         .FontSize(11.0),
                         .FontWeight(.SemiBold),
-                        .Color(UI.colorRgb8(r: 100, g: 116, b: 139)),
+                        .Color(colorRgb8(r: 100, g: 116, b: 139)),
                     ])
             }
             for codeLine in codeLines {
-                UI.RichText(
+                RichText(
                     spans: highlightCodeLine(line: codeLine),
                     styles: [.FontFamily(.Mono), .FontSize(12.5), .LineHeight(1.4)])
             }
@@ -329,52 +330,52 @@ func viewMarkdownBlock(block: MdBlock): UI.Element<AppAction> {
     }
 }
 
-func viewMessage(msg: ChatMessage): UI.Element<AppAction> {
+func viewMessage(msg: ChatMessage): Element<AppAction> {
     if msg.role == .User {
-        return UI.HStack(gap: 0.0, styles: [.Justify(.End)]) {
-            UI.VStack(
+        return HStack(gap: 0.0, styles: [.Justify(.End)]) {
+            VStack(
                 gap: 6.0,
                 styles: [
                     .PaddingXY(horizontal: 14.0, vertical: 10.0),
                     .CornerRadius(12.0),
-                    .Background(UI.colorRgb8(r: 36, g: 45, b: 64)),
-                    .Border(width: 1.0, color: UI.colorRgba8(r: 148, g: 163, b: 184, a: 36)),
+                    .Background(colorRgb8(r: 36, g: 45, b: 64)),
+                    .Border(width: 1.0, color: colorRgba8(r: 148, g: 163, b: 184, a: 36)),
                     .MaxWidth(.Percent(78.0)),
                 ],
                 key: "msg-\(msg.id)") {
-                UI.Text(
+                Text(
                     value: "You",
-                    styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
-                UI.Paragraph(
+                    styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                Paragraph(
                     value: msg.content,
-                    styles: [.FontSize(14.0), .LineHeight(1.45), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
+                    styles: [.FontSize(14.0), .LineHeight(1.45), .Color(colorRgb8(r: 248, g: 250, b: 252))])
             }
         }
     }
 
     let blocks = parseMarkdownBlocks(text: msg.content)
-    return UI.VStack(
+    return VStack(
         gap: 10.0,
         styles: [
             .Padding(16.0),
             .CornerRadius(12.0),
-            .Background(UI.colorRgb8(r: 22, g: 28, b: 40)),
-            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+            .Background(colorRgb8(r: 22, g: 28, b: 40)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
         ],
         key: "msg-\(msg.id)") {
-        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            UI.Text(
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            Text(
                 value: "Moss",
                 styles: [
                     .FontSize(12.0),
                     .FontWeight(.Bold),
-                    .Color(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                    .Color(colorRgb8(r: 217, g: 119, b: 87)),
                 ])
             if msg.streaming {
-                UI.Badge(
+                Badge(
                     label: "STREAMING",
-                    background: UI.colorRgb8(r: 72, g: 42, b: 28),
-                    color: UI.colorRgb8(r: 251, g: 191, b: 36))
+                    background: colorRgb8(r: 72, g: 42, b: 28),
+                    color: colorRgb8(r: 251, g: 191, b: 36))
             }
         }
         for tool in msg.toolCalls {
@@ -385,59 +386,61 @@ func viewMessage(msg: ChatMessage): UI.Element<AppAction> {
         }
         match msg.diff {
             .Some(d) => viewDiffCard(diff: d),
-            .None => UI.Spacer(),
+            .None => Spacer(),
         }
     }
 }
 
-func viewSidebar(state: AppState): UI.Element<AppAction> {
+func viewSidebar(state: AppState): Element<AppAction> {
     let modeText = if state.apiKey.count > 0 { "Live SSE API" } else { "Local Demo Stream" }
     let modeColor = if state.apiKey.count > 0 {
-        UI.colorRgb8(r: 74, g: 222, b: 128)
+        colorRgb8(r: 74, g: 222, b: 128)
     } else {
-        UI.colorRgb8(r: 251, g: 191, b: 36)
+        colorRgb8(r: 251, g: 191, b: 36)
     }
 
-    return UI.VStack(
+    return VStack(
         gap: 12.0,
         styles: [
             .Width(.Px(240.0)),
+            .FlexShrink(0.0),
             .Height(.Percent(100.0)),
             .Padding(14.0),
-            .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
-            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 16)),
-        ]) {
-        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            UI.Text(
+            .Background(colorRgb8(r: 17, g: 22, b: 32)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
+        ],
+        key: "sidebar") {
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            Text(
                 value: "Moss Code",
-                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
-            UI.Spacer()
-            UI.Badge(
+                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+            Spacer()
+            Badge(
                 label: "GPU",
-                background: UI.colorRgb8(r: 72, g: 42, b: 28),
-                color: UI.colorRgb8(r: 244, g: 162, b: 124))
+                background: colorRgb8(r: 72, g: 42, b: 28),
+                color: colorRgb8(r: 244, g: 162, b: 124))
         }
-        UI.Button(
+        Button(
             label: "+ New Session",
             onClick: .NewSession,
             styles: [
                 .Width(.Percent(100.0)),
-                .Background(UI.colorRgb8(r: 217, g: 119, b: 87)),
-                .Hover([.Background(UI.colorRgb8(r: 230, g: 135, b: 102))]),
+                .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
             ])
-        UI.Divider()
-        UI.Text(
+        Divider()
+        Text(
             value: "SESSIONS",
-            styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
-        UI.ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
+            styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+        ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
             for sess in state.sessions {
                 let isActive = sess.id == state.activeSessionId
                 let rowBg = if isActive {
-                    UI.colorRgb8(r: 30, g: 40, b: 58)
+                    colorRgb8(r: 30, g: 40, b: 58)
                 } else {
-                    UI.colorTransparent()
+                    colorTransparent()
                 }
-                UI.View(
+                View(
                     styles: [
                         .FlexDirection(.Column),
                         .Gap(3.0),
@@ -445,92 +448,104 @@ func viewSidebar(state: AppState): UI.Element<AppAction> {
                         .CornerRadius(8.0),
                         .Background(rowBg),
                         .Transition(ms: 100),
-                        .Hover([.Background(UI.colorRgb8(r: 28, g: 36, b: 52))]),
+                        .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
                     ],
                     key: "sess-\(sess.id)",
                     onClick: .Some(.SelectSession(sess.id))) {
-                    UI.Text(
+                    Text(
                         value: sess.title,
                         styles: [
                             .FontSize(13.0),
                             .FontWeight(if isActive { .SemiBold } else { .Regular }),
-                            .Color(UI.colorRgb8(r: 241, g: 245, b: 249)),
+                            .Color(colorRgb8(r: 241, g: 245, b: 249)),
                         ])
-                    UI.Text(
+                    Text(
                         value: sess.branch,
-                        styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                        styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                 }
             }
         }
-        UI.Divider()
-        UI.VStack(gap: 4.0) {
-            UI.Text(
+        Divider()
+        VStack(gap: 4.0) {
+            Text(
                 value: modeText,
                 styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(modeColor)])
-            UI.Text(
+            Text(
                 value: "Pure Native · Zero WebView",
-                styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
         }
     }
 }
 
-func view(state: AppState): UI.Element<AppAction> {
+func view(state: AppState): Element<AppAction> {
     let sIdx = activeSessionIndex(state: state)
     let session = state.sessions[sIdx]
     let sendLabel = if state.isStreaming { "Streaming..." } else { "Send" }
 
-    return UI.HStack(
+    return HStack(
         gap: 0.0,
         styles: [
             .Width(.Percent(100.0)),
             .Height(.Percent(100.0)),
-            .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+            .Background(colorRgb8(r: 13, g: 17, b: 23)),
         ]) {
-        viewSidebar(state: state)
-        UI.VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))]) {
+        if state.sidebarVisible {
+            viewSidebar(state: state)
+        }
+        VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "main-content") {
             // Top header bar
-            UI.HStack(
+            HStack(
                 gap: 10.0,
                 styles: [
                     .PaddingXY(horizontal: 20.0, vertical: 12.0),
                     .Align(.Center),
-                    .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
-                    .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 14)),
+                    .Background(colorRgb8(r: 17, g: 22, b: 32)),
+                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 14)),
                 ]) {
-                UI.Text(
+                Button(
+                    label: if state.sidebarVisible { "Hide sidebar" } else { "Show sidebar" },
+                    onClick: .ToggleSidebar,
+                    styles: [
+                        .FontSize(12.0),
+                        .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                        .Background(colorRgb8(r: 30, g: 40, b: 58)),
+                        .Hover([.Background(colorRgb8(r: 40, g: 52, b: 72))]),
+                    ],
+                    key: "sidebar-toggle")
+                Text(
                     value: session.title,
-                    styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
-                UI.Badge(
+                    styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Badge(
                     label: session.branch,
-                    background: UI.colorRgb8(r: 28, g: 38, b: 56),
-                    color: UI.colorRgb8(r: 147, g: 197, b: 253))
-                UI.Spacer()
-                UI.Text(
+                    background: colorRgb8(r: 28, g: 38, b: 56),
+                    color: colorRgb8(r: 147, g: 197, b: 253))
+                Spacer()
+                Text(
                     value: "\(session.model) · ~\(session.tokenCount) tok",
-                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
             }
 
             // Scrollable conversation feed
-            UI.ScrollView(
+            ScrollView(
                 styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(20.0)],
                 key: "chat-feed-\(session.id)") {
                 if session.messages.count == 0 {
-                    UI.VStack(gap: 12.0, styles: [.Padding(24.0), .Align(.Start)]) {
-                        UI.Text(
+                    VStack(gap: 12.0, styles: [.Padding(24.0), .Align(.Start)]) {
+                        Text(
                             value: "Start a new coding session",
-                            styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
-                        UI.Paragraph(
+                            styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                        Paragraph(
                             value: "Type a prompt below or choose a quick action. Full UTF-8 / CJK IME, clipboard shortcuts, and live GPU streaming are active.",
-                            styles: [.FontSize(14.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
-                        UI.HStack(gap: 8.0) {
-                            UI.Button(
+                            styles: [.FontSize(14.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                        HStack(gap: 8.0) {
+                            Button(
                                 label: "Explain lib/UI architecture",
                                 onClick: .QuickPrompt("Explain the pure-native GPU architecture of lib/UI"),
-                                styles: [.Background(UI.colorRgb8(r: 30, g: 41, b: 59))])
-                            UI.Button(
+                                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+                            Button(
                                 label: "Benchmark idle memory",
                                 onClick: .QuickPrompt("How do we keep RSS under 30 MB and idle CPU at 0%?"),
-                                styles: [.Background(UI.colorRgb8(r: 30, g: 41, b: 59))])
+                                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
                         }
                     }
                 } else {
@@ -541,55 +556,148 @@ func view(state: AppState): UI.Element<AppAction> {
             }
 
             // Bottom composer dock
-            UI.VStack(
+            VStack(
                 gap: 8.0,
                 styles: [
                     .PaddingXY(horizontal: 20.0, vertical: 14.0),
-                    .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
-                    .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 16)),
+                    .Background(colorRgb8(r: 17, g: 22, b: 32)),
+                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
                 ]) {
-                UI.HStack(gap: 10.0, styles: [.Align(.End)]) {
-                    UI.TextArea(
+                HStack(gap: 10.0, styles: [.Align(.End)]) {
+                    TextArea(
                         value: state.draft,
                         placeholder: "Ask Moss Code anything... (Enter to send, Shift+Enter for newline)",
                         onChange: makeDraftChanged,
                         onSubmit: .Some(.SubmitPrompt),
                         styles: [.FlexGrow(1.0), .MinHeight(.Px(48.0))],
                         key: "prompt-composer")
-                    UI.Button(
+                    Button(
                         label: sendLabel,
                         onClick: .SubmitPrompt,
                         styles: [
                             .PaddingXY(horizontal: 18.0, vertical: 12.0),
-                            .Background(UI.colorRgb8(r: 217, g: 119, b: 87)),
-                            .Hover([.Background(UI.colorRgb8(r: 230, g: 135, b: 102))]),
+                            .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                            .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
                         ])
                 }
-                UI.HStack(gap: 12.0) {
-                    UI.Text(
+                HStack(gap: 12.0) {
+                    Text(
                         value: "Enter send · Shift+Enter newline · Cmd/Ctrl+C/V/X/A · Native IME",
-                        styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
-                    UI.Spacer()
-                    UI.Text(
+                        styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    Spacer()
+                    Text(
                         value: "Esc unfocus / quit",
-                        styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                        styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                 }
             }
         }
     }
 }
 
+func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
+    var state = initialAppState()
+    state.draft = "Keep this draft"
+    let sessionId = state.activeSessionId
+    let messageCount = state.sessions[0].messages.count
+    var tree = newRetainedTree()
+    var actions: [AppAction] = []
+    var changeHandlers: [(String): AppAction] = []
+    var pass = 0
+    while pass < 3 {
+        let root = view(state: state)
+        let visible = pass != 1
+        if root.children.count != (if visible { 2 } else { 1 }) {
+            print(value: "FAIL: sidebar visibility did not change the layout")
+            return false
+        }
+        reconcileWithInputs(tree: &tree, root: root, actions: &actions, changeHandlers: &changeHandlers)
+        layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
+        let contentIdx = tree.findByIdentity(identity: "root/k:main-content")
+        if contentIdx < 0 {
+            print(value: "FAIL: main content is missing")
+            return false
+        }
+        let width = tree.nodes[contentIdx].paintRect.width
+        if width < (if visible { 939.0 } else { 1179.0 }) || width > (if visible { 941.0 } else { 1181.0 }) {
+            print(value: "FAIL: sidebar toggle did not resize content (\(width))")
+            return false
+        }
+        var composerIdx = -1
+        var nodeIdx = 0
+        while nodeIdx < tree.nodes.count {
+            if tree.nodes[nodeIdx].isTextArea { composerIdx = nodeIdx }
+            nodeIdx += 1
+        }
+        if composerIdx < 0 {
+            print(value: "FAIL: composer is missing")
+            return false
+        }
+        if pass == 0 {
+            let _focused = setFocus(tree: &tree, nodeIdx: composerIdx)
+            &tree.nodes[composerIdx].caretByte = 4
+            syncNodeEphemeral(tree: &tree, nodeIdx: composerIdx)
+        } else if tree.focusedNode != composerIdx || tree.nodes[composerIdx].caretByte != 4 {
+            print(value: "FAIL: sidebar toggle reset composer focus or caret")
+            return false
+        }
+        let content = root.children[root.children.count - 1]
+        let button = content.children[0].children[0]
+        match button.kind {
+            .Button(label: label, onClick: .Some(action)) => {
+                if label != (if visible { "Hide sidebar" } else { "Show sidebar" }) {
+                    print(value: "FAIL: sidebar toggle label does not match visibility")
+                    return false
+                }
+                let _command = update(state: &state, action: action, tasks: &tasks)
+            },
+            _ => {
+                print(value: "FAIL: sidebar toggle button is missing")
+                return false
+            },
+        }
+        if state.activeSessionId != sessionId || state.draft != "Keep this draft" || state.sessions[0].messages.count != messageCount {
+            print(value: "FAIL: sidebar toggle changed session or draft state")
+            return false
+        }
+        pass += 1
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
-    var driver: UI.AppDriver<AppState, AppAction>
-    match UI.createAppDriver(
-        options: UI.AppOptions(
+    var window: Window
+    match openWindow(options: WindowOptions(
+        title: "Moss Code Sidebar Test",
+        logicalWidth: 1180,
+        logicalHeight: 760,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { window = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not create sidebar test window")
+            return 1
+        },
+    }
+    var tasks: AppTasks<AppAction> = newAppTasks(wake: window.wakeHandle())
+    let sidebarPassed = testSidebarToggle(tasks: &tasks)
+    consume tasks.shutdown()
+    consume window.close()
+    if !sidebarPassed { return 1 }
+
+    var driver: AppDriver<AppState, AppAction>
+    match createAppDriver(
+        options: AppOptions(
             title: "Moss Code (Smoke Test)",
             width: 1180,
             height: 760,
             hidden: true,
             softwareAdapter: true),
         initialState: initialAppState(),
-        initialCommand: .Emit(.QuickPrompt("Verify pure-native GPU streaming")),
+        initialCommand: .Batch([
+            .Emit(.ToggleSidebar),
+            .Emit(.QuickPrompt("Verify pure-native GPU streaming")),
+        ]),
         update: update,
         view: view) {
         .Ok(d) => { driver = consume d },
@@ -601,7 +709,7 @@ func runSmokeTest(): Int {
 
     var steps = 0
     while steps < 25 && driver.isRunning() {
-        let _ok = &driver.step(nowNs: UI.PlatformHAL.monotonicNanoseconds())
+        let _ok = &driver.step(nowNs: monotonicNanoseconds())
         steps += 1
         if !driver.needsAnimationFrame() && steps >= 2 {
             break
@@ -621,12 +729,12 @@ func main(args: [String]): Int {
         }
         i += 1
     }
-    return match UI.runApp(
-        options: UI.AppOptions(
+    return match runApp(
+        options: AppOptions(
             title: "Moss Code — Joyeer Native GPU",
             width: 1200,
             height: 780,
-            clearColor: UI.colorRgb8(r: 13, g: 17, b: 23)),
+            clearColor: colorRgb8(r: 13, g: 17, b: 23)),
         initialState: initialAppState(),
         update: update,
         view: view) {

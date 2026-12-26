@@ -7,7 +7,7 @@ struct StreamRequest {
     let messageId: Int
     let prompt: String
     let apiKey: String
-    var stream: UI.StreamSender<AppAction>
+    var stream: StreamSender<AppAction>
 }
 
 func stringToBytes(text: String): [UInt8] {
@@ -21,13 +21,13 @@ func stringToBytes(text: String): [UInt8] {
 }
 
 func streamMossLive(req: borrowing StreamRequest): Bool {
-    let escapedPrompt = Foundation.jsonEscapeString(text: req.prompt)
+    let escapedPrompt = jsonEscapeString(text: req.prompt)
     let bodyJson = "{\"model\":\"moss-coder-1\",\"max_tokens\":1024,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"" +
         escapedPrompt + "\"}]}"
     let headers = "Content-Type: application/json\r\n" +
         "Authorization: Bearer " + req.apiKey + "\r\n"
 
-    let openRes = Http.openHttpStream(
+    let openRes = openHttpStream(
         method: "POST",
         useTls: true,
         host: "api.moss.dev",
@@ -38,7 +38,7 @@ func streamMossLive(req: borrowing StreamRequest): Bool {
         timeoutMs: 60000,
         userAgent: "MossCodeUI/1.0")
 
-    var httpStream: Http.HttpLineStream
+    var httpStream: HttpLineStream
     match consume openRes {
         .Ok(s) => { httpStream = consume s },
         .Err(err) => {
@@ -66,15 +66,15 @@ func streamMossLive(req: borrowing StreamRequest): Bool {
     while reading {
         match &httpStream.readNextLine() {
             .Ok(.Some(line)) => {
-                match Foundation.parseSseLine(line: line) {
+                match parseSseLine(line: line) {
                     .Data(payload) => {
-                        match Foundation.parseJson(input: payload) {
+                        match parseJson(input: payload) {
                             .Ok(obj) => {
-                                match Foundation.jsonObjectGet(value: obj, key: "delta") {
+                                match jsonObjectGet(value: obj, key: "delta") {
                                     .Some(deltaObj) => {
-                                        match Foundation.jsonObjectGet(value: deltaObj, key: "text") {
+                                        match jsonObjectGet(value: deltaObj, key: "text") {
                                             .Some(textVal) => {
-                                                match Foundation.jsonAsString(value: textVal) {
+                                                match jsonAsString(value: textVal) {
                                                     .Some(chunk) => {
                                                         if chunk.count > 0 {
                                                             let _ok = req.stream.emit(action: .StreamChunk(

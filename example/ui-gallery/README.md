@@ -3,6 +3,10 @@
 A unified, WinUI Gallery–inspired showcase of Joyeer's pure-native GPU UI
 framework (`lib/UI/`), replacing the individual M0–M3 desktop milestone demos.
 
+Use **Hide sidebar** / **Show sidebar** in the content toolbar to toggle the
+navigation panel. It starts expanded; hiding it gives the current page the full
+window width without resetting the selected page, theme, or input.
+
 ## What's Inside
 
 - **Home**: overview cards linking directly to every control and capability.
