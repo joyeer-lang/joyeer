@@ -1,0 +1,14 @@
+schema-version = 1
+
+[module]
+name = "ui_gallery"
+kind = "bin"
+output = "ui-gallery"
+sources = [
+    "src/state.joyeer",
+    "src/pages_basic.joyeer",
+    "src/pages_layout.joyeer",
+    "src/pages_async.joyeer",
+    "src/main.joyeer",
+]
+dependencies = ["UI", "Foundation", "System"]

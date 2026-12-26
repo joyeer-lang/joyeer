@@ -1,0 +1,250 @@
+import UI
+
+func viewTypographyPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Typography & RichText",
+            subtitle: "CoreText / DirectWrite shaping, R8_UNORM GPU Glyph Atlas, Sans & Mono families, word/CJK wrapping, and multi-span RichText.",
+            apiTag: "UI.Text · UI.Paragraph · UI.RichText",
+            tc: tc)
+
+        UI.Card(gap: 8.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(value: "Type Scale & Font Weights", styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textMuted)])
+            UI.Text(value: "Display Bold 24px — Joyeer Native UI", styles: [.FontSize(24.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+            UI.Text(value: "Headline SemiBold 18px — Zero GC, Zero WebView", styles: [.FontSize(18.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.Text(value: "Subtitle Medium 15px — Crisp physical-DPI glyphs", styles: [.FontSize(15.0), .FontWeight(.Medium), .Color(tc.textSecondary)])
+            UI.Text(value: "Body Regular 14px — Mixed Latin and 中文日本語排版测试", styles: [.FontSize(14.0), .FontWeight(.Regular), .Color(tc.textSecondary)])
+            UI.Text(value: "Monospace 13px — func layout(tree: inout LayoutTree): Void", styles: [.FontFamily(.Mono), .FontSize(13.0), .Color(UI.colorRgb8(r: 125, g: 211, b: 252))])
+        }
+
+        UI.Card(gap: 10.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(value: "Selectable Wrapped Paragraph (Latin + CJK)", styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.Paragraph(
+                value: "Joyeer's pure-Joyeer text wrapper breaks English words at whitespace and CJK ideographs cleanly at character boundaries. 拖拽鼠标可以直接选中这段文字，并按 Cmd/Ctrl+C 复制到系统剪贴板。",
+                styles: [.FontSize(14.0), .LineHeight(1.55), .Color(tc.textSecondary)])
+        }
+
+        UI.Card(gap: 10.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(value: "Multi-Span RichText (Inline Code + Highlight)", styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.RichText(
+                spans: [
+                    UI.textSpan(text: "Use ", color: .Some(tc.textSecondary)),
+                    UI.textSpan(text: "UI.RichText", color: .Some(UI.colorRgb8(r: 244, g: 180, b: 132)), fontFamily: .Some(.Mono), background: .Some(UI.colorRgb8(r: 36, g: 44, b: 62))),
+                    UI.textSpan(text: " to mix ", color: .Some(tc.textSecondary)),
+                    UI.textSpan(text: "bold emphasis", color: .Some(tc.textPrimary), fontWeight: .Some(.Bold)),
+                    UI.textSpan(text: ", colored tokens like ", color: .Some(tc.textSecondary)),
+                    UI.textSpan(text: "let ", color: .Some(UI.colorRgb8(r: 192, g: 132, b: 252)), fontFamily: .Some(.Mono)),
+                    UI.textSpan(text: "dpi", color: .Some(UI.colorRgb8(r: 96, g: 165, b: 250)), fontFamily: .Some(.Mono)),
+                    UI.textSpan(text: " = ", color: .Some(tc.textSecondary), fontFamily: .Some(.Mono)),
+                    UI.textSpan(text: "2.0", color: .Some(UI.colorRgb8(r: 251, g: 191, b: 36)), fontFamily: .Some(.Mono)),
+                    UI.textSpan(text: ", and normal prose in one wrapped flow.", color: .Some(tc.textSecondary)),
+                ],
+                styles: [.FontSize(14.0), .LineHeight(1.55)])
+        }
+    }
+}
+
+func viewSurfacesPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Surfaces, Shadows & Themes",
+            subtitle: "Single-pass analytical SDF rounded Quads, per-side borders, Gaussian drop Shadows, and live theme presets.",
+            apiTag: "Style.CornerRadius · Style.Shadow",
+            tc: tc)
+
+        UI.Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(value: "Live Theme Preset", styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.HStack(gap: 10.0) {
+                UI.Button(
+                    label: "Slate Dark",
+                    onClick: .SelectTheme(.SlateDark),
+                    styles: [.Background(if state.theme == .SlateDark { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(
+                    label: "Midnight Indigo",
+                    onClick: .SelectTheme(.MidnightIndigo),
+                    styles: [.Background(if state.theme == .MidnightIndigo { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(
+                    label: "Warm Graphite",
+                    onClick: .SelectTheme(.WarmGraphite),
+                    styles: [.Background(if state.theme == .WarmGraphite { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            }
+            UI.Divider()
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Text(value: "Corner Radius:", styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+                UI.Button(label: "4px", onClick: .SetCardRadius(4.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.cardRadius == 4.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "12px", onClick: .SetCardRadius(12.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.cardRadius == 12.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "24px", onClick: .SetCardRadius(24.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.cardRadius == 24.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Spacer()
+                UI.Text(value: "Shadow Blur:", styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+                UI.Button(label: "0px", onClick: .SetShadowBlur(0.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.shadowBlur == 0.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "18px", onClick: .SetShadowBlur(18.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.shadowBlur == 18.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "32px", onClick: .SetShadowBlur(32.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.shadowBlur == 32.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            }
+        }
+
+        UI.HStack(gap: 18.0, styles: [.PaddingXY(horizontal: 8.0, vertical: 10.0)]) {
+            UI.VStack(
+                gap: 6.0,
+                styles: [
+                    .FlexGrow(1.0),
+                    .Padding(20.0),
+                    .CornerRadius(state.cardRadius),
+                    .Background(tc.surfaceBg),
+                    .Border(width: 1.5, color: tc.accent),
+                    .Shadow(blur: state.shadowBlur, offsetY: 10.0, color: UI.colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.45)),
+                ]) {
+                UI.Text(value: "Elevated Accent Card", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                UI.Paragraph(value: "Analytical SDF corner anti-aliasing + single-pass erf Gaussian shadow.", styles: [.FontSize(13.0), .Color(tc.textMuted)])
+            }
+            UI.VStack(
+                gap: 6.0,
+                styles: [
+                    .FlexGrow(1.0),
+                    .Padding(20.0),
+                    .CornerRadius(state.cardRadius),
+                    .Background(tc.subtleBg),
+                    .Border(width: 1.0, color: tc.border),
+                    .Shadow(blur: state.shadowBlur, offsetY: 6.0, color: UI.colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.35)),
+                ]) {
+                UI.Text(value: "Subtle Surface", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                UI.Paragraph(value: "Adjust radius and shadow blur above to inspect real-time GPU instancing.", styles: [.FontSize(13.0), .Color(tc.textMuted)])
+            }
+        }
+    }
+}
+
+func justifyId(j: UI.JustifyContent): Int {
+    return match j {
+        .Start => 0,
+        .Center => 1,
+        .End => 2,
+        .SpaceBetween => 3,
+        .SpaceAround => 4,
+    }
+}
+
+func viewFlexboxPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    let dir: UI.FlexDirection = if state.flexRow { .Row } else { .Column }
+    let jid = justifyId(j: state.flexJustify)
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Flexbox Layout Playground",
+            subtitle: "Pure-Joyeer Structure-of-Arrays Flexbox engine with physical-DPI edge rounding.",
+            apiTag: "UI.Layout · VStack · HStack",
+            tc: tc)
+
+        UI.Card(gap: 10.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                UI.Text(value: "Direction:", styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+                UI.Button(label: "Row", onClick: .SetFlexRow(true), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.flexRow { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "Column", onClick: .SetFlexRow(false), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if !state.flexRow { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Spacer()
+                UI.Text(value: "Gap:", styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+                UI.Button(label: "4px", onClick: .SetFlexGap(4.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.flexGap == 4.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "12px", onClick: .SetFlexGap(12.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.flexGap == 12.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "24px", onClick: .SetFlexGap(24.0), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if state.flexGap == 24.0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            }
+            UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                UI.Text(value: "Justify:", styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+                UI.Button(label: "Start", onClick: .SetFlexJustify(.Start), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if jid == 0 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "Center", onClick: .SetFlexJustify(.Center), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if jid == 1 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "End", onClick: .SetFlexJustify(.End), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if jid == 2 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "SpaceBetween", onClick: .SetFlexJustify(.SpaceBetween), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if jid == 3 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+                UI.Button(label: "SpaceAround", onClick: .SetFlexJustify(.SpaceAround), styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(if jid == 4 { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            }
+        }
+
+        UI.View(
+            styles: [
+                .FlexDirection(dir),
+                .Justify(state.flexJustify),
+                .Align(.Center),
+                .Gap(state.flexGap),
+                .MinHeight(.Px(200.0)),
+                .Padding(16.0),
+                .CornerRadius(12.0),
+                .Background(tc.subtleBg),
+                .Border(width: 1.0, color: tc.border),
+            ]) {
+            UI.View(styles: [.PaddingXY(horizontal: 18.0, vertical: 14.0), .CornerRadius(8.0), .Background(UI.colorRgb8(r: 45, g: 108, b: 223))]) {
+                UI.Text(value: "Item A", styles: [.FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 255, g: 255, b: 255))])
+            }
+            UI.View(styles: [.PaddingXY(horizontal: 24.0, vertical: 18.0), .CornerRadius(8.0), .Background(UI.colorRgb8(r: 124, g: 58, b: 237))]) {
+                UI.Text(value: "Item B (Larger)", styles: [.FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 255, g: 255, b: 255))])
+            }
+            UI.View(styles: [.PaddingXY(horizontal: 18.0, vertical: 14.0), .CornerRadius(8.0), .Background(UI.colorRgb8(r: 16, g: 138, b: 96))]) {
+                UI.Text(value: "Item C", styles: [.FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 255, g: 255, b: 255))])
+            }
+        }
+    }
+}
+
+func matchesTodoFilter(item: TodoItem, filter: TodoFilter): Bool {
+    return match filter {
+        .All => true,
+        .Active => !item.done,
+        .Completed => item.done,
+    }
+}
+
+func viewScrollListsPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    var activeCnt = 0
+    for item in state.todos {
+        if !item.done { activeCnt += 1 }
+    }
+    return UI.VStack(gap: 14.0) {
+        pageHeader(
+            title: "ScrollView & Keyed Lists",
+            subtitle: "Clipped ScrollView preserving scrollOffsetY in the retained arena, powered by @collect trailing blocks.",
+            apiTag: "UI.ScrollView · @collect",
+            tc: tc)
+
+        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            UI.Button(label: "+ Add Task", onClick: .AddTodoPreset, styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+            UI.Button(label: "All", onClick: .SetTodoFilter(.All), styles: [.PaddingXY(horizontal: 10.0, vertical: 6.0), .Background(if state.todoFilter == .All { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            UI.Button(label: "Active", onClick: .SetTodoFilter(.Active), styles: [.PaddingXY(horizontal: 10.0, vertical: 6.0), .Background(if state.todoFilter == .Active { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            UI.Button(label: "Completed", onClick: .SetTodoFilter(.Completed), styles: [.PaddingXY(horizontal: 10.0, vertical: 6.0), .Background(if state.todoFilter == .Completed { tc.accent } else { UI.colorRgb8(r: 45, g: 55, b: 72) })])
+            UI.Spacer()
+            UI.Text(value: "\(activeCnt) remaining", styles: [.FontSize(12.5), .Color(tc.textMuted)])
+            UI.Button(label: "Clear Done", onClick: .ClearCompletedTodos, styles: [.PaddingXY(horizontal: 10.0, vertical: 6.0), .Background(UI.colorRgb8(r: 51, g: 65, b: 85))])
+        }
+
+        UI.ScrollView(
+            styles: [
+                .Height(.Px(320.0)),
+                .Gap(8.0),
+                .Padding(12.0),
+                .CornerRadius(12.0),
+                .Background(tc.subtleBg),
+                .Border(width: 1.0, color: tc.border),
+            ],
+            key: "gallery-todo-scroll") {
+            for item in state.todos {
+                if matchesTodoFilter(item: item, filter: state.todoFilter) {
+                    UI.HStack(
+                        gap: 10.0,
+                        styles: [
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 12.0, vertical: 8.0),
+                            .CornerRadius(8.0),
+                            .Background(tc.surfaceBg),
+                            .Border(width: 1.0, color: tc.border),
+                        ],
+                        key: "todo-\(item.id)") {
+                        UI.Checkbox(label: item.title, checked: item.done, onToggle: .ToggleTodo(item.id))
+                        UI.Spacer()
+                        UI.Button(
+                            label: "Remove",
+                            onClick: .RemoveTodo(item.id),
+                            styles: [
+                                .PaddingXY(horizontal: 8.0, vertical: 4.0),
+                                .FontSize(11.5),
+                                .Background(UI.colorRgb8(r: 82, g: 34, b: 40)),
+                                .Hover([.Background(UI.colorRgb8(r: 120, g: 44, b: 52))]),
+                            ])
+                    }
+                }
+            }
+        }
+    }
+}

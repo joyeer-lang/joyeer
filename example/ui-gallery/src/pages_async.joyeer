@@ -1,0 +1,205 @@
+import Foundation
+import System
+import UI
+
+struct ReadFileJob {
+    let path: String
+    let reply: UI.TaskReply<GalleryAction>
+}
+
+func splitLinesBounded(content: String, maxLines: Int): [String] {
+    var outLines: [String] = []
+    let bytes = content.utf8()
+    var lineStart = 0
+    var i = 0
+    while i < bytes.count && outLines.count < maxLines {
+        if bytes[i] == 10 {
+            var lineEnd = i
+            if lineEnd > lineStart && bytes[lineEnd - 1] == 13 {
+                lineEnd -= 1
+            }
+            let slice = Foundation.substring(text: content, start: lineStart, end: lineEnd)
+            &outLines.append(element: slice)
+            lineStart = i + 1
+        }
+        i += 1
+    }
+    if lineStart <= bytes.count && outLines.count < maxLines {
+        let slice = Foundation.substring(text: content, start: lineStart, end: bytes.count)
+        if slice.count > 0 || outLines.count == 0 {
+            &outLines.append(element: slice)
+        }
+    }
+    return outLines
+}
+
+func readFileWorker(job: consuming ReadFileJob): Void {
+    match System.readFileUtf8(path: job.path) {
+        .Ok(text) => {
+            let parsed = splitLinesBounded(content: text, maxLines: 120)
+            let _ok = consume job.reply.send(
+                action: consume .FileLoaded(path: job.path, lines: parsed, byteCount: text.count))
+        },
+        .Err(_) => {
+            let _ok = consume job.reply.send(
+                action: consume .FileFailed(path: job.path, error: "Could not read '\(job.path)' from current working directory"))
+        },
+    }
+}
+
+func demoStreamWorker(stream: consuming UI.StreamSender<GalleryAction>): Void {
+    let chunks: [String] = [
+        "Streaming token 1/6 — spawned worker active.\n",
+        "Streaming token 2/6 — sending over zero-copy SPSC Channel.\n",
+        "Streaming token 3/6 — waking native event loop via WakeHandle.\n",
+        "Streaming token 4/6 — GPU UI thread reconciles & repaints on demand.\n",
+        "Streaming token 5/6 — idle CPU returns to 0.0% immediately after.\n",
+        "Streaming token 6/6 — StreamSender.finish() joins worker cleanly.",
+    ]
+    var i = 0
+    while i < chunks.count {
+        let _ok = stream.emit(action: .StreamDelta(chunks[i]))
+        i += 1
+    }
+    let _done = stream.emit(action: .StreamFinished)
+    consume stream.finish()
+}
+
+// Sub-component demonstrating UI.mapAction composition.
+enum FooterAction {
+    Save,
+    Reset,
+}
+
+func liftFooterAction(action: FooterAction): GalleryAction {
+    return match action {
+        .Save => .SubSave,
+        .Reset => .SubReset,
+    }
+}
+
+func viewReusableFooter(saveCount: Int, tc: ThemeColors): UI.Element<FooterAction> {
+    return UI.HStack(
+        gap: 10.0,
+        styles: [
+            .Align(.Center),
+            .Padding(12.0),
+            .CornerRadius(10.0),
+            .Background(tc.subtleBg),
+            .Border(width: 1.0, color: tc.border),
+        ]) {
+        UI.Text(
+            value: "Child Component (FooterAction lifted via UI.mapAction) — Saves: \(saveCount)",
+            styles: [.FontSize(13.0), .Color(tc.textSecondary)])
+        UI.Spacer()
+        UI.Button(label: "Reset", onClick: .Reset, styles: [.Background(UI.colorRgb8(r: 51, g: 65, b: 85))])
+        UI.Button(label: "Save", onClick: .Save, styles: [.Background(tc.accent)])
+    }
+}
+
+func viewAsyncFilesPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 14.0) {
+        pageHeader(
+            title: "Async File Viewer",
+            subtitle: "Reads UTF-8 files off the main thread using spawn + System.readFileUtf8 + UI.TaskReply without blocking GPU rendering.",
+            apiTag: "spawn · UI.TaskReply",
+            tc: tc)
+
+        UI.HStack(gap: 12.0, styles: [.Height(.Px(380.0))]) {
+            UI.VStack(
+                gap: 6.0,
+                styles: [
+                    .Width(.Px(220.0)),
+                    .Padding(10.0),
+                    .CornerRadius(10.0),
+                    .Background(tc.surfaceBg),
+                    .Border(width: 1.0, color: tc.border),
+                ]) {
+                UI.Text(value: "WORKSPACE FILES", styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(tc.textMuted)])
+                for path in state.sampleFiles {
+                    let isSel = path == state.selectedFile
+                    UI.Button(
+                        label: path,
+                        onClick: .LoadFile(path),
+                        styles: [
+                            .Width(.Percent(100.0)),
+                            .FontFamily(.Mono),
+                            .FontSize(12.0),
+                            .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                            .Background(if isSel { tc.accent } else { tc.subtleBg }),
+                            .Hover([.Background(if isSel { tc.accentHover } else { UI.colorRgb8(r: 36, g: 45, b: 64) })]),
+                        ])
+                }
+            }
+
+            UI.VStack(
+                gap: 8.0,
+                styles: [
+                    .FlexGrow(1.0),
+                    .Padding(12.0),
+                    .CornerRadius(10.0),
+                    .Background(UI.colorRgb8(r: 11, g: 15, b: 22)),
+                    .Border(width: 1.0, color: tc.border),
+                ]) {
+                UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    UI.Text(value: state.fileStatus, styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textSecondary)])
+                    UI.Spacer()
+                    if state.fileLoading {
+                        UI.Badge(label: "LOADING", background: UI.colorRgb8(r: 82, g: 56, b: 22), color: UI.colorRgb8(r: 253, g: 224, b: 71))
+                    }
+                }
+                UI.Divider()
+                UI.ScrollView(styles: [.FlexGrow(1.0), .Gap(2.0)], key: "async-file-scroll") {
+                    for line in state.fileLines {
+                        UI.Text(
+                            value: if line.count == 0 { " " } else { line },
+                            styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(UI.colorRgb8(r: 203, g: 213, b: 225))])
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewStreamingPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Streaming & TEA Composition",
+            subtitle: "Multi-message background streaming via UI.StreamSender<A> alongside modular sub-component action lifting via UI.mapAction.",
+            apiTag: "UI.StreamSender · UI.mapAction",
+            tc: tc)
+
+        UI.Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Text(
+                    value: "Live Background Token Stream (Runs: \(state.streamRuns))",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                UI.Spacer()
+                UI.Button(
+                    label: if state.isStreaming { "Streaming..." } else { "Run Stream Demo" },
+                    onClick: .StartStream,
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+            }
+            UI.Paragraph(
+                value: if state.streamOutput.count > 0 { state.streamOutput } else { "Click 'Run Stream Demo' to stream incremental chunks from a background task." },
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.5),
+                    .LineHeight(1.5),
+                    .Color(UI.colorRgb8(r: 167, g: 243, b: 208)),
+                    .Padding(12.0),
+                    .CornerRadius(8.0),
+                    .Background(UI.colorRgb8(r: 11, g: 15, b: 22)),
+                ])
+        }
+
+        UI.Card(gap: 10.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(
+                value: "Sub-Component Action Lifting (UI.mapAction)",
+                styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.mapAction(
+                element: viewReusableFooter(saveCount: state.subComponentSaves, tc: tc),
+                transform: liftFooterAction)
+        }
+    }
+}
