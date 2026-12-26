@@ -5,6 +5,21 @@ public struct EphemeralState {
     public var scrollOffsetY: Float
     public var hoverProgress: Float
     public var focused: Bool
+    public var caretByte: Int
+    public var selectionAnchor: Int
+    public var imePreedit: String
+    public var imePreeditCursor: Int
+}
+
+public func defaultEphemeralState(): EphemeralState {
+    return EphemeralState(
+        scrollOffsetY: 0.0,
+        hoverProgress: 0.0,
+        focused: false,
+        caretByte: 0,
+        selectionAnchor: -1,
+        imePreedit: "",
+        imePreeditCursor: 0)
 }
 
 public struct RetainedNode {
@@ -16,17 +31,29 @@ public struct RetainedNode {
     public var nextSibling: Int
     public let style: ResolvedStyle
     public let text: String
+    public let placeholder: String
+    public let spans: [TextSpan]
     public let isText: Bool
+    public let isRichText: Bool
+    public let isTextArea: Bool
+    public let isSelectable: Bool
     public let isButton: Bool
     public let isCheckbox: Bool
     public let isChecked: Bool
     public let isScrollView: Bool
     public let actionIndex: Int
+    public let changeHandlerIndex: Int
+    public let submitActionIndex: Int
+    public var wrappedLines: [WrappedLine]
     public var scrollOffsetY: Float
     public var contentHeight: Float
     public var hoverProgress: Float
     public var hovered: Bool
     public var focused: Bool
+    public var caretByte: Int
+    public var selectionAnchor: Int
+    public var imePreedit: String
+    public var imePreeditCursor: Int
     public var paintRect: Rect
     public var clipRect: Rect
 }
@@ -105,6 +132,7 @@ func reconcileElement<A: Copyable>(
     previousEphemeral: [String: EphemeralState],
     nextEphemeral: inout [String: EphemeralState],
     actions: inout [A],
+    changeHandlers: inout [(String): A],
     element: Element<A>,
     identity: String,
     parentIdx: Int): Int {
@@ -138,18 +166,57 @@ func reconcileElement<A: Copyable>(
     }
 
     var text = ""
+    var placeholder = ""
+    var spans: [TextSpan] = []
     var isText = false
+    var isRichText = false
+    var isTextArea = false
+    var isSelectable = false
     var isButton = false
     var isCheckbox = false
     var isChecked = false
     var isScrollView = false
     var actionIdx: Int = -1
+    var changeIdx: Int = -1
+    var submitIdx: Int = -1
 
     match element.kind {
         .Box => {},
-        .Text(content: c) => {
+        .Text(content: c, selectable: sel) => {
             text = c
             isText = true
+            isSelectable = sel
+        },
+        .RichText(spans: sp) => {
+            spans = sp
+            isRichText = true
+            var combined = ""
+            var si = 0
+            while si < sp.count {
+                combined = combined + sp[si].text
+                si += 1
+            }
+            text = combined
+        },
+        .TextArea(value: v, placeholder: ph, onChange: chOpt, onSubmit: subOpt) => {
+            text = v
+            placeholder = ph
+            isTextArea = true
+            isSelectable = true
+            match chOpt {
+                .Some(fn) => {
+                    changeIdx = changeHandlers.count
+                    &changeHandlers.append(element: fn)
+                },
+                .None => {},
+            }
+            match subOpt {
+                .Some(act) => {
+                    submitIdx = actions.count
+                    &actions.append(element: act)
+                },
+                .None => {},
+            }
         },
         .Button(label: lbl, onClick: clickOpt) => {
             text = lbl
@@ -189,9 +256,21 @@ func reconcileElement<A: Copyable>(
         }
     }
 
-    let preserved = previousEphemeral.get(key: identity) ??
-        EphemeralState(scrollOffsetY: 0.0, hoverProgress: 0.0, focused: false)
-    &nextEphemeral[identity] = preserved
+    let preserved = previousEphemeral.get(key: identity) ?? defaultEphemeralState()
+    var clampedCaret = preserved.caretByte
+    if clampedCaret < 0 { clampedCaret = 0 }
+    if clampedCaret > text.count { clampedCaret = text.count }
+    var clampedAnchor = preserved.selectionAnchor
+    if clampedAnchor > text.count { clampedAnchor = text.count }
+    let nextEph = EphemeralState(
+        scrollOffsetY: preserved.scrollOffsetY,
+        hoverProgress: preserved.hoverProgress,
+        focused: preserved.focused,
+        caretByte: clampedCaret,
+        selectionAnchor: clampedAnchor,
+        imePreedit: preserved.imePreedit,
+        imePreeditCursor: preserved.imePreeditCursor)
+    &nextEphemeral[identity] = nextEph
 
     let nodeIdx = tree.nodes.count
     &tree.nodes.append(element: RetainedNode(
@@ -203,21 +282,33 @@ func reconcileElement<A: Copyable>(
         nextSibling: -1,
         style: resolved,
         text: text,
+        placeholder: placeholder,
+        spans: spans,
         isText: isText,
+        isRichText: isRichText,
+        isTextArea: isTextArea,
+        isSelectable: isSelectable,
         isButton: isButton,
         isCheckbox: isCheckbox,
         isChecked: isChecked,
         isScrollView: isScrollView,
         actionIndex: actionIdx,
-        scrollOffsetY: preserved.scrollOffsetY,
+        changeHandlerIndex: changeIdx,
+        submitActionIndex: submitIdx,
+        wrappedLines: [],
+        scrollOffsetY: nextEph.scrollOffsetY,
         contentHeight: 0.0,
-        hoverProgress: preserved.hoverProgress,
+        hoverProgress: nextEph.hoverProgress,
         hovered: false,
-        focused: preserved.focused,
+        focused: nextEph.focused,
+        caretByte: nextEph.caretByte,
+        selectionAnchor: nextEph.selectionAnchor,
+        imePreedit: nextEph.imePreedit,
+        imePreeditCursor: nextEph.imePreeditCursor,
         paintRect: unclippedRect(),
         clipRect: unclippedRect()))
 
-    if preserved.focused {
+    if nextEph.focused {
         &tree.focusedNode = nodeIdx
     }
 
@@ -241,6 +332,7 @@ func reconcileElement<A: Copyable>(
             previousEphemeral: previousEphemeral,
             nextEphemeral: &nextEphemeral,
             actions: &actions,
+            changeHandlers: &changeHandlers,
             element: child,
             identity: cId,
             parentIdx: nodeIdx)
@@ -250,14 +342,11 @@ func reconcileElement<A: Copyable>(
     return nodeIdx
 }
 
-// Reconciles a new declarative `Element<A>` tree against `tree`, preserving ephemeral widget
-// state (scroll offset, focus, hover transition progress) for nodes matched by structural path
-// or explicit `key:` and pruning stale identities.
-public func reconcile<A: Copyable>(
+public func reconcileWithInputs<A: Copyable>(
     tree: inout RetainedTree,
     root: Element<A>,
-    actions: inout [A]): Void {
-    // Snapshot live ephemeral state from current nodes before rebuilding arena.
+    actions: inout [A],
+    changeHandlers: inout [(String): A]): Void {
     var previous = tree.ephemeral
     var i = 0
     while i < tree.nodes.count {
@@ -265,7 +354,11 @@ public func reconcile<A: Copyable>(
         &previous[n.identity] = EphemeralState(
             scrollOffsetY: n.scrollOffsetY,
             hoverProgress: n.hoverProgress,
-            focused: n.focused)
+            focused: n.focused,
+            caretByte: n.caretByte,
+            selectionAnchor: n.selectionAnchor,
+            imePreedit: n.imePreedit,
+            imePreeditCursor: n.imePreeditCursor)
         i += 1
     }
 
@@ -274,6 +367,7 @@ public func reconcile<A: Copyable>(
     &tree.hoveredNode = -1
     &tree.focusedNode = -1
     &actions = []
+    &changeHandlers = []
 
     var nextEphemeral: [String: EphemeralState] = [:]
     let rootId = match root.key {
@@ -285,11 +379,27 @@ public func reconcile<A: Copyable>(
         previousEphemeral: previous,
         nextEphemeral: &nextEphemeral,
         actions: &actions,
+        changeHandlers: &changeHandlers,
         element: root,
         identity: rootId,
         parentIdx: -1)
     &tree.rootIdx = rootIdx
     &tree.ephemeral = nextEphemeral
+}
+
+// Reconciles a new declarative `Element<A>` tree against `tree`, preserving ephemeral widget
+// state (scroll offset, focus, hover transition progress) for nodes matched by structural path
+// or explicit `key:` and pruning stale identities.
+public func reconcile<A: Copyable>(
+    tree: inout RetainedTree,
+    root: Element<A>,
+    actions: inout [A]): Void {
+    var unusedHandlers: [(String): A] = []
+    reconcileWithInputs(
+        tree: &tree,
+        root: root,
+        actions: &actions,
+        changeHandlers: &unusedHandlers)
 }
 
 // Equatable-backed subtree memoization cache (docs/impl/ui.md §6.3).
@@ -344,12 +454,15 @@ public func memo<K: Equatable & Copyable, A: Copyable>(
     }
 }
 
-// Font palette for regular/medium/semibold/bold weights.
+// Font palette for regular/medium/semibold/bold weights across Sans and Mono families.
 public struct FontPalette {
     public let regular: FontId
     public let medium: FontId
     public let semiBold: FontId
     public let bold: FontId
+    public let monoRegular: FontId
+    public let monoSemiBold: FontId
+    public let monoBold: FontId
 
     public func forWeight(weight: FontWeight): FontId {
         return match weight {
@@ -359,6 +472,34 @@ public struct FontPalette {
             .Bold => self.bold,
         }
     }
+
+    public func resolve(family: FontFamily, weight: FontWeight): FontId {
+        return match family {
+            .Sans => self.forWeight(weight: weight),
+            .Mono => match weight {
+                .Regular => self.monoRegular,
+                .Medium => self.monoRegular,
+                .SemiBold => self.monoSemiBold,
+                .Bold => self.monoBold,
+            },
+        }
+    }
+}
+
+func resolveMonoFallback(textSys: borrowing TextSystem, weight: UInt32, fallback: FontId): FontId {
+    match textSys.resolveFont(family: "SF Mono", weight: weight) {
+        .Ok(id) => { return id },
+        .Err(_) => {},
+    }
+    match textSys.resolveFont(family: "Menlo", weight: weight) {
+        .Ok(id) => { return id },
+        .Err(_) => {},
+    }
+    match textSys.resolveFont(family: "Consolas", weight: weight) {
+        .Ok(id) => { return id },
+        .Err(_) => {},
+    }
+    return fallback
 }
 
 public func resolveDefaultFontPalette(textSys: borrowing TextSystem): Result<FontPalette, WindowError> {
@@ -366,7 +507,17 @@ public func resolveDefaultFontPalette(textSys: borrowing TextSystem): Result<Fon
     let medium = textSys.resolveFont(weight: fontWeightMedium)?
     let semiBold = textSys.resolveFont(weight: fontWeightSemiBold)?
     let bold = textSys.resolveFont(weight: fontWeightBold)?
-    return .Ok(FontPalette(regular: regular, medium: medium, semiBold: semiBold, bold: bold))
+    let monoReg = resolveMonoFallback(textSys: textSys, weight: fontWeightRegular, fallback: regular)
+    let monoSemi = resolveMonoFallback(textSys: textSys, weight: fontWeightSemiBold, fallback: semiBold)
+    let monoBold = resolveMonoFallback(textSys: textSys, weight: fontWeightBold, fallback: bold)
+    return .Ok(FontPalette(
+        regular: regular,
+        medium: medium,
+        semiBold: semiBold,
+        bold: bold,
+        monoRegular: monoReg,
+        monoSemiBold: monoSemi,
+        monoBold: monoBold))
 }
 
 // Headless approximate leaf measurer for tests without a native TextSystem.
@@ -378,7 +529,37 @@ extension HeadlessLeafMeasurer: LayoutMeasurer {
     public mutating func measure(node: NodeId, availableWidth: Float?, availableHeight: Float?): Size? {
         if node.index < 0 || node.index >= self.nodes.count { return nil }
         let n = self.nodes[node.index]
-        if n.isText || n.isButton {
+        if n.isText || n.isRichText || n.isTextArea {
+            let maxW: Float = match availableWidth {
+                .Some(w) => maxFloat(a: 0.0, b: w - n.style.flex.padding.left - n.style.flex.padding.right),
+                .None => 0.0,
+            }
+            if n.style.wrap || n.isRichText || n.isTextArea {
+                let display = if n.isTextArea && n.text.count == 0 { n.placeholder } else { n.text }
+                let lines = wrapTextHeadless(
+                    text: display,
+                    fontSizePx: n.style.fontSize,
+                    maxWidth: maxW,
+                    lineHeightMult: n.style.lineHeight)
+                var maxLineW: Float = 0.0
+                var totalH: Float = 0.0
+                var li = 0
+                while li < lines.count {
+                    if lines[li].width > maxLineW { maxLineW = lines[li].width }
+                    totalH = totalH + lines[li].height
+                    li += 1
+                }
+                if totalH < n.style.fontSize * n.style.lineHeight {
+                    totalH = n.style.fontSize * n.style.lineHeight
+                }
+                return Size(width: if maxW > 0.0 { maxW } else { maxLineW }, height: totalH)
+            }
+            let charW = n.style.fontSize * 0.58
+            let w = (n.text.count as Float) * charW
+            let h = n.style.fontSize * 1.35
+            return Size(width: w, height: h)
+        }
+        if n.isButton {
             let charW = n.style.fontSize * 0.58
             let w = (n.text.count as Float) * charW
             let h = n.style.fontSize * 1.35
@@ -489,7 +670,8 @@ public func layoutRetainedTreeHeadless(
         clipRect: unclippedRect())
 }
 
-// Computes Flexbox layout using native text measurement for Text/Button/Checkbox leaves.
+// Computes Flexbox layout using native text measurement for Text/RichText/TextArea/Button/Checkbox leaves.
+// Runs a second pass when wrapped nodes exist so line wrapping uses exact laid-out container widths.
 public func layoutRetainedTree(
     tree: inout RetainedTree,
     textSys: inout TextSystem,
@@ -502,11 +684,45 @@ public func layoutRetainedTree(
     let innerW = maxFloat(a: 0.0, b: availableWidth - safeArea.left - safeArea.right)
     let innerH = maxFloat(a: 0.0, b: availableHeight - safeArea.top - safeArea.bottom)
     var measurer = PrecomputedMeasurer(widths: [:], heights: [:])
+    var hasWrapped = false
     var i = 0
     while i < tree.nodes.count {
         let n = tree.nodes[i]
-        if n.isText || n.isButton || n.isCheckbox {
-            let font = fonts.forWeight(weight: n.style.fontWeight)
+        if (n.isText && n.style.wrap) || n.isRichText || n.isTextArea {
+            hasWrapped = true
+            let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
+            let display = if n.isTextArea && n.text.count == 0 {
+                n.placeholder
+            } else if n.isTextArea && n.imePreedit.count > 0 {
+                sliceUtf8(text: n.text, startByte: 0, endByte: n.caretByte) +
+                    n.imePreedit +
+                    sliceUtf8(text: n.text, startByte: n.caretByte, endByte: n.text.count)
+            } else {
+                n.text
+            }
+            let lines = &textSys.wrapText(
+                font: font,
+                fontSizePx: n.style.fontSize,
+                dpiScale: dpiScale,
+                text: display,
+                maxWidth: innerW,
+                lineHeightMult: n.style.lineHeight)
+            var totalH: Float = 0.0
+            var maxW: Float = 0.0
+            var li = 0
+            while li < lines.count {
+                if lines[li].width > maxW { maxW = lines[li].width }
+                totalH = totalH + lines[li].height
+                li += 1
+            }
+            if totalH < n.style.fontSize * n.style.lineHeight {
+                totalH = n.style.fontSize * n.style.lineHeight
+            }
+            &tree.nodes[i].wrappedLines = lines
+            &measurer.widths[n.layoutId.index] = maxW
+            &measurer.heights[n.layoutId.index] = totalH
+        } else if n.isText || n.isButton || n.isCheckbox {
+            let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
             let measured = match &textSys.measureLine(
                 font: font,
                 fontSizePx: n.style.fontSize,
@@ -535,6 +751,62 @@ public func layoutRetainedTree(
         availableHeight: innerH,
         dpiScale: dpiScale,
         measurer: &measurer)
+
+    if hasWrapped {
+        var changed = false
+        var wi = 0
+        while wi < tree.nodes.count {
+            let n = tree.nodes[wi]
+            if (n.isText && n.style.wrap) || n.isRichText || n.isTextArea {
+                let box = tree.layoutTree.layoutOf(node: n.layoutId)
+                let contentW = maxFloat(a: 20.0, b: box.width - n.style.flex.padding.left - n.style.flex.padding.right)
+                let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
+                let display = if n.isTextArea && n.text.count == 0 {
+                    n.placeholder
+                } else if n.isTextArea && n.imePreedit.count > 0 {
+                    sliceUtf8(text: n.text, startByte: 0, endByte: n.caretByte) +
+                        n.imePreedit +
+                        sliceUtf8(text: n.text, startByte: n.caretByte, endByte: n.text.count)
+                } else {
+                    n.text
+                }
+                let lines = &textSys.wrapText(
+                    font: font,
+                    fontSizePx: n.style.fontSize,
+                    dpiScale: dpiScale,
+                    text: display,
+                    maxWidth: contentW,
+                    lineHeightMult: n.style.lineHeight)
+                var totalH: Float = 0.0
+                var li = 0
+                while li < lines.count {
+                    totalH = totalH + lines[li].height
+                    li += 1
+                }
+                if totalH < n.style.fontSize * n.style.lineHeight {
+                    totalH = n.style.fontSize * n.style.lineHeight
+                }
+                &tree.nodes[wi].wrappedLines = lines
+                let prevH = measurer.heights.get(key: n.layoutId.index) ?? 0.0
+                if totalH != prevH {
+                    &measurer.widths[n.layoutId.index] = contentW
+                    &measurer.heights[n.layoutId.index] = totalH
+                    changed = true
+                }
+            }
+            wi += 1
+        }
+        if changed {
+            computeLayout(
+                tree: &tree.layoutTree,
+                root: tree.nodes[rootIdx].layoutId,
+                availableWidth: innerW,
+                availableHeight: innerH,
+                dpiScale: dpiScale,
+                measurer: &measurer)
+        }
+    }
+
     updatePaintGeometry(
         tree: &tree,
         nodeIdx: rootIdx,
@@ -584,6 +856,12 @@ func hitTestNode(
             y: y,
             ancestorScroll: nextScroll)
         if hit.nodeIndex >= 0 {
+            if hit.actionIndex < 0 && n.actionIndex >= 0 {
+                return HitResult(
+                    nodeIndex: hit.nodeIndex,
+                    actionIndex: n.actionIndex,
+                    scrollNodeIndex: hit.scrollNodeIndex)
+            }
             return hit
         }
         i -= 1
@@ -643,10 +921,7 @@ public func scrollNodeByPx(
         return false
     }
     &tree.nodes[scrollIdx].scrollOffsetY = next
-    &tree.ephemeral[tree.nodes[scrollIdx].identity] = EphemeralState(
-        scrollOffsetY: next,
-        hoverProgress: tree.nodes[scrollIdx].hoverProgress,
-        focused: tree.nodes[scrollIdx].focused)
+    syncNodeEphemeral(tree: &tree, nodeIdx: scrollIdx)
     let rootIdx = tree.rootIdx
     updatePaintGeometry(
         tree: &tree,
@@ -881,6 +1156,296 @@ public func stepTransitions(tree: inout RetainedTree, dtMs: Float): Bool {
     return active
 }
 
+// Persists a node's live ephemeral state into `tree.ephemeral`.
+public func syncNodeEphemeral(tree: inout RetainedTree, nodeIdx: Int): Void {
+    if nodeIdx < 0 || nodeIdx >= tree.nodes.count { return }
+    let n = tree.nodes[nodeIdx]
+    &tree.ephemeral[n.identity] = EphemeralState(
+        scrollOffsetY: n.scrollOffsetY,
+        hoverProgress: n.hoverProgress,
+        focused: n.focused,
+        caretByte: n.caretByte,
+        selectionAnchor: n.selectionAnchor,
+        imePreedit: n.imePreedit,
+        imePreeditCursor: n.imePreeditCursor)
+}
+
+// Moves keyboard focus to `nodeIdx` (or clears focus when `nodeIdx < 0`).
+public func setFocus(tree: inout RetainedTree, nodeIdx: Int): Bool {
+    let prev = tree.focusedNode
+    if prev == nodeIdx { return false }
+    if prev >= 0 && prev < tree.nodes.count {
+        &tree.nodes[prev].focused = false
+        &tree.nodes[prev].imePreedit = ""
+        &tree.nodes[prev].imePreeditCursor = 0
+        syncNodeEphemeral(tree: &tree, nodeIdx: prev)
+    }
+    if nodeIdx >= 0 && nodeIdx < tree.nodes.count {
+        &tree.nodes[nodeIdx].focused = true
+        &tree.focusedNode = nodeIdx
+        syncNodeEphemeral(tree: &tree, nodeIdx: nodeIdx)
+    } else {
+        &tree.focusedNode = -1
+    }
+    return true
+}
+
+// Maps a logical point `(x, y)` inside a text/TextArea node to the nearest UTF-8 byte index.
+public func hitTestTextByte(
+    tree: RetainedTree,
+    nodeIdx: Int,
+    textSys: inout TextSystem,
+    fonts: FontPalette,
+    dpiScale: Float,
+    x: Float,
+    y: Float): Int {
+    if nodeIdx < 0 || nodeIdx >= tree.nodes.count { return 0 }
+    let n = tree.nodes[nodeIdx]
+    if n.text.count == 0 { return 0 }
+    let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
+    let localX = x - (n.paintRect.x + n.style.flex.padding.left)
+    let localY = y - (n.paintRect.y + n.style.flex.padding.top)
+    if n.wrappedLines.count > 0 {
+        var curY: Float = 0.0
+        var li = 0
+        while li < n.wrappedLines.count {
+            let line = n.wrappedLines[li]
+            if localY < curY + line.height || li == n.wrappedLines.count - 1 {
+                let offset = &textSys.byteIndexForX(
+                    font: font,
+                    fontSizePx: n.style.fontSize,
+                    dpiScale: dpiScale,
+                    text: line.text,
+                    targetX: localX)
+                let res = line.startByte + offset
+                return if res > n.text.count { n.text.count } else { res }
+            }
+            curY = curY + line.height
+            li += 1
+        }
+        return n.text.count
+    }
+    return &textSys.byteIndexForX(
+        font: font,
+        fontSizePx: n.style.fontSize,
+        dpiScale: dpiScale,
+        text: n.text,
+        targetX: localX)
+}
+
+// Computes the logical caret rectangle for IME candidate positioning and caret rendering.
+public func caretLogicalRect(
+    tree: RetainedTree,
+    nodeIdx: Int,
+    textSys: inout TextSystem,
+    fonts: FontPalette,
+    dpiScale: Float): Rect {
+    if nodeIdx < 0 || nodeIdx >= tree.nodes.count { return unclippedRect() }
+    let n = tree.nodes[nodeIdx]
+    let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
+    let baseX = n.paintRect.x + n.style.flex.padding.left
+    let baseY = n.paintRect.y + n.style.flex.padding.top
+    let lineH = n.style.fontSize * n.style.lineHeight
+    let caretInDisplay = n.caretByte + n.imePreeditCursor
+    if n.wrappedLines.count == 0 || (n.text.count == 0 && n.imePreedit.count == 0) {
+        return Rect(x: baseX, y: baseY, width: 1.5, height: lineH)
+    }
+    var curY = baseY
+    var li = 0
+    while li < n.wrappedLines.count {
+        let line = n.wrappedLines[li]
+        let isLast = li == n.wrappedLines.count - 1
+        if caretInDisplay <= line.endByte || isLast {
+            var localByte = caretInDisplay - line.startByte
+            if localByte < 0 { localByte = 0 }
+            if localByte > line.text.count { localByte = line.text.count }
+            let cx = &textSys.xForByteIndex(
+                font: font,
+                fontSizePx: n.style.fontSize,
+                dpiScale: dpiScale,
+                text: line.text,
+                byteIndex: localByte)
+            return Rect(x: baseX + cx, y: curY, width: 1.5, height: line.height)
+        }
+        curY = curY + line.height
+        li += 1
+    }
+    return Rect(x: baseX, y: baseY, width: 1.5, height: lineH)
+}
+
+func paintSelectionHighlight(
+    textSys: inout TextSystem,
+    fonts: FontPalette,
+    scene: inout Scene,
+    dpiScale: Float,
+    n: RetainedNode,
+    line: WrappedLine,
+    tx: Float,
+    ty: Float,
+    clip: Rect): Void {
+    if n.selectionAnchor < 0 || n.selectionAnchor == n.caretByte { return }
+    let selStart = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+    let selEnd = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+    if selEnd <= line.startByte || selStart >= line.endByte { return }
+    let localS = if selStart > line.startByte { selStart - line.startByte } else { 0 }
+    let localE = if selEnd < line.endByte { selEnd - line.startByte } else { line.text.count }
+    if localE <= localS { return }
+    let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
+    let x0 = &textSys.xForByteIndex(font: font, fontSizePx: n.style.fontSize, dpiScale: dpiScale, text: line.text, byteIndex: localS)
+    let x1 = &textSys.xForByteIndex(font: font, fontSizePx: n.style.fontSize, dpiScale: dpiScale, text: line.text, byteIndex: localE)
+    if x1 > x0 {
+        &scene.pushLogicalQuad(
+            quad: Quad(
+                bounds: Rect(x: tx + x0, y: ty, width: x1 - x0, height: line.height),
+                clip: clip,
+                background: colorRgba8(r: 59, g: 130, b: 246, a: 95),
+                borderColor: colorTransparent(),
+                cornerRadii: uniformCorners(radius: 3.0),
+                borderWidths: zeroEdges()),
+            dpiScale: dpiScale)
+    }
+}
+
+func paintRichTextNode(
+    n: RetainedNode,
+    style: ResolvedStyle,
+    rect: Rect,
+    clip: Rect,
+    window: borrowing Window,
+    textSys: inout TextSystem,
+    fonts: FontPalette,
+    scene: inout Scene,
+    dpiScale: Float): Void {
+    let baseX = rect.x + style.flex.padding.left
+    let baseY = rect.y + style.flex.padding.top
+    let maxW = maxFloat(a: 20.0, b: rect.width - style.flex.padding.left - style.flex.padding.right)
+    let lineH = style.fontSize * style.lineHeight
+    var penX = baseX
+    var penY = baseY
+    let textClip = intersectClipRect(a: clip, b: rect)
+
+    var si = 0
+    while si < n.spans.count {
+        let span = n.spans[si]
+        let spanColor = span.color ?? style.textColor
+        let spanWeight = span.fontWeight ?? style.fontWeight
+        let spanFamily = span.fontFamily ?? style.fontFamily
+        let font = fonts.resolve(family: spanFamily, weight: spanWeight)
+
+        // Split span text on explicit newlines first, then soft-wrap against remaining line width.
+        var segStart = 0
+        var idx = 0
+        while idx <= span.text.count {
+            if idx == span.text.count || span.text[idx] == 10 {
+                let seg = sliceUtf8(text: span.text, startByte: segStart, endByte: idx)
+                if seg.count > 0 {
+                    let remW = maxW - (penX - baseX)
+                    let segSize = match &textSys.measureLine(font: font, fontSizePx: style.fontSize, dpiScale: dpiScale, text: seg) {
+                        .Ok(sz) => sz,
+                        .Err(_) => Size(width: (seg.count as Float) * style.fontSize * 0.58, height: lineH),
+                    }
+                    if segSize.width <= remW || (penX - baseX) <= 1.0 {
+                        let subLines = &textSys.wrapText(
+                            font: font,
+                            fontSizePx: style.fontSize,
+                            dpiScale: dpiScale,
+                            text: seg,
+                            maxWidth: maxW,
+                            lineHeightMult: style.lineHeight)
+                        var li = 0
+                        while li < subLines.count {
+                            let sl = subLines[li]
+                            if li > 0 {
+                                penX = baseX
+                                penY = penY + lineH
+                            }
+                            match span.background {
+                                .Some(bg) => {
+                                    &scene.pushLogicalQuad(
+                                        quad: Quad(
+                                            bounds: Rect(x: penX - 3.0, y: penY - 1.0, width: sl.width + 6.0, height: sl.height),
+                                            clip: textClip,
+                                            background: bg,
+                                            borderColor: colorTransparent(),
+                                            cornerRadii: uniformCorners(radius: 4.0),
+                                            borderWidths: zeroEdges()),
+                                        dpiScale: dpiScale)
+                                },
+                                .None => {},
+                            }
+                            let _d = &textSys.drawLine(
+                                window: window,
+                                scene: &scene,
+                                font: font,
+                                fontSizePx: style.fontSize,
+                                dpiScale: dpiScale,
+                                x: penX,
+                                y: penY,
+                                text: sl.text,
+                                color: spanColor,
+                                clip: textClip)
+                            penX = penX + sl.width
+                            li += 1
+                        }
+                    } else {
+                        penX = baseX
+                        penY = penY + lineH
+                        let subLines = &textSys.wrapText(
+                            font: font,
+                            fontSizePx: style.fontSize,
+                            dpiScale: dpiScale,
+                            text: seg,
+                            maxWidth: maxW,
+                            lineHeightMult: style.lineHeight)
+                        var li = 0
+                        while li < subLines.count {
+                            let sl = subLines[li]
+                            if li > 0 {
+                                penX = baseX
+                                penY = penY + lineH
+                            }
+                            match span.background {
+                                .Some(bg) => {
+                                    &scene.pushLogicalQuad(
+                                        quad: Quad(
+                                            bounds: Rect(x: penX - 3.0, y: penY - 1.0, width: sl.width + 6.0, height: sl.height),
+                                            clip: textClip,
+                                            background: bg,
+                                            borderColor: colorTransparent(),
+                                            cornerRadii: uniformCorners(radius: 4.0),
+                                            borderWidths: zeroEdges()),
+                                        dpiScale: dpiScale)
+                                },
+                                .None => {},
+                            }
+                            let _d = &textSys.drawLine(
+                                window: window,
+                                scene: &scene,
+                                font: font,
+                                fontSizePx: style.fontSize,
+                                dpiScale: dpiScale,
+                                x: penX,
+                                y: penY,
+                                text: sl.text,
+                                color: spanColor,
+                                clip: textClip)
+                            penX = penX + sl.width
+                            li += 1
+                        }
+                    }
+                }
+                if idx < span.text.count && span.text[idx] == 10 {
+                    penX = baseX
+                    penY = penY + lineH
+                }
+                segStart = idx + 1
+            }
+            idx += 1
+        }
+        si += 1
+    }
+}
+
 func paintNode(
     tree: RetainedTree,
     nodeIdx: Int,
@@ -916,35 +1481,174 @@ func paintNode(
             dpiScale: dpiScale)
     }
 
-    if (style.hasBackground || style.borderWidth > 0.0) && rect.width > 0.0 && rect.height > 0.0 {
+    let borderColor = if n.isTextArea && n.focused {
+        colorRgb8(r: 96, g: 165, b: 250)
+    } else {
+        style.borderColor
+    }
+    let borderWidth = if n.isTextArea && n.focused {
+        maxFloat(a: 1.5, b: style.borderWidth)
+    } else {
+        style.borderWidth
+    }
+
+    if (style.hasBackground || borderWidth > 0.0) && rect.width > 0.0 && rect.height > 0.0 {
         &scene.pushLogicalQuad(
             quad: Quad(
                 bounds: rect,
                 clip: clip,
                 background: style.background,
-                borderColor: style.borderColor,
+                borderColor: borderColor,
                 cornerRadii: style.cornerRadii,
-                borderWidths: uniformEdges(width: style.borderWidth)),
+                borderWidths: uniformEdges(width: borderWidth)),
             dpiScale: dpiScale)
     }
 
-    if n.isText && n.text.count > 0 {
-        let font = fonts.forWeight(weight: style.fontWeight)
+    if n.isRichText && n.spans.count > 0 {
+        paintRichTextNode(
+            n: n,
+            style: style,
+            rect: rect,
+            clip: clip,
+            window: window,
+            textSys: &textSys,
+            fonts: fonts,
+            scene: &scene,
+            dpiScale: dpiScale)
+    } else if n.isTextArea {
+        let font = fonts.resolve(family: style.fontFamily, weight: style.fontWeight)
         let tx = rect.x + style.flex.padding.left
         let ty = rect.y + style.flex.padding.top
-        let _drawRes = &textSys.drawLine(
-            window: window,
-            scene: &scene,
-            font: font,
-            fontSizePx: style.fontSize,
-            dpiScale: dpiScale,
-            x: tx,
-            y: ty,
-            text: n.text,
-            color: style.textColor,
-            clip: clip)
+        let textClip = intersectClipRect(a: clip, b: rect)
+        let showPlaceholder = n.text.count == 0 && n.imePreedit.count == 0
+        let drawColor = if showPlaceholder {
+            colorRgb8(r: 100, g: 116, b: 139)
+        } else {
+            style.textColor
+        }
+        var curY = ty
+        var li = 0
+        while li < n.wrappedLines.count {
+            let wl = n.wrappedLines[li]
+            if !showPlaceholder {
+                paintSelectionHighlight(
+                    textSys: &textSys,
+                    fonts: fonts,
+                    scene: &scene,
+                    dpiScale: dpiScale,
+                    n: n,
+                    line: wl,
+                    tx: tx,
+                    ty: curY,
+                    clip: textClip)
+            }
+            if wl.text.count > 0 {
+                let _drawRes = &textSys.drawLine(
+                    window: window,
+                    scene: &scene,
+                    font: font,
+                    fontSizePx: style.fontSize,
+                    dpiScale: dpiScale,
+                    x: tx,
+                    y: curY,
+                    text: wl.text,
+                    color: drawColor,
+                    clip: textClip)
+            }
+            // Underline IME preedit segment if present on this line.
+            if n.imePreedit.count > 0 {
+                let preS = n.caretByte
+                let preE = n.caretByte + n.imePreedit.count
+                if preE > wl.startByte && preS < wl.endByte {
+                    let ls = if preS > wl.startByte { preS - wl.startByte } else { 0 }
+                    let le = if preE < wl.endByte { preE - wl.startByte } else { wl.text.count }
+                    let ux0 = &textSys.xForByteIndex(font: font, fontSizePx: style.fontSize, dpiScale: dpiScale, text: wl.text, byteIndex: ls)
+                    let ux1 = &textSys.xForByteIndex(font: font, fontSizePx: style.fontSize, dpiScale: dpiScale, text: wl.text, byteIndex: le)
+                    if ux1 > ux0 {
+                        &scene.pushLogicalQuad(
+                            quad: Quad(
+                                bounds: Rect(x: tx + ux0, y: curY + wl.height - 2.0, width: ux1 - ux0, height: 1.5),
+                                clip: textClip,
+                                background: colorRgb8(r: 96, g: 165, b: 250),
+                                borderColor: colorTransparent(),
+                                cornerRadii: zeroCorners(),
+                                borderWidths: zeroEdges()),
+                            dpiScale: dpiScale)
+                    }
+                }
+            }
+            curY = curY + wl.height
+            li += 1
+        }
+        if n.focused {
+            let cr = caretLogicalRect(
+                tree: tree,
+                nodeIdx: nodeIdx,
+                textSys: &textSys,
+                fonts: fonts,
+                dpiScale: dpiScale)
+            &scene.pushLogicalQuad(
+                quad: Quad(
+                    bounds: Rect(x: cr.x, y: cr.y + 1.0, width: 1.75, height: maxFloat(a: 14.0, b: cr.height - 3.0)),
+                    clip: textClip,
+                    background: colorRgb8(r: 147, g: 197, b: 253),
+                    borderColor: colorTransparent(),
+                    cornerRadii: uniformCorners(radius: 0.75),
+                    borderWidths: zeroEdges()),
+                dpiScale: dpiScale)
+        }
+    } else if n.isText && n.text.count > 0 {
+        let font = fonts.resolve(family: style.fontFamily, weight: style.fontWeight)
+        let tx = rect.x + style.flex.padding.left
+        let ty = rect.y + style.flex.padding.top
+        if style.wrap && n.wrappedLines.count > 0 {
+            var curY = ty
+            var li = 0
+            while li < n.wrappedLines.count {
+                let wl = n.wrappedLines[li]
+                if n.isSelectable {
+                    paintSelectionHighlight(
+                        textSys: &textSys,
+                        fonts: fonts,
+                        scene: &scene,
+                        dpiScale: dpiScale,
+                        n: n,
+                        line: wl,
+                        tx: tx,
+                        ty: curY,
+                        clip: clip)
+                }
+                if wl.text.count > 0 {
+                    let _drawRes = &textSys.drawLine(
+                        window: window,
+                        scene: &scene,
+                        font: font,
+                        fontSizePx: style.fontSize,
+                        dpiScale: dpiScale,
+                        x: tx,
+                        y: curY,
+                        text: wl.text,
+                        color: style.textColor,
+                        clip: clip)
+                }
+                curY = curY + wl.height
+                li += 1
+            }
+        } else {
+            let _drawRes = &textSys.drawLine(
+                window: window,
+                scene: &scene,
+                font: font,
+                fontSizePx: style.fontSize,
+                dpiScale: dpiScale,
+                x: tx,
+                y: ty,
+                text: n.text,
+                color: style.textColor,
+                clip: clip)
+        }
     } else if n.isButton && n.text.count > 0 {
-        let font = fonts.forWeight(weight: style.fontWeight)
+        let font = fonts.resolve(family: style.fontFamily, weight: style.fontWeight)
         let tx = rect.x + style.flex.padding.left
         let ty = rect.y + style.flex.padding.top
         let textClip = intersectClipRect(a: clip, b: rect)

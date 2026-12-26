@@ -5,7 +5,7 @@ Run these commands from the repository root. For language usage, see the
 
 ## Source-build prerequisites
 
-Make CMake 3.20+, Ninja, Git, a C++20 host compiler, and an **LLVM 22.1.8
+Make CMake 3.20+, Ninja, Git, a C++20 host compiler, and an **LLVM 23.1.8
 development SDK** available on the build host. You can set them up yourself
 or explicitly ask an agent to [provision them](#dependency-policy) on the
 machine or VM where the build will run.
@@ -19,8 +19,8 @@ machine or VM where the build will run.
 Intel and universal macOS builds are not supported. The `System` file bindings use
 the native ARM64 filesystem ABI.
 
-On Windows, use the full `clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz`
-or `clang+llvm-22.1.8-aarch64-pc-windows-msvc.tar.xz` archive, not the
+On Windows, use the full `clang+llvm-23.1.8-x86_64-pc-windows-msvc.tar.xz`
+or `clang+llvm-23.1.8-aarch64-pc-windows-msvc.tar.xz` archive, not the
 tool-only installer. LLVM/LLD libraries must use the static MSVC runtime
 (`/MT`), and the DIA SDK must include libraries for the target architecture.
 Build from an x64- or ARM64-targeting Visual Studio Developer shell.
@@ -46,11 +46,12 @@ that the agent cannot grant, such as an interactive elevation or license
 prompt. Do not silently substitute a different SDK version or a tool-only
 distribution.
 
-CMake may acquire pinned project dependencies as needed: LibXml2 2.14.5
-on Windows, GoogleTest 1.15.2 for unit tests, miniz 3.1.0 for the
-optional [Compression](impl/compression.md) module, and `sokol` (pinned commit)
-for the optional [UI](impl/ui.md) module (`-DJOYEER_BUILD_UI=ON`, Windows in
-M0). First-time dependency population requires network access.
+CMake may acquire pinned project dependencies as needed: LibXml2 2.14.5,
+zlib 1.3.1, and zstd 1.5.7 on Windows, GoogleTest 1.15.2 for unit tests,
+miniz 3.1.0 for the optional [Compression](impl/compression.md) module, and
+`sokol` (pinned commit) for the optional [UI](impl/ui.md) module
+(`-DJOYEER_BUILD_UI=ON`). First-time dependency population requires network
+access.
 
 Python is not required for source builds or compiled programs. The optional
 installer and full-platform validator below require Python 3.9+.
@@ -182,7 +183,7 @@ the checkout of the commit being validated:
 python3 scripts/validate-macos.py --llvm-root "$(brew --prefix llvm)" --sdk macosx26.5
 ```
 
-Use your installed LLVM 22.1.8 SDK path if it is not managed by Homebrew;
+Use your installed LLVM 23.1.8 SDK path if it is not managed by Homebrew;
 `--lld-dir` can select an existing separate LLD CMake package. Use
 `--sdk macosx` if the active SDK is compatible. The script runs the focused
 native-link tests, the full Debug and Release validator, the focused Fern

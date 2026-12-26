@@ -52,6 +52,48 @@ public struct Modifiers {
     public let meta: Bool
 }
 
+public let keyBackspace: UInt32 = 8
+public let keyTab: UInt32 = 9
+public let keyEnter: UInt32 = 13
+public let keyEscape: UInt32 = 27
+public let keySpace: UInt32 = 32
+public let keyPageUp: UInt32 = 33
+public let keyPageDown: UInt32 = 34
+public let keyEnd: UInt32 = 35
+public let keyHome: UInt32 = 36
+public let keyLeft: UInt32 = 37
+public let keyUp: UInt32 = 38
+public let keyRight: UInt32 = 39
+public let keyDown: UInt32 = 40
+public let keyDelete: UInt32 = 46
+public let keyA: UInt32 = 65
+public let keyC: UInt32 = 67
+public let keyV: UInt32 = 86
+public let keyX: UInt32 = 88
+public let keyZ: UInt32 = 90
+
+public enum CursorKind {
+    Default,
+    Pointer,
+    IBeam,
+}
+
+extension CursorKind: Equatable {}
+
+public func clipboardRead(): Result<String, WindowError> {
+    return match UI.PlatformHAL.clipboardRead() {
+        .Ok(s) => .Ok(s),
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
+public func clipboardWrite(text: String): Result<Void, WindowError> {
+    return match UI.PlatformHAL.clipboardWrite(text: text) {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
 public enum MouseButton {
     Left,
     Right,
@@ -87,6 +129,8 @@ public enum WindowEvent {
     AppLifecycle(state: AppLifecycleState, timestampNs: UInt64),
     KeyboardInsetsChanged(bottomInset: Float, durationMs: Float, timestampNs: UInt64),
     SafeAreaChanged(timestampNs: UInt64),
+    ImePreedit(byteLength: UInt32, cursorByte: UInt32, timestampNs: UInt64),
+    ImeCommit(byteLength: UInt32, timestampNs: UInt64),
 }
 
 private func decodeModifiers(bits: UInt32): Modifiers {
@@ -138,6 +182,8 @@ private func decodeWindowEvent(raw: UI.PlatformHAL.HalRawEvent): WindowEvent? {
         17 => .Some(.AppLifecycle(state: decodeLifecycleState(code: raw.a), timestampNs: raw.timestampNs)),
         18 => .Some(.KeyboardInsetsChanged(bottomInset: raw.x, durationMs: raw.y, timestampNs: raw.timestampNs)),
         19 => .Some(.SafeAreaChanged(timestampNs: raw.timestampNs)),
+        20 => .Some(.ImePreedit(byteLength: raw.a, cursorByte: raw.b, timestampNs: raw.timestampNs)),
+        21 => .Some(.ImeCommit(byteLength: raw.a, timestampNs: raw.timestampNs)),
         _ => nil,
     }
 }
@@ -215,6 +261,39 @@ public struct Window {
     public func pollCompletedTask(): Result<Int?, WindowError> {
         return match self.native.pollCompletedTask() {
             .Ok(id) => .Ok(id),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func setImeRect(rect: Rect): Result<Void, WindowError> {
+        return match self.native.setImeRect(x: rect.x, y: rect.y, width: rect.width, height: rect.height) {
+            .Ok(()) => .Ok(()),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func imePreeditText(): Result<String, WindowError> {
+        return match self.native.imeText(kind: UI.PlatformHAL.imeTextPreedit) {
+            .Ok(s) => .Ok(s),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func imeCommitText(): Result<String, WindowError> {
+        return match self.native.imeText(kind: UI.PlatformHAL.imeTextCommit) {
+            .Ok(s) => .Ok(s),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func setCursor(kind: CursorKind): Result<Void, WindowError> {
+        let code = match kind {
+            .Default => UI.PlatformHAL.cursorDefault,
+            .Pointer => UI.PlatformHAL.cursorPointer,
+            .IBeam => UI.PlatformHAL.cursorIBeam,
+        }
+        return match self.native.setCursor(kind: code) {
+            .Ok(()) => .Ok(()),
             .Err(err) => .Err(mapHalError(error: err)),
         }
     }

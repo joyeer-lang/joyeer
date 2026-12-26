@@ -2,7 +2,9 @@
 
 public enum ElementKind<A: Copyable> {
     Box,
-    Text(content: String),
+    Text(content: String, selectable: Bool),
+    RichText(spans: [TextSpan]),
+    TextArea(value: String, placeholder: String, onChange: ((String): A)?, onSubmit: A?),
     Button(label: String, onClick: A?),
     Checkbox(label: String, checked: Bool, onToggle: A?),
     ScrollView,
@@ -66,15 +68,80 @@ public func HStack<A: Copyable>(
         children: children)
 }
 
-// Single-line text leaf measured by DirectWrite during Flexbox layout.
+// Single-line (or wrapped when `.Wrap(true)` is set) text leaf measured by the native text engine.
 public func Text<A: Copyable>(
     value: String,
     styles: [Style] = [],
+    selectable: Bool = false,
     key: String? = nil): Element<A> {
     return Element(
         key: key,
-        kind: .Text(content: value),
+        kind: .Text(content: value, selectable: selectable),
         styles: styles,
+        onClick: nil,
+        children: [])
+}
+
+// Multi-line wrapped paragraph text (selectable by default for copying messages/code).
+public func Paragraph<A: Copyable>(
+    value: String,
+    styles: [Style] = [],
+    selectable: Bool = true,
+    key: String? = nil): Element<A> {
+    var combined: [Style] = [.Wrap(true)]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .Text(content: value, selectable: selectable),
+        styles: combined,
+        onClick: nil,
+        children: [])
+}
+
+// Multi-span styled text (inline code, syntax highlighting, diff tokens) with word/CJK wrapping.
+public func RichText<A: Copyable>(
+    spans: [TextSpan],
+    styles: [Style] = [],
+    key: String? = nil): Element<A> {
+    var combined: [Style] = [.Wrap(true)]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .RichText(spans: spans),
+        styles: combined,
+        onClick: nil,
+        children: [])
+}
+
+// Multi-line editable text input with retained caret, selection, IME preedit, and clipboard support.
+public func TextArea<A: Copyable>(
+    value: String,
+    placeholder: String = "",
+    onChange: ((String): A)? = nil,
+    onSubmit: A? = nil,
+    styles: [Style] = [],
+    key: String? = nil): Element<A> {
+    var combined: [Style] = [
+        .Wrap(true),
+        .PaddingXY(horizontal: 12.0, vertical: 10.0),
+        .CornerRadius(10.0),
+        .Background(colorRgb8(r: 20, g: 24, b: 34)),
+        .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 28)),
+        .Color(colorRgb8(r: 241, g: 245, b: 249)),
+        .FontSize(14.0),
+        .MinHeight(.Px(44.0)),
+    ]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .TextArea(value: value, placeholder: placeholder, onChange: onChange, onSubmit: onSubmit),
+        styles: combined,
         onClick: nil,
         children: [])
 }
@@ -227,7 +294,16 @@ public func mapAction<A: Copyable, B: Copyable>(
     transform: (A): B): Element<B> {
     let mappedKind: ElementKind<B> = match element.kind {
         .Box => .Box,
-        .Text(content: c) => .Text(content: c),
+        .Text(content: c, selectable: sel) => .Text(content: c, selectable: sel),
+        .RichText(spans: sp) => .RichText(spans: sp),
+        .TextArea(value: v, placeholder: ph, onChange: _, onSubmit: opt) => .TextArea(
+            value: v,
+            placeholder: ph,
+            onChange: nil,
+            onSubmit: match opt {
+                .Some(a) => .Some(transform(a)),
+                .None => nil,
+            }),
         .Button(label: l, onClick: opt) => .Button(
             label: l,
             onClick: match opt {

@@ -1,0 +1,306 @@
+import UI
+
+func galleryTile(
+    title: String,
+    desc: String,
+    tag: String,
+    target: GalleryPage,
+    tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.View(
+        styles: [
+            .FlexDirection(.Column),
+            .Gap(8.0),
+            .FlexGrow(1.0),
+            .Padding(16.0),
+            .CornerRadius(12.0),
+            .Background(tc.surfaceBg),
+            .Border(width: 1.0, color: tc.border),
+            .Transition(ms: 120),
+            .Hover([.Background(UI.colorRgb8(r: 34, g: 43, b: 62))]),
+        ],
+        onClick: .Some(.SelectPage(target))) {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            UI.Text(
+                value: title,
+                styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.Spacer()
+            UI.Badge(
+                label: tag,
+                background: UI.colorRgba8(r: 255, g: 255, b: 255, a: 18),
+                color: tc.textSecondary)
+        }
+        UI.Paragraph(
+            value: desc,
+            styles: [.FontSize(12.5), .LineHeight(1.45), .Color(tc.textMuted)],
+            selectable: false)
+    }
+}
+
+func viewHomePage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        // Hero Banner
+        UI.VStack(
+            gap: 10.0,
+            styles: [
+                .Padding(22.0),
+                .CornerRadius(14.0),
+                .Background(tc.surfaceBg),
+                .Border(width: 1.0, color: tc.border),
+                .Shadow(blur: 20.0, offsetY: 8.0, color: UI.colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.35)),
+            ]) {
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Text(
+                    value: "Joyeer UI Gallery",
+                    styles: [.FontSize(26.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+                UI.Badge(label: "Pure Native GPU", background: tc.accent, color: UI.colorRgb8(r: 255, g: 255, b: 255))
+            }
+            UI.Paragraph(
+                value: "Interactive catalog of Joyeer's declarative, value-semantic, GPU-rendered UI controls, Flexbox layout engine, native text & IME pipeline, and zero-ARC async architecture.",
+                styles: [.FontSize(14.0), .LineHeight(1.5), .Color(tc.textSecondary)])
+            UI.HStack(gap: 10.0) {
+                UI.Button(
+                    label: "Explore Buttons",
+                    onClick: .SelectPage(.Buttons),
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+                UI.Button(
+                    label: "Try TextArea & IME",
+                    onClick: .SelectPage(.TextInput),
+                    styles: [.Background(UI.colorRgb8(r: 42, g: 52, b: 72)), .Hover([.Background(UI.colorRgb8(r: 56, g: 68, b: 92))])])
+                UI.Button(
+                    label: "Async Streaming",
+                    onClick: .SelectPage(.Streaming),
+                    styles: [.Background(UI.colorRgb8(r: 42, g: 52, b: 72)), .Hover([.Background(UI.colorRgb8(r: 56, g: 68, b: 92))])])
+            }
+        }
+
+        UI.Text(
+            value: "CONTROLS & CAPABILITIES",
+            styles: [.FontSize(11.5), .FontWeight(.SemiBold), .Color(tc.textMuted)])
+
+        UI.HStack(gap: 12.0) {
+            galleryTile(
+                title: "Buttons & Badges",
+                desc: "Primary, secondary, and destructive buttons with 120fps hover transitions and pill badges.",
+                tag: "Input",
+                target: .Buttons,
+                tc: tc)
+            galleryTile(
+                title: "Checkboxes",
+                desc: "Retained hover transitions, grouped boolean toggles, and select-all actions.",
+                tag: "Input",
+                target: .Checkboxes,
+                tc: tc)
+            galleryTile(
+                title: "Text & IME Input",
+                desc: "Multi-line TextArea with caret, drag selection, clipboard shortcuts, and native IME.",
+                tag: "Input",
+                target: .TextInput,
+                tc: tc)
+        }
+
+        UI.HStack(gap: 12.0) {
+            galleryTile(
+                title: "Typography & RichText",
+                desc: "Sans/Mono fonts, weights, mixed Latin & CJK wrapping, and multi-span RichText.",
+                tag: "Text",
+                target: .Typography,
+                tc: tc)
+            galleryTile(
+                title: "Surfaces & Shadows",
+                desc: "SDF rounded Quads, borders, analytical drop Shadows, and live theme switching.",
+                tag: "GPU",
+                target: .Surfaces,
+                tc: tc)
+            galleryTile(
+                title: "Flexbox Layout",
+                desc: "Pure-Joyeer SoA Flexbox playground for direction, justify, gap, and flexGrow.",
+                tag: "Layout",
+                target: .Flexbox,
+                tc: tc)
+        }
+
+        UI.HStack(gap: 12.0) {
+            galleryTile(
+                title: "ScrollView & Todo",
+                desc: "Clipped ScrollView with retained scroll offset, keyed reconciliation, and @collect.",
+                tag: "Lists",
+                target: .ScrollLists,
+                tc: tc)
+            galleryTile(
+                title: "Async File Viewer",
+                desc: "Background file reads via spawn + System.readFileUtf8 + TaskReply without blocking UI.",
+                tag: "Async",
+                target: .AsyncFiles,
+                tc: tc)
+            galleryTile(
+                title: "Streaming & mapAction",
+                desc: "Incremental StreamSender token updates and TEA sub-component composition.",
+                tag: "TEA",
+                target: .Streaming,
+                tc: tc)
+        }
+    }
+}
+
+func viewButtonsPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Buttons & Badges",
+            subtitle: "Interactive buttons with retained 120fps hover transitions, custom styles, and status pill badges.",
+            apiTag: "UI.Button · UI.Badge",
+            tc: tc)
+
+        UI.Card(gap: 14.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(
+                value: "Interactive Counter & Variants",
+                styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Button(
+                    label: "Primary (+1)",
+                    onClick: .ButtonClicked(label: "Primary (+1)", delta: 1),
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+                UI.Button(
+                    label: "Boost (+5)",
+                    onClick: .ButtonClicked(label: "Boost (+5)", delta: 5),
+                    styles: [
+                        .Background(UI.colorRgb8(r: 22, g: 128, b: 84)),
+                        .Hover([.Background(UI.colorRgb8(r: 30, g: 158, b: 104))]),
+                    ])
+                UI.Button(
+                    label: "Decrement (-1)",
+                    onClick: .ButtonClicked(label: "Decrement (-1)", delta: -1),
+                    styles: [
+                        .Background(UI.colorRgb8(r: 51, g: 65, b: 85)),
+                        .Hover([.Background(UI.colorRgb8(r: 71, g: 85, b: 105))]),
+                    ])
+                UI.Button(
+                    label: "Reset",
+                    onClick: .ResetClicks,
+                    styles: [
+                        .Background(UI.colorRgb8(r: 153, g: 42, b: 48)),
+                        .Hover([.Background(UI.colorRgb8(r: 185, g: 52, b: 60))]),
+                    ])
+            }
+            UI.HStack(gap: 12.0, styles: [.Align(.Center)]) {
+                UI.Text(
+                    value: "Total Count: \(state.clickCount)",
+                    styles: [.FontSize(15.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+                UI.Text(
+                    value: "Last clicked: \(state.lastButtonClicked)",
+                    styles: [.FontSize(13.0), .Color(tc.textMuted)])
+            }
+        }
+
+        UI.Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(
+                value: "Status Badges",
+                styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.HStack(gap: 10.0) {
+                UI.Badge(label: "INFO", background: UI.colorRgba8(r: 56, g: 189, b: 248, a: 36), color: UI.colorRgb8(r: 125, g: 211, b: 252))
+                UI.Badge(label: "PASSED", background: UI.colorRgb8(r: 22, g: 68, b: 48), color: UI.colorRgb8(r: 110, g: 231, b: 183))
+                UI.Badge(label: "WARNING", background: UI.colorRgb8(r: 82, g: 56, b: 22), color: UI.colorRgb8(r: 253, g: 224, b: 71))
+                UI.Badge(label: "ERROR", background: UI.colorRgb8(r: 92, g: 28, b: 34), color: UI.colorRgb8(r: 252, g: 165, b: 165))
+            }
+        }
+
+        codeSnippetCard(
+            code: "UI.Button(\n    label: \"Primary (+1)\",\n    onClick: .ButtonClicked(label: \"Primary\", delta: 1),\n    styles: [.Background(accent), .Transition(ms: 140), .Hover([.Background(hover)])])",
+            tc: tc)
+    }
+}
+
+func viewCheckboxesPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    var enabledCount = 0
+    if state.optHardwareAccel { enabledCount += 1 }
+    if state.optVsync { enabledCount += 1 }
+    if state.optBatchUpload { enabledCount += 1 }
+    if state.optCompactMode { enabledCount += 1 }
+
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Checkboxes & Toggles",
+            subtitle: "Boolean selection controls with smooth hover backgrounds and unidirectional state updates.",
+            apiTag: "UI.Checkbox",
+            tc: tc)
+
+        UI.Card(gap: 10.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Text(
+                    value: "Renderer & Workspace Options (\(enabledCount)/4 enabled)",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                UI.Spacer()
+                UI.Button(
+                    label: if enabledCount == 4 { "Uncheck All" } else { "Check All" },
+                    onClick: .ToggleAllOptions,
+                    styles: [.PaddingXY(horizontal: 10.0, vertical: 5.0), .FontSize(12.0), .Background(tc.accent)])
+            }
+            UI.Divider()
+            UI.Checkbox(label: "Hardware GPU acceleration (Metal / D3D11)", checked: state.optHardwareAccel, onToggle: .ToggleHardwareAccel)
+            UI.Checkbox(label: "VSync frame pacing (120Hz ProMotion)", checked: state.optVsync, onToggle: .ToggleVsync)
+            UI.Checkbox(label: "Coalesced dirty-rect glyph atlas upload", checked: state.optBatchUpload, onToggle: .ToggleBatchUpload)
+            UI.Checkbox(label: "Compact density spacing", checked: state.optCompactMode, onToggle: .ToggleCompactMode)
+        }
+
+        codeSnippetCard(
+            code: "UI.Checkbox(\n    label: \"Hardware GPU acceleration\",\n    checked: state.optHardwareAccel,\n    onToggle: .ToggleHardwareAccel)",
+            tc: tc)
+    }
+}
+
+func viewTextInputPage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 16.0) {
+        pageHeader(
+            title: "Text & IME Input",
+            subtitle: "Multi-line GPU-rendered TextArea with caret, drag selection, Cmd/Ctrl+A/C/V/X clipboard, and native OS IME composition.",
+            apiTag: "UI.TextArea",
+            tc: tc)
+
+        UI.Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(
+                value: "Multi-line Composer",
+                styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            UI.TextArea(
+                value: state.draftText,
+                placeholder: "Type here... (Enter to add note, Shift+Enter for newline, native Chinese/Japanese IME supported)",
+                onChange: makeDraftChanged,
+                onSubmit: .Some(.SubmitDraft),
+                styles: [.MinHeight(.Px(84.0))],
+                key: "gallery-textarea")
+            UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                UI.Text(
+                    value: "\(state.draftText.count) UTF-8 bytes",
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textMuted)])
+                UI.Spacer()
+                UI.Button(
+                    label: "Clear Notes",
+                    onClick: .ClearNotes,
+                    styles: [.Background(UI.colorRgb8(r: 51, g: 65, b: 85)), .Hover([.Background(UI.colorRgb8(r: 71, g: 85, b: 105))])])
+                UI.Button(
+                    label: "Submit Note",
+                    onClick: .SubmitDraft,
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+            }
+        }
+
+        UI.Card(gap: 8.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            UI.Text(
+                value: "Submitted Notes (\(state.submittedNotes.count))",
+                styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            for note in state.submittedNotes {
+                UI.Paragraph(
+                    value: note,
+                    styles: [
+                        .FontSize(13.5),
+                        .Color(tc.textSecondary),
+                        .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                        .CornerRadius(6.0),
+                        .Background(tc.subtleBg),
+                    ])
+            }
+        }
+
+        codeSnippetCard(
+            code: "UI.TextArea(\n    value: state.draftText,\n    placeholder: \"Type here...\",\n    onChange: makeDraftChanged,\n    onSubmit: .Some(.SubmitDraft),\n    key: \"gallery-textarea\")",
+            tc: tc)
+    }
+}

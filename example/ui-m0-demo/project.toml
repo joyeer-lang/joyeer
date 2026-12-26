@@ -1,8 +1,0 @@
-schema-version = 1
-
-[module]
-name = "ui_m0_demo"
-kind = "bin"
-output = "ui-m0-demo"
-sources = ["src/main.joyeer"]
-dependencies = ["UI"]

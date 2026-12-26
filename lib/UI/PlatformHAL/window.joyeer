@@ -31,8 +31,93 @@ private func nativeWindowPollCompletedTask(window: Int): Int
 @c_extern(symbol: "joyeer_ui_monotonic_ns")
 private func nativeMonotonicNs(): UInt64
 
+@c_extern(symbol: "joyeer_ui_window_set_ime_rect")
+private func nativeWindowSetImeRect(window: Int, x: Float, y: Float, width: Float, height: Float): Int32
+
+@c_extern(symbol: "joyeer_ui_window_ime_text", pointer: "outUtf8")
+private func nativeWindowImeText(window: Int, kind: UInt32, outUtf8: inout [UInt8], outCap: Int32): Int32
+
+@c_extern(symbol: "joyeer_ui_window_set_cursor")
+private func nativeWindowSetCursor(window: Int, cursorKind: UInt32): Int32
+
+@c_extern(symbol: "joyeer_ui_clipboard_read", pointer: "outUtf8")
+private func nativeClipboardRead(outUtf8: inout [UInt8], outCap: Int32): Int32
+
+@c_extern(symbol: "joyeer_ui_clipboard_write")
+private func nativeClipboardWrite(text: String): Int32
+
+@c_extern(symbol: "joyeer_string_clone_abi", pointer: "bytes")
+private func cloneUtf8String(output: initializing String, bytes: [UInt8], count: Int): Void
+
+public func utf8StringFromBytes(bytes: [UInt8], count: Int): String {
+    if count <= 0 { return "" }
+    var text: String
+    cloneUtf8String(output: &text, bytes: bytes, count: count)
+    return text
+}
+
+public func sliceUtf8(text: String, startByte: Int, endByte: Int): String {
+    var s = startByte
+    var e = endByte
+    if s < 0 { s = 0 }
+    if e > text.count { e = text.count }
+    if e <= s { return "" }
+    var buf: [UInt8] = []
+    var i = s
+    while i < e {
+        &buf.append(element: text[i])
+        i += 1
+    }
+    return utf8StringFromBytes(bytes: buf, count: buf.count)
+}
+
+public func codepointToUtf8(codepoint: UInt32): String {
+    var buf: [UInt8] = []
+    if codepoint < 0x80 {
+        &buf.append(element: codepoint as UInt8)
+    } else if codepoint < 0x800 {
+        &buf.append(element: (0xC0 | (codepoint >> 6)) as UInt8)
+        &buf.append(element: (0x80 | (codepoint & 0x3F)) as UInt8)
+    } else if codepoint < 0x10000 {
+        &buf.append(element: (0xE0 | (codepoint >> 12)) as UInt8)
+        &buf.append(element: (0x80 | ((codepoint >> 6) & 0x3F)) as UInt8)
+        &buf.append(element: (0x80 | (codepoint & 0x3F)) as UInt8)
+    } else if codepoint <= 0x10FFFF {
+        &buf.append(element: (0xF0 | (codepoint >> 18)) as UInt8)
+        &buf.append(element: (0x80 | ((codepoint >> 12) & 0x3F)) as UInt8)
+        &buf.append(element: (0x80 | ((codepoint >> 6) & 0x3F)) as UInt8)
+        &buf.append(element: (0x80 | (codepoint & 0x3F)) as UInt8)
+    }
+    return utf8StringFromBytes(bytes: buf, count: buf.count)
+}
+
 public func monotonicNanoseconds(): UInt64 {
     return nativeMonotonicNs()
+}
+
+public let imeTextPreedit: UInt32 = 0
+public let imeTextCommit: UInt32 = 1
+
+public let cursorDefault: UInt32 = 0
+public let cursorPointer: UInt32 = 1
+public let cursorIBeam: UInt32 = 2
+
+public func clipboardRead(): Result<String, HalError> {
+    var probe = zeroBuffer(length: 1)
+    let needed = nativeClipboardRead(outUtf8: &probe, outCap: 0)
+    if needed < 0 { return .Err(halErrorFromStatus(status: needed)) }
+    if needed == 0 { return .Ok("") }
+    var buf = zeroBuffer(length: needed as Int)
+    let actual = nativeClipboardRead(outUtf8: &buf, outCap: needed)
+    if actual < 0 { return .Err(halErrorFromStatus(status: actual)) }
+    let n = if actual <= needed { actual as Int } else { needed as Int }
+    return .Ok(utf8StringFromBytes(bytes: buf, count: n))
+}
+
+public func clipboardWrite(text: String): Result<Void, HalError> {
+    let status = nativeClipboardWrite(text: text)
+    if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+    return .Ok(())
 }
 
 public let windowFlagResizable: UInt32 = 1
@@ -221,6 +306,33 @@ public struct NativeWindow {
             return .Ok(nil)
         }
         return .Ok(id)
+    }
+
+    public func setImeRect(x: Float, y: Float, width: Float, height: Float): Result<Void, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowSetImeRect(window: self.handle, x: x, y: y, width: width, height: height)
+        if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(())
+    }
+
+    public func imeText(kind: UInt32): Result<String, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        var probe = zeroBuffer(length: 1)
+        let needed = nativeWindowImeText(window: self.handle, kind: kind, outUtf8: &probe, outCap: 0)
+        if needed < 0 { return .Err(halErrorFromStatus(status: needed)) }
+        if needed == 0 { return .Ok("") }
+        var buf = zeroBuffer(length: needed as Int)
+        let actual = nativeWindowImeText(window: self.handle, kind: kind, outUtf8: &buf, outCap: needed)
+        if actual < 0 { return .Err(halErrorFromStatus(status: actual)) }
+        let n = if actual <= needed { actual as Int } else { needed as Int }
+        return .Ok(utf8StringFromBytes(bytes: buf, count: n))
+    }
+
+    public func setCursor(kind: UInt32): Result<Void, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowSetCursor(window: self.handle, cursorKind: kind)
+        if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(())
     }
 
     public consuming func close(): Void {
