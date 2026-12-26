@@ -1,139 +1,123 @@
 # Joyeer
 
-Joyeer is a **general-purpose programming language for the AI era**.
-AI writes code; humans review it. No GC. Zero-cost abstractions.
-Built to create modern replacements for legacy software.
+**Joyeer** is a general-purpose programming language designed to be **fast,
+lean, and simple**.
 
-## Getting started
+It compiles directly to native code with value semantics, deterministic
+destruction, and no garbage collector — built to create modern, lightweight
+replacements for legacy software.
 
-### Install locally
+> **Status:** Early, active development. The [language specification](specs/README.md)
+> defines the target design; see [implemented features](docs/impl/supported-features.md)
+> for what the compiler supports today. Supported hosts: Windows (x64/ARM64),
+> Linux, and macOS (ARM64).
 
-Follow the [source-build guide](docs/building.md) to build Joyeer, then run the
-[local installer](docs/building.md#local-debug-installation) from this checkout.
+## Why Joyeer
 
-Windows:
+- **High performance** — Compiles directly to native code, with predictable
+  memory layout, zero-cost abstractions, and share-nothing concurrency (`spawn`
+  and bounded channels).
+- **Low memory** — Value semantics by default, deterministic destruction
+  (`deinit`), no garbage collector, and no hidden reference counting or heavy
+  runtime.
+- **Simple** — One clear way to do things. Explicit mutation (`&`) and ownership
+  transfer (`consume`), mandatory parameter labels, strong static types, and
+  `Optional`/`Result` error handling — easy to read and review, whether written
+  by humans or AI.
 
-```powershell
-python .\scripts\install-debug.py
-```
-
-macOS and Linux:
-
-```bash
-python3 scripts/install-debug.py
-```
-
-The installer uses an existing Debug build and requires Python 3.9+ and CMake.
-It installs the compiler, fern when enabled, and the Joyeer agent skill, and
-adds the tools to PATH. **Open a new terminal or restart your IDE afterward.**
-You can then invoke `joyeer` and `fern` directly; no build-directory paths
-are needed.
-
-Using the installed compiler or running compiled programs does not require
-Python or an external LLVM installation. Native linking still needs the
-platform SDK and system libraries, including MSVC Build Tools and a Windows
-SDK on Windows.
-
-### Write your first program
-
-Save this as `hello.joyeer`:
+## A quick taste
 
 ```joyeer
-func add(left: Int, right: Int): Int {
-    return left + right
+struct Account {
+    let owner: String
+    var balance: Int
+}
+
+func deposit(account: inout Account, amount: Int): Result<Int, String> {
+    if amount <= 0 {
+        return .Err("amount must be positive")
+    }
+    &account.balance = account.balance + amount
+    return .Ok(account.balance)
+}
+
+func archive(account: consuming Account): String {
+    return "\(account.owner): \(account.balance)"
 }
 
 func main() {
-    let answer = add(left: 20, right: 22)
-    print(value: answer)
+    var account = Account(owner: "Ada", balance: 100)
+    match deposit(account: &account, amount: 50) {
+        .Ok(balance) => print(value: balance),
+        .Err(message) => print(value: message),
+    }
+    let summary = archive(account: consume account)
+    print(value: summary)
 }
 ```
 
-Check the program without running it:
+## Quick start
 
-```text
-joyeer hello.joyeer
-```
+Prebuilt binaries are not published yet. Build from source and install `joyeer`
+and `fern` locally by following the [building guide](docs/building.md).
 
-Build and run on Windows:
-
-```powershell
-joyeer -o hello.exe hello.joyeer
-if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
-.\hello.exe
-```
-
-On macOS and Linux:
+Create and run a project with `fern`:
 
 ```bash
-joyeer -o hello hello.joyeer && ./hello
-```
-
-The program prints `42`.
-
-### Useful compiler options
-
-| Command | Purpose |
-|---|---|
-| `joyeer -O0 -gfull -o hello.exe hello.joyeer` | Build with debug information |
-| `joyeer -O2 -o hello.exe hello.joyeer` | Build an optimized executable |
-| `joyeer --emit-llvm hello.ll hello.joyeer` | Write LLVM IR for inspection |
-
-Use `hello` instead of `hello.exe` on macOS and Linux. See the
-[compiler command reference](docs/impl/backend.md#2-cli) for more options.
-
-## Local projects with fern
-
-Use `fern` to create, check, build, run, and test projects. Each `project.toml`
-defines one module and owns its sources and dependencies.
-
-PowerShell example, using a new `hello-project` directory:
-
-```powershell
 fern init hello-project --name hello.app
-Set-Location hello-project
-fern check
+cd hello-project
 fern run
 ```
 
-Fern finds `joyeer` beside itself or on `PATH`. Use `--compiler <path>` or
-set `JOYEER_COMPILER` to select a different compiler.
-
-From the module directory:
+Common commands:
 
 | Command | Purpose |
 |---|---|
-| `fern build --release` | Build an optimized executable |
+| `fern check` | Type-check and analyze the project without linking |
+| `fern build --release` | Build an optimized native executable |
 | `fern test` | Build and run test modules |
+| `joyeer -o hello hello.joyeer` | Compile a single source file directly |
 
-For multiple modules, list their directories in `workspace.toml` and pass
-`--workspace workspace.toml`. Add `--module <name>` to select one member.
-See the [module and workspace guide](docs/impl/fern.md) for manifest examples,
-test setup, and output locations.
+See the [fern guide](docs/impl/fern.md) for workspaces and manifests, and the
+[compiler CLI reference](docs/impl/backend.md#2-cli) for compiler flags.
+
+## Examples
+
+- [`joyeer-remote-desktop`](https://github.com/joyeer-lang/joyeer-remote-desktop) —
+  macOS Remote Desktop (RDP) server written in Joyeer
+- [`example/web-server/`](example/web-server/README.md) — concurrent Markdown
+  web server using worker tasks, channels, and TCP networking
+- [`example/ui-gallery/`](example/ui-gallery/README.md) — GPU-rendered desktop
+  UI showcase (`lib/UI/`)
+- [`example/moss-code/`](example/moss-code/project.toml) — native GPU-rendered
+  desktop coding client with Markdown, diffs, and SSE streaming
+- [`example/ui-ios-todo/`](example/ui-ios-todo/README.md) — iOS/iPadOS Todo app
+  sample
+
+See [`example/`](example/README.md) for build notes and status.
 
 ## AI-assisted development
 
-The [Joyeer agent skill](skills/README.md) provides language guidance, command
-examples, and ownership/error-handling conventions for VS Code Copilot,
-Copilot CLI, Claude Code, and Codex. The local installer includes it by
-default. Restart your agent session after installation; see the skill guide
-for discovery and agent-specific setup.
+The [Joyeer agent skill](skills/README.md) provides language guidance, CLI
+workflows, and ownership/error-handling conventions for Copilot, Claude Code,
+and Codex.
 
 ## Documentation
 
 | Topic | Guide |
 |---|---|
+| Implemented language surface | [Supported features](docs/impl/supported-features.md) |
 | Language reference | [Joyeer specification](specs/README.md) |
 | Design philosophy | [Why Joyeer](specs/00-preamble.md) |
 | Memory and ownership | [Memory model](specs/04-memory.md) |
+| Project manager | [Fern guide](docs/impl/fern.md) |
 | Build, install, and troubleshoot | [Building Joyeer](docs/building.md) |
 | All documentation | [Documentation index](docs/README.md) |
 
 ## Contributing
 
-For compiler development, build/test instructions are in the
-[building guide](docs/building.md) and development conventions are in
-[AGENTS.md](AGENTS.md).
+See [Building Joyeer](docs/building.md) for build and validation commands, and
+[AGENTS.md](AGENTS.md) for repository architecture and development conventions.
 
 ## License
 
