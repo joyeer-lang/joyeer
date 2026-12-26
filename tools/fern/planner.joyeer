@@ -1,3 +1,6 @@
+import Foundation
+import System
+
 struct PlannedModule {
     let name: String
     let sources: [String]
@@ -113,12 +116,172 @@ private func planSources(sources: borrowing [String], base: String): Result<[Str
     return .Ok(paths)
 }
 
+@platform(windows)
+private func nativeLibPathDelimiter(): UInt8 { return b';' }
+
+@platform(linux)
+private func nativeLibPathDelimiter(): UInt8 { return b':' }
+
+@platform(macos)
+private func nativeLibPathDelimiter(): UInt8 { return b':' }
+
+@platform(windows)
+private func staticLibraryFilenames(name: String): [String] {
+    return [name + ".lib", "lib" + name + ".lib"]
+}
+
+@platform(linux)
+private func staticLibraryFilenames(name: String): [String] {
+    return ["lib" + name + ".a"]
+}
+
+@platform(macos)
+private func staticLibraryFilenames(name: String): [String] {
+    return ["lib" + name + ".a"]
+}
+
+private func appendUniqueDir(dirs: inout [String], dir: String): Void {
+    if dir.count == 0 { return }
+    for existing in dirs {
+        if existing == dir { return }
+    }
+    &dirs.append(element: dir)
+}
+
+private func appendPathListDirs(dirs: inout [String], value: String, delimiter: UInt8): Void {
+    var start = 0
+    var cursor = 0
+    while cursor <= value.count {
+        if cursor == value.count || value[cursor] == delimiter {
+            if cursor > start {
+                appendUniqueDir(dirs: &dirs, dir: substring(text: value, start: start, end: cursor))
+            }
+            start = cursor + 1
+        }
+        cursor = cursor + 1
+    }
+}
+
+@platform(macos)
+private func appendPackageSearchDirs(dirs: inout [String], pkg: String): Void {
+    appendUniqueDir(dirs: &dirs, dir: "/opt/homebrew/opt/" + pkg + "/lib")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/local/opt/" + pkg + "/lib")
+}
+
+@platform(linux)
+private func appendPackageSearchDirs(dirs: inout [String], pkg: String): Void {
+    appendUniqueDir(dirs: &dirs, dir: "/usr/local/opt/" + pkg + "/lib")
+}
+
+@platform(windows)
+private func appendPackageSearchDirs(dirs: inout [String], pkg: String): Void {
+}
+
+@platform(macos)
+private func appendDefaultStaticSearchDirs(dirs: inout [String]): Void {
+    appendUniqueDir(dirs: &dirs, dir: "/opt/homebrew/lib")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/local/lib")
+    appendUniqueDir(dirs: &dirs, dir: "/opt/local/lib")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/lib")
+}
+
+@platform(linux)
+private func appendDefaultStaticSearchDirs(dirs: inout [String]): Void {
+    appendUniqueDir(dirs: &dirs, dir: "/usr/local/lib")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/lib/x86_64-linux-gnu")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/lib/aarch64-linux-gnu")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/lib64")
+    appendUniqueDir(dirs: &dirs, dir: "/usr/lib")
+}
+
+@platform(windows)
+private func appendDefaultStaticSearchDirs(dirs: inout [String]): Void {
+    match environmentVariable(name: "VCPKG_ROOT") {
+        .Ok(maybeRoot) => match maybeRoot {
+            .Some(root) => {
+                if root.count != 0 {
+                    appendUniqueDir(dirs: &dirs, dir: root + "\\installed\\x64-windows-static\\lib")
+                    appendUniqueDir(dirs: &dirs, dir: root + "\\installed\\arm64-windows-static\\lib")
+                    appendUniqueDir(dirs: &dirs, dir: root + "\\installed\\x64-windows\\lib")
+                    appendUniqueDir(dirs: &dirs, dir: root + "\\installed\\arm64-windows\\lib")
+                }
+            },
+            .None => {},
+        },
+        .Err(_) => {},
+    }
+    match environmentVariable(name: "LIB") {
+        .Ok(maybeLib) => match maybeLib {
+            .Some(lib) => appendPathListDirs(dirs: &dirs, value: lib, delimiter: b';'),
+            .None => {},
+        },
+        .Err(_) => {},
+    }
+}
+
+private func buildStaticSearchDirs(module: borrowing ProjectModule, options: borrowing CliOptions,
+    libName: String): Result<[String], ToolError> {
+    var dirs: [String] = []
+    for dir in options.nativeLibDirs {
+        appendUniqueDir(dirs: &dirs, dir: dir)
+    }
+    match environmentVariable(name: "FERN_NATIVE_LIB_DIRS") {
+        .Ok(maybeEnv) => match maybeEnv {
+            .Some(value) => appendPathListDirs(dirs: &dirs, value: value, delimiter: nativeLibPathDelimiter()),
+            .None => {},
+        },
+        .Err(error) => {
+            return .Err(ToolError(message: "cannot read FERN_NATIVE_LIB_DIRS: " +
+                hostQueryMessage(error: error), pos: -1))
+        },
+    }
+    for rel in module.spec.nativeSearchPaths {
+        let joined = toolJoin(base: module.directory, path: rel)?
+        appendUniqueDir(dirs: &dirs, dir: joined)
+    }
+    for pkg in module.spec.nativePackages {
+        appendPackageSearchDirs(dirs: &dirs, pkg: pkg)
+    }
+    appendPackageSearchDirs(dirs: &dirs, pkg: libName)
+    appendDefaultStaticSearchDirs(dirs: &dirs)
+    return .Ok(dirs)
+}
+
+private func resolveStaticLibrary(module: borrowing ProjectModule, options: borrowing CliOptions,
+    libName: String): Result<String, ToolError> {
+    let searchDirs = buildStaticSearchDirs(module: module, options: options, libName: libName)?
+    let filenames = staticLibraryFilenames(name: libName)
+    for dir in searchDirs {
+        for filename in filenames {
+            let candidate = match joinPath(base: dir, path: filename) {
+                .Ok(path) => path,
+                .Err(_) => { continue },
+            }
+            match canonicalFilePath(path: candidate) {
+                .Ok(resolved) => { return .Ok(resolved) },
+                .Err(_) => {},
+            }
+        }
+    }
+    var searched = ""
+    var idx = 0
+    while idx < searchDirs.count {
+        if idx > 0 { searched = searched + ", " }
+        searched = searched + searchDirs[idx]
+        idx = idx + 1
+    }
+    return .Err(ToolError(message: "cannot find static native library '" + libName +
+        "' for module '" + module.spec.name + "' (searched: " + searched +
+        "; pass --native-lib-dir or set FERN_NATIVE_LIB_DIRS)", pos: -1))
+}
+
 func planModule(project: borrowing Project, options: borrowing CliOptions,
     moduleIndex: Int): Result<BuildPlan, ToolError> {
     if moduleIndex < 0 || moduleIndex >= project.modules.count {
         return .Err(ToolError(message: "internal invalid selected module index", pos: -1))
     }
     let name = project.modules[moduleIndex].spec.name
+    let native = options.command != "check"
     let closure = moduleClosure(project: project, root: moduleIndex)
     var modules: [PlannedModule] = []
     var index = 0
@@ -133,6 +296,18 @@ func planModule(project: borrowing Project, options: borrowing CliOptions,
             &libraries.append(element: path)
             library = library + 1
         }
+        if native {
+            for staticLib in project.modules[node].spec.nativeStaticLibs {
+                let resolved = resolveStaticLibrary(module: project.modules[node], options: options, libName: staticLib)?
+                var exists = false
+                for existing in libraries {
+                    if existing == resolved { exists = true }
+                }
+                if !exists {
+                    &libraries.append(element: resolved)
+                }
+            }
+        }
         var names: [String] = []
         if options.cacheToolchain.count != 0 {
             for dependency in project.modules[node].dependencyIndexes {
@@ -146,7 +321,6 @@ func planModule(project: borrowing Project, options: borrowing CliOptions,
     }
     var profile = "debug"
     if options.release { profile = "release" }
-    let native = options.command != "check"
     var artifactParent = ""
     var nativeLinkArguments: [String] = []
     if native {
