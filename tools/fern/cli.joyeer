@@ -17,6 +17,7 @@ struct CliOptions {
     let kind: String
     let output: String
     let binDir: String
+    let nativeLibDirs: [String]
     let childArgs: [String]
 }
 
@@ -66,6 +67,7 @@ func parseCli(args: [String]): Result<CliOptions, ToolError> {
     var hasKind = false
     var output = ""
     var binDir = ""
+    var nativeLibDirs: [String] = []
     var childArgs: [String] = []
     var index = 1
     while index < args.count {
@@ -140,6 +142,16 @@ func parseCli(args: [String]): Result<CliOptions, ToolError> {
             }
             binDir = value
             index = index + 2
+        } else if argument == "--native-lib-dir" {
+            if command != "build" && command != "run" && command != "test" {
+                return .Err(ToolError(message: "--native-lib-dir is only valid for build, run, and test", pos: -1))
+            }
+            let value = cliValue(args: args, index: index + 1, option: argument)?
+            if !validHostText(text: value) {
+                return .Err(ToolError(message: "--native-lib-dir requires a valid directory path", pos: -1))
+            }
+            &nativeLibDirs.append(element: value)
+            index = index + 2
         } else if argument == "--target" {
             return .Err(ToolError(message: "--target is removed; use --module <logical module name>", pos: -1))
         } else if argument == "--name" || argument == "--kind" || argument == "--output" {
@@ -203,7 +215,8 @@ func parseCli(args: [String]): Result<CliOptions, ToolError> {
     return .Ok(CliOptions(command: command, compiler: compiler, manifestPath: manifestPath,
         workspacePath: workspacePath, release: release, verbose: verbose, offline: offline, frozen: frozen,
         cacheToolchain: cacheToolchain, module: module,
-        directory: directory, name: name, kind: kind, output: output, binDir: binDir, childArgs: childArgs))
+        directory: directory, name: name, kind: kind, output: output, binDir: binDir,
+        nativeLibDirs: nativeLibDirs, childArgs: childArgs))
 }
 
 private func compilerEnvironment(name: String): Result<String?, ToolError> {
@@ -313,6 +326,7 @@ func printHelp() {
         "  --cache-toolchain <identity-file> opts into cached native builds with a sealed toolchain.\n" +
         "Project options: --manifest-path <project.toml> OR --workspace <workspace.toml>, --release, --verbose\n" +
         "build --bin-dir <dir>: write each built executable to <dir>/<output> in place (no build-N generation).\n" +
+        "build|run|test --native-lib-dir <dir>: prepend a search directory for static-libs (also FERN_NATIVE_LIB_DIRS).\n" +
         "Default input: project.toml in the current directory; no upward discovery.\n" +
         "Module schema 1: one [module], explicit sources/dependencies, kind, and bin/test output.\n" +
         "Workspace schema 1: one [workspace] with explicit member directories.\n" +
