@@ -9,6 +9,13 @@ public enum FontWeight {
 
 extension FontWeight: Equatable {}
 
+public enum FontFamily {
+    Sans,
+    Mono,
+}
+
+extension FontFamily: Equatable {}
+
 public func fontWeightValue(weight: FontWeight): UInt32 {
     return match weight {
         .Regular => fontWeightRegular,
@@ -44,6 +51,9 @@ public enum Style {
     Color(Color),
     FontSize(Float),
     FontWeight(FontWeight),
+    FontFamily(FontFamily),
+    LineHeight(Float),
+    Wrap(Bool),
     CornerRadius(Float),
     CornerRadii(Corners),
     Border(width: Float, color: Color),
@@ -72,6 +82,9 @@ public struct ResolvedStyle {
     public var textColor: Color = colorRgb8(r: 235, g: 242, b: 255)
     public var fontSize: Float = 14.0
     public var fontWeight: FontWeight = .Regular
+    public var fontFamily: FontFamily = .Sans
+    public var lineHeight: Float = 1.4
+    public var wrap: Bool = false
     public var cornerRadii: Corners = zeroCorners()
     public var borderWidth: Float = 0.0
     public var borderColor: Color = colorTransparent()
@@ -332,6 +345,15 @@ func applyStyleList(styles: [Style], out: inout ResolvedStyle): Void {
             },
             .FontWeight(w) => {
                 &out.fontWeight = w
+            },
+            .FontFamily(f) => {
+                &out.fontFamily = f
+            },
+            .LineHeight(lh) => {
+                &out.lineHeight = lh
+            },
+            .Wrap(w) => {
+                &out.wrap = w
             },
             .CornerRadius(r) => {
                 &out.cornerRadii = uniformCorners(radius: r)

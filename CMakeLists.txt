@@ -86,7 +86,7 @@ if(JOYEER_BUILD_FERN AND CMAKE_CROSSCOMPILING)
 endif()
 
 set(JOYEER_LLVM_ROOT "$ENV{LLVM_HOME}" CACHE PATH
-    "Root of the LLVM/LLD 22.1.8 development SDK")
+    "Root of the LLVM/LLD 23.1.8 development SDK")
 
 if(WIN32)
     include(FetchContent)
@@ -121,7 +121,7 @@ if(WIN32)
 
 endif()
 
-find_package(LLVM 22.1.8 EXACT CONFIG REQUIRED
+find_package(LLVM 23.1.8 EXACT CONFIG REQUIRED
     HINTS
         "${JOYEER_LLVM_ROOT}/lib/cmake/llvm"
         "/opt/homebrew/opt/llvm/lib/cmake/llvm"
@@ -134,10 +134,10 @@ if(WIN32 AND NOT LLVM_NATIVE_ARCH STREQUAL _joyeer_llvm_arch)
     message(FATAL_ERROR
         "The LLVM SDK must match the MSVC ${JOYEER_WINDOWS_ARCH} target. "
         "Found LLVM_NATIVE_ARCH=${LLVM_NATIVE_ARCH}. "
-        "Set JOYEER_LLVM_ROOT to a matching LLVM/LLD 22.1.8 development SDK "
+        "Set JOYEER_LLVM_ROOT to a matching LLVM/LLD 23.1.8 development SDK "
         "and configure in a fresh build directory.")
 endif()
-find_package(LLD 22.1.8 EXACT CONFIG REQUIRED
+find_package(LLD 23.1.8 EXACT CONFIG REQUIRED
     HINTS
         "${JOYEER_LLVM_ROOT}/lib/cmake/lld"
         "/opt/homebrew/opt/lld/lib/cmake/lld"
@@ -145,7 +145,7 @@ find_package(LLD 22.1.8 EXACT CONFIG REQUIRED
         "/usr/local/opt/lld/lib/cmake/lld"
         "/usr/local/opt/llvm/lib/cmake/lld")
 if(UNIX AND NOT APPLE)
-    find_package(Clang 22.1.8 EXACT CONFIG REQUIRED
+    find_package(Clang 23.1.8 EXACT CONFIG REQUIRED
         HINTS "${JOYEER_LLVM_ROOT}/lib/cmake/clang")
 endif()
 message(STATUS "Joyeer embedded LLVM SDK: ${LLVM_PACKAGE_VERSION} (${LLVM_DIR})")

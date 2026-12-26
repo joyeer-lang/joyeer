@@ -1000,6 +1000,82 @@ uint64_t joyeer_ui_monotonic_ns(void) {
     return monotonic_ns();
 }
 
+int32_t joyeer_ui_window_set_ime_rect(
+    int64_t handle, float x, float y, float width, float height) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    (void)x; (void)y; (void)width; (void)height;
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_ime_text(
+    int64_t handle, uint32_t kind, uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    (void)kind; (void)out_utf8;
+    return 0;
+}
+
+int32_t joyeer_ui_window_set_cursor(int64_t handle, uint32_t cursor_kind) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    LPCWSTR id = IDC_ARROW;
+    if (cursor_kind == JOYEER_UI_CURSOR_POINTER) id = IDC_HAND;
+    else if (cursor_kind == JOYEER_UI_CURSOR_IBEAM) id = IDC_IBEAM;
+    SetCursor(LoadCursorW(NULL, id));
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (!OpenClipboard(NULL)) return 0;
+    HANDLE data = GetClipboardData(CF_UNICODETEXT);
+    int32_t result = 0;
+    if (data) {
+        const wchar_t* wide = (const wchar_t*)GlobalLock(data);
+        if (wide) {
+            int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+            if (needed > 1) {
+                result = needed - 1;
+                if (out_utf8 && result <= out_cap) {
+                    WideCharToMultiByte(CP_UTF8, 0, wide, -1, (char*)out_utf8, out_cap, NULL, NULL);
+                }
+            }
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
+    if (text_len < 0 || (text_len > 0 && !text_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (!OpenClipboard(NULL)) return JOYEER_UI_ERR_PLATFORM;
+    EmptyClipboard();
+    int wlen = text_len > 0
+        ? MultiByteToWideChar(CP_UTF8, 0, (const char*)text_utf8, (int)text_len, NULL, 0)
+        : 0;
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, (size_t)(wlen + 1) * sizeof(wchar_t));
+    if (!mem) {
+        CloseClipboard();
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    wchar_t* dst = (wchar_t*)GlobalLock(mem);
+    if (wlen > 0) {
+        MultiByteToWideChar(CP_UTF8, 0, (const char*)text_utf8, (int)text_len, dst, wlen);
+    }
+    dst[wlen] = 0;
+    GlobalUnlock(mem);
+    if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+        GlobalFree(mem);
+        CloseClipboard();
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    CloseClipboard();
+    return JOYEER_UI_OK;
+}
+
 int32_t joyeer_ui_atlas_create(
     int64_t window, uint32_t atlas_id,
     uint32_t width, uint32_t height, uint32_t format) {

@@ -14,6 +14,7 @@ workspace, so building the compiler and running CTest never depends on them.
 | [`ui-m2-file-viewer/`](ui-m2-file-viewer/README.md) | Phase 2 (M2) async repository file viewer loading UTF-8 files via `spawn` + `System.readFileUtf8` + `UI.AppTasks` into a scrollable `UI.ScrollView` | Optional (`-DJOYEER_BUILD_UI=ON`); Windows M2 verified |
 | [`ui-m3-todo/`](ui-m3-todo/README.md) | Phase 3 (M3) declarative Todo app using `@collect` trailing blocks, inline `for`/`if`/`match`, string interpolation, and rvalue `consume` elision | Optional (`-DJOYEER_BUILD_UI=ON`); Windows M3 verified |
 | [`ui-m3-settings/`](ui-m3-settings/README.md) | Phase 3 (M3) multi-tab Settings app using inline `match` inside `@collect` blocks, live themes/typography controls, and `UI.mapAction` composition | Optional (`-DJOYEER_BUILD_UI=ON`); Windows M3 verified |
+| [`moss-code/`](moss-code/project.toml) | Pure-native GPU-rendered Moss Code desktop UI (sessions sidebar, Markdown + monospace syntax-highlighted code blocks, unified diff cards, collapsible tool-call cards, multi-line `TextArea` with native IME/clipboard, and live SSE streaming via `StreamSender` + `HttpLineStream`) | Optional (`-DJOYEER_BUILD_UI=ON`); macOS ARM64 verified |
 
 The macOS Remote Desktop (RDP) server has moved to its own repository:
 [`joyeer-lang/joyeer-remote-desktop`](https://github.com/joyeer-lang/joyeer-remote-desktop).

@@ -1,0 +1,13 @@
+schema-version = 1
+
+[module]
+name = "moss_code"
+kind = "bin"
+output = "moss-code"
+sources = [
+    "src/model.joyeer",
+    "src/markdown.joyeer",
+    "src/streaming.joyeer",
+    "src/main.joyeer",
+]
+dependencies = ["UI", "Foundation", "Http", "System"]

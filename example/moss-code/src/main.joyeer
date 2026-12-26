@@ -1,0 +1,636 @@
+import UI
+import UI.PlatformHAL
+
+func update(
+    state: inout AppState,
+    action: AppAction,
+    tasks: inout UI.AppTasks<AppAction>): UI.Command<AppAction> {
+    match action {
+        .SelectSession(id) => {
+            &state.activeSessionId = id
+        },
+        .NewSession => {
+            let id = state.nextSessionId
+            &state.nextSessionId += 1
+            &state.sessions.append(element: Session(
+                id: id,
+                title: "Session #\(id)",
+                branch: "feat/moss-code-native-ui",
+                model: "moss-coder-1",
+                messages: [],
+                tokenCount: 0))
+            &state.activeSessionId = id
+            &state.draft = ""
+        },
+        .DraftChanged(next) => {
+            &state.draft = next
+        },
+        .QuickPrompt(prompt) => {
+            &state.draft = prompt
+            return UI.commandEmit(action: .SubmitPrompt)
+        },
+        .SubmitPrompt => {
+            if state.isStreaming || state.draft.count == 0 {
+                return UI.commandNone()
+            }
+            let prompt = state.draft
+            &state.draft = ""
+            let sIdx = activeSessionIndex(state: state)
+            let sessionId = state.sessions[sIdx].id
+            let userMsgId = state.nextMessageId
+            let asstMsgId = state.nextMessageId + 1
+            &state.nextMessageId += 2
+
+            &state.sessions[sIdx].messages.append(element: ChatMessage(
+                id: userMsgId,
+                role: .User,
+                content: prompt,
+                toolCalls: [],
+                diff: nil,
+                streaming: false))
+            &state.sessions[sIdx].messages.append(element: ChatMessage(
+                id: asstMsgId,
+                role: .Assistant,
+                content: "",
+                toolCalls: [],
+                diff: nil,
+                streaming: true))
+            &state.sessions[sIdx].tokenCount += prompt.count
+            &state.isStreaming = true
+
+            var rx: ChannelReceiver<AppAction?>
+            var stream: UI.StreamSender<AppAction>
+            let taskId = UI.openTaskStream(tasks: &tasks, capacity: 128, receiver: &rx, stream: &stream)
+            let req = StreamRequest(
+                sessionId: sessionId,
+                messageId: asstMsgId,
+                prompt: prompt,
+                apiKey: state.apiKey,
+                stream: consume stream)
+            let handle = spawn(function: streamReplyWorker, input: consume req)
+            &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .ToggleToolCall(messageId: targetMsg, toolId: targetTool) => {
+            let sIdx = activeSessionIndex(state: state)
+            var mi = 0
+            while mi < state.sessions[sIdx].messages.count {
+                if state.sessions[sIdx].messages[mi].id == targetMsg {
+                    var ti = 0
+                    while ti < state.sessions[sIdx].messages[mi].toolCalls.count {
+                        if state.sessions[sIdx].messages[mi].toolCalls[ti].id == targetTool {
+                            let cur = state.sessions[sIdx].messages[mi].toolCalls[ti].expanded
+                            &state.sessions[sIdx].messages[mi].toolCalls[ti].expanded = !cur
+                        }
+                        ti += 1
+                    }
+                }
+                mi += 1
+            }
+        },
+        .StreamChunk(sessionId: sid, messageId: mid, delta: delta) => {
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + delta
+                            &state.sessions[si].tokenCount += delta.count
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamToolCall(sessionId: sid, messageId: mid, name: tname, summary: tsum, detail: tdet) => {
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            let nextTid = state.sessions[si].messages[mi].toolCalls.count + 1
+                            &state.sessions[si].messages[mi].toolCalls.append(element: ToolCall(
+                                id: nextTid,
+                                name: tname,
+                                summary: tsum,
+                                detail: tdet,
+                                status: .Done,
+                                expanded: false))
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamDone(sessionId: sid, messageId: mid) => {
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            &state.sessions[si].messages[mi].streaming = false
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+            &state.isStreaming = false
+        },
+        .StreamError(sessionId: sid, messageId: mid, error: errText) => {
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + "\n\nError: " + errText
+                            &state.sessions[si].messages[mi].streaming = false
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+            &state.isStreaming = false
+        },
+    }
+    return UI.commandNone()
+}
+
+func viewToolCallCard(messageId: Int, tool: ToolCall): UI.Element<AppAction> {
+    let badgeBg = match tool.status {
+        .Done => UI.colorRgb8(r: 22, g: 68, b: 48),
+        .Running => UI.colorRgb8(r: 82, g: 56, b: 22),
+        .Error => UI.colorRgb8(r: 92, g: 28, b: 34),
+    }
+    let badgeFg = match tool.status {
+        .Done => UI.colorRgb8(r: 110, g: 231, b: 183),
+        .Running => UI.colorRgb8(r: 253, g: 224, b: 71),
+        .Error => UI.colorRgb8(r: 252, g: 165, b: 165),
+    }
+    let statusLabel = match tool.status {
+        .Done => "DONE",
+        .Running => "RUN",
+        .Error => "ERR",
+    }
+    let chevron = if tool.expanded { "v" } else { ">" }
+
+    return UI.View(
+        styles: [
+            .FlexDirection(.Column),
+            .Gap(6.0),
+            .PaddingXY(horizontal: 12.0, vertical: 8.0),
+            .CornerRadius(8.0),
+            .Background(UI.colorRgb8(r: 18, g: 23, b: 33)),
+            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 22)),
+            .Transition(ms: 100),
+            .Hover([.Background(UI.colorRgb8(r: 24, g: 31, b: 44))]),
+        ],
+        key: "tool-\(messageId)-\(tool.id)",
+        onClick: .Some(.ToggleToolCall(messageId: messageId, toolId: tool.id))) {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            UI.Text(
+                value: chevron,
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+            UI.Text(
+                value: tool.name,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.0),
+                    .FontWeight(.SemiBold),
+                    .Color(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                ])
+            UI.Text(
+                value: tool.summary,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.0),
+                    .Color(UI.colorRgb8(r: 203, g: 213, b: 225)),
+                    .FlexGrow(1.0),
+                ])
+            UI.Badge(label: statusLabel, background: badgeBg, color: badgeFg)
+        }
+        if tool.expanded {
+            UI.Paragraph(
+                value: tool.detail,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.0),
+                    .Color(UI.colorRgb8(r: 148, g: 163, b: 184)),
+                    .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                    .CornerRadius(6.0),
+                    .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+                ])
+        }
+    }
+}
+
+func viewDiffCard(diff: DiffCard): UI.Element<AppAction> {
+    return UI.VStack(
+        gap: 4.0,
+        styles: [
+            .Padding(12.0),
+            .CornerRadius(10.0),
+            .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 24)),
+        ]) {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
+            UI.Text(
+                value: "DIFF",
+                styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+            UI.Text(
+                value: diff.filePath,
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 226, g: 232, b: 240))])
+            UI.Spacer()
+            UI.Text(
+                value: "+\(diff.additions)",
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 74, g: 222, b: 128))])
+            UI.Text(
+                value: "-\(diff.deletions)",
+                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 248, g: 113, b: 113))])
+        }
+        UI.Divider()
+        for line in diff.lines {
+            let lineBg = match line.kind {
+                .Added => UI.colorRgba8(r: 34, g: 197, b: 94, a: 34),
+                .Removed => UI.colorRgba8(r: 239, g: 68, b: 68, a: 38),
+                .Context => UI.colorTransparent(),
+            }
+            let lineFg = match line.kind {
+                .Added => UI.colorRgb8(r: 187, g: 247, b: 208),
+                .Removed => UI.colorRgb8(r: 254, g: 202, b: 202),
+                .Context => UI.colorRgb8(r: 148, g: 163, b: 184),
+            }
+            UI.Paragraph(
+                value: line.text,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.0),
+                    .LineHeight(1.35),
+                    .Color(lineFg),
+                    .Background(lineBg),
+                    .PaddingXY(horizontal: 8.0, vertical: 2.0),
+                    .CornerRadius(3.0),
+                ])
+        }
+    }
+}
+
+func viewMarkdownBlock(block: MdBlock): UI.Element<AppAction> {
+    let bodyColor = UI.colorRgb8(r: 226, g: 232, b: 240)
+    return match block {
+        .Heading(level: lvl, text: txt) => UI.Paragraph(
+            value: txt,
+            styles: [
+                .FontSize(if lvl <= 2 { 16.0 } else { 14.5 }),
+                .FontWeight(.SemiBold),
+                .Color(UI.colorRgb8(r: 248, g: 250, b: 252)),
+            ]),
+        .Paragraph(text: txt) => UI.RichText(
+            spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+            styles: [.FontSize(14.0), .LineHeight(1.5), .Color(bodyColor)]),
+        .Bullet(text: txt) => UI.HStack(gap: 8.0, styles: [.Align(.Start)]) {
+            UI.Text(
+                value: "•",
+                styles: [.FontSize(14.0), .Color(UI.colorRgb8(r: 217, g: 119, b: 87))])
+            UI.RichText(
+                spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+                styles: [.FontSize(14.0), .LineHeight(1.45), .Color(bodyColor), .FlexGrow(1.0)])
+        },
+        .CodeBlock(lang: lang, lines: codeLines) => UI.VStack(
+            gap: 2.0,
+            styles: [
+                .Padding(12.0),
+                .CornerRadius(8.0),
+                .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+                .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+            ]) {
+            if lang.count > 0 {
+                UI.Text(
+                    value: lang,
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.0),
+                        .FontWeight(.SemiBold),
+                        .Color(UI.colorRgb8(r: 100, g: 116, b: 139)),
+                    ])
+            }
+            for codeLine in codeLines {
+                UI.RichText(
+                    spans: highlightCodeLine(line: codeLine),
+                    styles: [.FontFamily(.Mono), .FontSize(12.5), .LineHeight(1.4)])
+            }
+        },
+    }
+}
+
+func viewMessage(msg: ChatMessage): UI.Element<AppAction> {
+    if msg.role == .User {
+        return UI.HStack(gap: 0.0, styles: [.Justify(.End)]) {
+            UI.VStack(
+                gap: 6.0,
+                styles: [
+                    .PaddingXY(horizontal: 14.0, vertical: 10.0),
+                    .CornerRadius(12.0),
+                    .Background(UI.colorRgb8(r: 36, g: 45, b: 64)),
+                    .Border(width: 1.0, color: UI.colorRgba8(r: 148, g: 163, b: 184, a: 36)),
+                    .MaxWidth(.Percent(78.0)),
+                ],
+                key: "msg-\(msg.id)") {
+                UI.Text(
+                    value: "You",
+                    styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+                UI.Paragraph(
+                    value: msg.content,
+                    styles: [.FontSize(14.0), .LineHeight(1.45), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
+            }
+        }
+    }
+
+    let blocks = parseMarkdownBlocks(text: msg.content)
+    return UI.VStack(
+        gap: 10.0,
+        styles: [
+            .Padding(16.0),
+            .CornerRadius(12.0),
+            .Background(UI.colorRgb8(r: 22, g: 28, b: 40)),
+            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+        ],
+        key: "msg-\(msg.id)") {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            UI.Text(
+                value: "Moss",
+                styles: [
+                    .FontSize(12.0),
+                    .FontWeight(.Bold),
+                    .Color(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                ])
+            if msg.streaming {
+                UI.Badge(
+                    label: "STREAMING",
+                    background: UI.colorRgb8(r: 72, g: 42, b: 28),
+                    color: UI.colorRgb8(r: 251, g: 191, b: 36))
+            }
+        }
+        for tool in msg.toolCalls {
+            viewToolCallCard(messageId: msg.id, tool: tool)
+        }
+        for blk in blocks {
+            viewMarkdownBlock(block: blk)
+        }
+        match msg.diff {
+            .Some(d) => viewDiffCard(diff: d),
+            .None => UI.Spacer(),
+        }
+    }
+}
+
+func viewSidebar(state: AppState): UI.Element<AppAction> {
+    let modeText = if state.apiKey.count > 0 { "Live SSE API" } else { "Local Demo Stream" }
+    let modeColor = if state.apiKey.count > 0 {
+        UI.colorRgb8(r: 74, g: 222, b: 128)
+    } else {
+        UI.colorRgb8(r: 251, g: 191, b: 36)
+    }
+
+    return UI.VStack(
+        gap: 12.0,
+        styles: [
+            .Width(.Px(240.0)),
+            .Height(.Percent(100.0)),
+            .Padding(14.0),
+            .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
+            .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 16)),
+        ]) {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            UI.Text(
+                value: "Moss Code",
+                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
+            UI.Spacer()
+            UI.Badge(
+                label: "GPU",
+                background: UI.colorRgb8(r: 72, g: 42, b: 28),
+                color: UI.colorRgb8(r: 244, g: 162, b: 124))
+        }
+        UI.Button(
+            label: "+ New Session",
+            onClick: .NewSession,
+            styles: [
+                .Width(.Percent(100.0)),
+                .Background(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                .Hover([.Background(UI.colorRgb8(r: 230, g: 135, b: 102))]),
+            ])
+        UI.Divider()
+        UI.Text(
+            value: "SESSIONS",
+            styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+        UI.ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
+            for sess in state.sessions {
+                let isActive = sess.id == state.activeSessionId
+                let rowBg = if isActive {
+                    UI.colorRgb8(r: 30, g: 40, b: 58)
+                } else {
+                    UI.colorTransparent()
+                }
+                UI.View(
+                    styles: [
+                        .FlexDirection(.Column),
+                        .Gap(3.0),
+                        .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                        .CornerRadius(8.0),
+                        .Background(rowBg),
+                        .Transition(ms: 100),
+                        .Hover([.Background(UI.colorRgb8(r: 28, g: 36, b: 52))]),
+                    ],
+                    key: "sess-\(sess.id)",
+                    onClick: .Some(.SelectSession(sess.id))) {
+                    UI.Text(
+                        value: sess.title,
+                        styles: [
+                            .FontSize(13.0),
+                            .FontWeight(if isActive { .SemiBold } else { .Regular }),
+                            .Color(UI.colorRgb8(r: 241, g: 245, b: 249)),
+                        ])
+                    UI.Text(
+                        value: sess.branch,
+                        styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                }
+            }
+        }
+        UI.Divider()
+        UI.VStack(gap: 4.0) {
+            UI.Text(
+                value: modeText,
+                styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(modeColor)])
+            UI.Text(
+                value: "Pure Native · Zero WebView",
+                styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+        }
+    }
+}
+
+func view(state: AppState): UI.Element<AppAction> {
+    let sIdx = activeSessionIndex(state: state)
+    let session = state.sessions[sIdx]
+    let sendLabel = if state.isStreaming { "Streaming..." } else { "Send" }
+
+    return UI.HStack(
+        gap: 0.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .Height(.Percent(100.0)),
+            .Background(UI.colorRgb8(r: 13, g: 17, b: 23)),
+        ]) {
+        viewSidebar(state: state)
+        UI.VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))]) {
+            // Top header bar
+            UI.HStack(
+                gap: 10.0,
+                styles: [
+                    .PaddingXY(horizontal: 20.0, vertical: 12.0),
+                    .Align(.Center),
+                    .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
+                    .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 14)),
+                ]) {
+                UI.Text(
+                    value: session.title,
+                    styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
+                UI.Badge(
+                    label: session.branch,
+                    background: UI.colorRgb8(r: 28, g: 38, b: 56),
+                    color: UI.colorRgb8(r: 147, g: 197, b: 253))
+                UI.Spacer()
+                UI.Text(
+                    value: "\(session.model) · ~\(session.tokenCount) tok",
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+            }
+
+            // Scrollable conversation feed
+            UI.ScrollView(
+                styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(20.0)],
+                key: "chat-feed-\(session.id)") {
+                if session.messages.count == 0 {
+                    UI.VStack(gap: 12.0, styles: [.Padding(24.0), .Align(.Start)]) {
+                        UI.Text(
+                            value: "Start a new coding session",
+                            styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(UI.colorRgb8(r: 248, g: 250, b: 252))])
+                        UI.Paragraph(
+                            value: "Type a prompt below or choose a quick action. Full UTF-8 / CJK IME, clipboard shortcuts, and live GPU streaming are active.",
+                            styles: [.FontSize(14.0), .Color(UI.colorRgb8(r: 148, g: 163, b: 184))])
+                        UI.HStack(gap: 8.0) {
+                            UI.Button(
+                                label: "Explain lib/UI architecture",
+                                onClick: .QuickPrompt("Explain the pure-native GPU architecture of lib/UI"),
+                                styles: [.Background(UI.colorRgb8(r: 30, g: 41, b: 59))])
+                            UI.Button(
+                                label: "Benchmark idle memory",
+                                onClick: .QuickPrompt("How do we keep RSS under 30 MB and idle CPU at 0%?"),
+                                styles: [.Background(UI.colorRgb8(r: 30, g: 41, b: 59))])
+                        }
+                    }
+                } else {
+                    for msg in session.messages {
+                        viewMessage(msg: msg)
+                    }
+                }
+            }
+
+            // Bottom composer dock
+            UI.VStack(
+                gap: 8.0,
+                styles: [
+                    .PaddingXY(horizontal: 20.0, vertical: 14.0),
+                    .Background(UI.colorRgb8(r: 17, g: 22, b: 32)),
+                    .Border(width: 1.0, color: UI.colorRgba8(r: 255, g: 255, b: 255, a: 16)),
+                ]) {
+                UI.HStack(gap: 10.0, styles: [.Align(.End)]) {
+                    UI.TextArea(
+                        value: state.draft,
+                        placeholder: "Ask Moss Code anything... (Enter to send, Shift+Enter for newline)",
+                        onChange: makeDraftChanged,
+                        onSubmit: .Some(.SubmitPrompt),
+                        styles: [.FlexGrow(1.0), .MinHeight(.Px(48.0))],
+                        key: "prompt-composer")
+                    UI.Button(
+                        label: sendLabel,
+                        onClick: .SubmitPrompt,
+                        styles: [
+                            .PaddingXY(horizontal: 18.0, vertical: 12.0),
+                            .Background(UI.colorRgb8(r: 217, g: 119, b: 87)),
+                            .Hover([.Background(UI.colorRgb8(r: 230, g: 135, b: 102))]),
+                        ])
+                }
+                UI.HStack(gap: 12.0) {
+                    UI.Text(
+                        value: "Enter send · Shift+Enter newline · Cmd/Ctrl+C/V/X/A · Native IME",
+                        styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                    UI.Spacer()
+                    UI.Text(
+                        value: "Esc unfocus / quit",
+                        styles: [.FontSize(11.0), .Color(UI.colorRgb8(r: 100, g: 116, b: 139))])
+                }
+            }
+        }
+    }
+}
+
+func runSmokeTest(): Int {
+    var driver: UI.AppDriver<AppState, AppAction>
+    match UI.createAppDriver(
+        options: UI.AppOptions(
+            title: "Moss Code (Smoke Test)",
+            width: 1180,
+            height: 760,
+            hidden: true,
+            softwareAdapter: true),
+        initialState: initialAppState(),
+        initialCommand: .Emit(.QuickPrompt("Verify pure-native GPU streaming")),
+        update: update,
+        view: view) {
+        .Ok(d) => { driver = consume d },
+        .Err(_) => {
+            print(value: "FAIL: could not create AppDriver")
+            return 1
+        },
+    }
+
+    var steps = 0
+    while steps < 25 && driver.isRunning() {
+        let _ok = &driver.step(nowNs: UI.PlatformHAL.monotonicNanoseconds())
+        steps += 1
+        if !driver.needsAnimationFrame() && steps >= 2 {
+            break
+        }
+        let _w = driver.waitEvents()
+    }
+    consume driver.shutdown()
+    print(value: "moss-code smoke test passed (\(steps) steps)")
+    return 0
+}
+
+func main(args: [String]): Int {
+    var i = 0
+    while i < args.count {
+        if args[i] == "--smoke-test" {
+            return runSmokeTest()
+        }
+        i += 1
+    }
+    return match UI.runApp(
+        options: UI.AppOptions(
+            title: "Moss Code — Joyeer Native GPU",
+            width: 1200,
+            height: 780,
+            clearColor: UI.colorRgb8(r: 13, g: 17, b: 23)),
+        initialState: initialAppState(),
+        update: update,
+        view: view) {
+        .Ok(()) => 0,
+        .Err(_) => 1,
+    }
+}

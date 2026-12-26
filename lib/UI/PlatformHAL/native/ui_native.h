@@ -45,6 +45,17 @@ extern "C" {
 #define JOYEER_UI_EVENT_APP_LIFECYCLE    17u
 #define JOYEER_UI_EVENT_KEYBOARD_INSETS  18u
 #define JOYEER_UI_EVENT_SAFE_AREA        19u
+#define JOYEER_UI_EVENT_IME_PREEDIT      20u
+#define JOYEER_UI_EVENT_IME_COMMIT       21u
+
+#define JOYEER_UI_IME_TEXT_PREEDIT       0u
+#define JOYEER_UI_IME_TEXT_COMMIT        1u
+
+#define JOYEER_UI_CURSOR_DEFAULT         0u
+#define JOYEER_UI_CURSOR_POINTER         1u
+#define JOYEER_UI_CURSOR_IBEAM           2u
+
+#define JOYEER_UI_IME_BUF_CAP            1024u
 
 #define JOYEER_UI_LIFECYCLE_ACTIVE         0u
 #define JOYEER_UI_LIFECYCLE_INACTIVE       1u
@@ -103,6 +114,24 @@ int64_t joyeer_ui_window_poll_completed_task(int64_t window);
 
 // Monotonic clock in nanoseconds for 120fps transition timing.
 uint64_t joyeer_ui_monotonic_ns(void);
+
+// Position the native IME candidate window at the given logical rectangle.
+int32_t joyeer_ui_window_set_ime_rect(
+    int64_t window, float x, float y, float width, float height);
+
+// Read the latest IME UTF-8 text (kind: 0 = preedit, 1 = commit).
+// Returns required byte length (>= 0). If <= out_cap, copies bytes into out_utf8.
+int32_t joyeer_ui_window_ime_text(
+    int64_t window, uint32_t kind, uint8_t* out_utf8, int32_t out_cap);
+
+// Set the mouse cursor shape for the window (0 = default, 1 = pointer, 2 = I-beam).
+int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind);
+
+// Read UTF-8 text from the system clipboard. Returns required byte length (>= 0).
+int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap);
+
+// Write UTF-8 text to the system clipboard.
+int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
 
 int32_t joyeer_ui_atlas_create(
     int64_t window, uint32_t atlas_id,
@@ -249,6 +278,17 @@ typedef struct JoyeerUiAppleWindow {
     int64_t completed_tasks[JOYEER_UI_TASK_QUEUE_CAP];
     uint32_t task_head;
     uint32_t task_count;
+
+    float ime_x;
+    float ime_y;
+    float ime_w;
+    float ime_h;
+    uint8_t ime_preedit[JOYEER_UI_IME_BUF_CAP];
+    uint32_t ime_preedit_len;
+    uint32_t ime_preedit_cursor;
+    uint8_t ime_commit[JOYEER_UI_IME_BUF_CAP];
+    uint32_t ime_commit_len;
+    uint32_t cursor_kind;
 } JoyeerUiAppleWindow;
 
 /* Shared macOS + iOS Metal renderer bridge (ui_sokol_metal.m). */

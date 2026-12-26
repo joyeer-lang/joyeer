@@ -5,7 +5,7 @@ Run these commands from the repository root. For language usage, see the
 
 ## Source-build prerequisites
 
-Make CMake 3.20+, Ninja, Git, a C++20 host compiler, and an **LLVM 22.1.8
+Make CMake 3.20+, Ninja, Git, a C++20 host compiler, and an **LLVM 23.1.8
 development SDK** available on the build host. You can set them up yourself
 or explicitly ask an agent to [provision them](#dependency-policy) on the
 machine or VM where the build will run.
@@ -19,8 +19,8 @@ machine or VM where the build will run.
 Intel and universal macOS builds are not supported. The `System` file bindings use
 the native ARM64 filesystem ABI.
 
-On Windows, use the full `clang+llvm-22.1.8-x86_64-pc-windows-msvc.tar.xz`
-or `clang+llvm-22.1.8-aarch64-pc-windows-msvc.tar.xz` archive, not the
+On Windows, use the full `clang+llvm-23.1.8-x86_64-pc-windows-msvc.tar.xz`
+or `clang+llvm-23.1.8-aarch64-pc-windows-msvc.tar.xz` archive, not the
 tool-only installer. LLVM/LLD libraries must use the static MSVC runtime
 (`/MT`), and the DIA SDK must include libraries for the target architecture.
 Build from an x64- or ARM64-targeting Visual Studio Developer shell.
@@ -182,7 +182,7 @@ the checkout of the commit being validated:
 python3 scripts/validate-macos.py --llvm-root "$(brew --prefix llvm)" --sdk macosx26.5
 ```
 
-Use your installed LLVM 22.1.8 SDK path if it is not managed by Homebrew;
+Use your installed LLVM 23.1.8 SDK path if it is not managed by Homebrew;
 `--lld-dir` can select an existing separate LLD CMake package. Use
 `--sdk macosx` if the active SDK is compatible. The script runs the focused
 native-link tests, the full Debug and Release validator, the focused Fern

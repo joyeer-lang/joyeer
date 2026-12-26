@@ -830,6 +830,214 @@ func testMobileTouchKineticAndSafeArea(): Result<Void, String> {
     return .Ok(())
 }
 
+func testChangeAction(newText: String): M2TestAction {
+    return .ItemClick(newText.count)
+}
+
+func streamWorker(stream: consuming UI.StreamSender<M2TestAction>): Void {
+    let _a = stream.emit(action: .AsyncLoaded(10))
+    let _b = stream.emit(action: .AsyncLoaded(20))
+    let _c = stream.emit(action: .AsyncLoaded(12))
+    consume stream.finish()
+}
+
+func makeM4TestView(draft: String): UI.Element<M2TestAction> {
+    return UI.VStack(gap: 8.0, styles: [.Width(.Px(360.0)), .Height(.Px(240.0))]) {
+        UI.Paragraph(value: "Wrapped paragraph with selectable text.", key: "para")
+        UI.RichText(
+            spans: [
+                UI.textSpan(text: "let "),
+                UI.textSpan(text: "answer", color: UI.colorRgb8(r: 96, g: 165, b: 250), fontFamily: .Some(.Mono)),
+                UI.textSpan(text: " = 42"),
+            ],
+            key: "rich")
+        UI.TextArea(
+            value: draft,
+            placeholder: "Ask Moss...",
+            onChange: testChangeAction,
+            onSubmit: .Some(.UnderClick),
+            key: "composer")
+    }
+}
+
+func testM4TextWrapRichTextAreaAndStream(): Result<Void, String> {
+    // 1. UTF-8 helpers + ASCII/CJK/newline wrapping.
+    let mixed = "Hello 你好\nWorld"
+    let firstChar = UI.sliceUtf8(text: mixed, startByte: 0, endByte: 5)
+    if firstChar != "Hello" {
+        return .Err("sliceUtf8 ASCII mismatch")
+    }
+    let nextAfterSpace = UI.utf8NextBoundary(text: mixed, byteIndex: 6)
+    if nextAfterSpace != 9 {
+        return .Err("expected 3-byte CJK utf8NextBoundary == 9, got \(nextAfterSpace)")
+    }
+    let prevBeforeSecondCjk = UI.utf8PrevBoundary(text: mixed, byteIndex: 9)
+    if prevBeforeSecondCjk != 6 {
+        return .Err("expected utf8PrevBoundary == 6, got \(prevBeforeSecondCjk)")
+    }
+    if UI.codepointToUtf8(codepoint: 0x4E2D) != "中" {
+        return .Err("codepointToUtf8 CJK mismatch")
+    }
+
+    let wrapped = UI.wrapTextHeadless(
+        text: "alpha beta gamma\n你好世界测试换行",
+        fontSizePx: 14.0,
+        maxWidth: 70.0,
+        lineHeightMult: 1.4)
+    if wrapped.count < 4 {
+        return .Err("expected at least 4 wrapped lines for ASCII+CJK+newline, got \(wrapped.count)")
+    }
+
+    // 2. RichText + TextArea reconciliation, focus/caret preservation, changeHandlers, submitActionIndex.
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    var changeHandlers: [(String): M2TestAction] = []
+    UI.reconcileWithInputs(
+        tree: &tree,
+        root: makeM4TestView(draft: "hello world"),
+        actions: &actions,
+        changeHandlers: &changeHandlers)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 360.0, availableHeight: 240.0)
+
+    let composerIdx = tree.findByIdentity(identity: "root/k:composer")
+    if composerIdx < 0 || !tree.nodes[composerIdx].isTextArea {
+        return .Err("TextArea node missing after reconcileWithInputs")
+    }
+    if changeHandlers.count != 1 || tree.nodes[composerIdx].changeHandlerIndex != 0 {
+        return .Err("expected 1 TextArea changeHandler")
+    }
+    if tree.nodes[composerIdx].submitActionIndex < 0 {
+        return .Err("expected TextArea submitActionIndex >= 0")
+    }
+    let _focused = UI.setFocus(tree: &tree, nodeIdx: composerIdx)
+    &tree.nodes[composerIdx].caretByte = 8
+    UI.syncNodeEphemeral(tree: &tree, nodeIdx: composerIdx)
+
+    // Re-reconcile with shorter text: focus preserved, caret clamped to new length.
+    UI.reconcileWithInputs(
+        tree: &tree,
+        root: makeM4TestView(draft: "hi"),
+        actions: &actions,
+        changeHandlers: &changeHandlers)
+    let composerIdx2 = tree.findByIdentity(identity: "root/k:composer")
+    if tree.focusedNode != composerIdx2 || !tree.nodes[composerIdx2].focused {
+        return .Err("TextArea focus was not preserved across re-reconcile")
+    }
+    if tree.nodes[composerIdx2].caretByte != 2 {
+        return .Err("expected caretByte clamped to 2, got \(tree.nodes[composerIdx2].caretByte)")
+    }
+
+    // 3. Native TextSystem.wrapText, Mono font palette, IME/cursor/clipboard APIs, and StreamSender.
+    var window: UI.Window
+    match UI.openWindow(options: UI.WindowOptions(
+        title: "Joyeer UI M4 Test",
+        logicalWidth: 360,
+        logicalHeight: 240,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { window = consume w },
+        .Err(_) => { return .Err("failed to open hidden window for M4 test") },
+    }
+    var textSys: UI.TextSystem
+    match UI.createTextSystem() {
+        .Ok(ts) => { textSys = consume ts },
+        .Err(_) => {
+            consume window.close()
+            return .Err("failed to create TextSystem for M4 test")
+        },
+    }
+    let fonts = match UI.resolveDefaultFontPalette(textSys: textSys) {
+        .Ok(p) => p,
+        .Err(_) => {
+            consume textSys.close()
+            consume window.close()
+            return .Err("failed to resolve FontPalette with Mono")
+        },
+    }
+    UI.layoutRetainedTree(
+        tree: &tree,
+        textSys: &textSys,
+        fonts: fonts,
+        availableWidth: 360.0,
+        availableHeight: 240.0,
+        dpiScale: 1.0)
+    let cr = UI.caretLogicalRect(
+        tree: tree,
+        nodeIdx: composerIdx2,
+        textSys: &textSys,
+        fonts: fonts,
+        dpiScale: 1.0)
+    let _imeR = window.setImeRect(rect: cr)
+    let _pre = window.imePreeditText()
+    let _com = window.imeCommitText()
+    let _cur1 = window.setCursor(kind: .IBeam)
+    let _cur2 = window.setCursor(kind: .Default)
+    match UI.clipboardWrite(text: "joyeer-m4-clip") {
+        .Ok(()) => {
+            match UI.clipboardRead() {
+                .Ok(readBack) => {
+                    if readBack != "joyeer-m4-clip" {
+                        consume textSys.close()
+                        consume window.close()
+                        return .Err("clipboard roundtrip mismatch: got '\(readBack)'")
+                    }
+                },
+                .Err(_) => {},
+            }
+        },
+        .Err(_) => {},
+    }
+
+    // 4. Multi-message StreamSender test.
+    var tasks: UI.AppTasks<M2TestAction> = UI.newAppTasks(wake: window.wakeHandle())
+    var rx: ChannelReceiver<M2TestAction?>
+    var stream: UI.StreamSender<M2TestAction>
+    let streamId = UI.openTaskStream(tasks: &tasks, capacity: 16, receiver: &rx, stream: &stream)
+    let handle = spawn(function: streamWorker, input: consume stream)
+    &tasks.trackStream(taskId: streamId, receiver: consume rx, handle: consume handle)
+
+    var total = 0
+    var attempts = 0
+    while tasks.activeCount() > 0 && attempts < 40 {
+        let _w = window.waitEvents(timeoutMs: 100)
+        var drainingEvents = true
+        while drainingEvents {
+            match window.pollEvent() {
+                .Ok(.Some(_)) => {},
+                _ => { drainingEvents = false },
+            }
+        }
+        var draining = true
+        while draining {
+            match window.pollCompletedTask() {
+                .Ok(.Some(doneId)) => {
+                    match &tasks.finishTask(taskId: doneId) {
+                        .Some(.AsyncLoaded(v)) => { total += v },
+                        _ => {},
+                    }
+                },
+                .Ok(.None) => { draining = false },
+                .Err(_) => { draining = false },
+            }
+        }
+        attempts += 1
+    }
+
+    let remaining = tasks.activeCount()
+    consume tasks.shutdown()
+    consume textSys.close()
+    consume window.close()
+
+    if remaining != 0 {
+        return .Err("expected 0 active streams after finish, got \(remaining)")
+    }
+    if total != 42 {
+        return .Err("expected streamed sum 42, got \(total)")
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -840,6 +1048,7 @@ func runAll(): Result<Void, String> {
     testAsyncCommandTasks()?
     testM3CollectAndMapAction()?
     testMobileTouchKineticAndSafeArea()?
+    testM4TextWrapRichTextAreaAndStream()?
     return .Ok(())
 }
 

@@ -866,7 +866,7 @@ LinkResult Linker::link(
             lldArguments.push_back(name + ".lib");
 #elif defined(__APPLE__)
             const auto joined = "-l" + name;
-            // These LLD 22.1.8 options take precedence over the joined -l.
+            // These LLD 23.1.8 options take precedence over the joined -l.
             // Use -needed-l only for collisions; it overrides dylib dead stripping.
             const bool reserved = joined == "-load_hidden" || joined == "-lazy_framework" ||
                     joined == "-lazy_library" || joined.starts_with("-lazy-l") || joined == "-lto_library";

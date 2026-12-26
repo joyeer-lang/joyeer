@@ -57,7 +57,7 @@ def focused(checkout: Path, config: str, tests: tuple[str, ...], log: Path, env:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--llvm-root", type=Path, required=True, help="installed LLVM 22.1.8 SDK root")
+    parser.add_argument("--llvm-root", type=Path, required=True, help="installed LLVM 23.1.8 SDK root")
     parser.add_argument("--lld-dir", type=Path, help="directory with LLDConfig.cmake if installed separately")
     parser.add_argument("--sdk", default="macosx", help="xcrun SDK name, e.g. macosx26.5")
     parser.add_argument("--jobs", type=int, default=3, help="build and unfiltered CTest parallelism")
@@ -81,7 +81,7 @@ def main() -> int:
         if not sdk or not version or not Path(sdk).is_dir():
             raise RuntimeError(f"xcrun did not resolve an installed SDK: {args.sdk}")
         if version.split(".")[:2] in (["27", "0"], ["27", "2"]):
-            raise RuntimeError("LLVM/LLD 22.1.8 cannot read this SDK; select an installed 26.5 SDK with --sdk")
+            raise RuntimeError("LLVM/LLD 23.1.8 cannot read this SDK; select an installed 26.5 SDK with --sdk")
         dsymutil = capture("xcrun", "--sdk", args.sdk, "--find", "dsymutil")
         if not Path(dsymutil).is_file() or not os.access(dsymutil, os.X_OK):
             raise RuntimeError("The normal validation build requires an executable dsymutil")
@@ -107,7 +107,7 @@ def main() -> int:
         host = capture("sw_vers")
         provenance = (f"{host}\nArchitecture: arm64\nCommit: {revision}\n"
                       f"macOS SDK: {sdk} ({version})\nLLVM root: {llvm}\n"
-                      f"LLVM/LLD version required by CMake: 22.1.8\n"
+                      f"LLVM/LLD version required by CMake: 23.1.8\n"
                       f"Normal dsymutil: {dsymutil}\n")
         (work / "provenance.txt").write_text(provenance, encoding="utf-8")
 

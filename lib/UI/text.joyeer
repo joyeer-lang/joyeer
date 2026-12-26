@@ -208,9 +208,320 @@ public struct TextSystem {
         return .Ok(line.metrics)
     }
 
+    // Shapes and wraps `text` (splitting hard `\n` and soft-wrapping at word/CJK boundaries).
+    public mutating func wrapText(
+        font: FontId,
+        fontSizePx: Float,
+        dpiScale: Float,
+        text: String,
+        maxWidth: Float,
+        lineHeightMult: Float = 1.4): [WrappedLine] {
+        let baseLineH = fontSizePx * lineHeightMult
+        var lines: [WrappedLine] = []
+        if text.count == 0 {
+            &lines.append(element: WrappedLine(text: "", startByte: 0, endByte: 0, width: 0.0, height: baseLineH))
+            return lines
+        }
+        var segStart = 0
+        var idx = 0
+        while idx <= text.count {
+            if idx == text.count || text[idx] == 10 {
+                let segEnd = idx
+                let seg = sliceUtf8(text: text, startByte: segStart, endByte: segEnd)
+                if seg.count == 0 {
+                    &lines.append(element: WrappedLine(
+                        text: "",
+                        startByte: segStart,
+                        endByte: segEnd,
+                        width: 0.0,
+                        height: baseLineH))
+                } else {
+                    let shapedOpt = match &self.shapeLine(
+                        font: font, fontSizePx: fontSizePx, dpiScale: dpiScale, text: seg) {
+                        .Ok(s) => s,
+                        .Err(_) => {
+                            let fallback = wrapTextHeadless(
+                                text: seg, fontSizePx: fontSizePx, maxWidth: maxWidth, lineHeightMult: lineHeightMult)
+                            var k = 0
+                            while k < fallback.count {
+                                let fl = fallback[k]
+                                &lines.append(element: WrappedLine(
+                                    text: fl.text,
+                                    startByte: segStart + fl.startByte,
+                                    endByte: segStart + fl.endByte,
+                                    width: fl.width,
+                                    height: fl.height))
+                                k += 1
+                            }
+                            segStart = idx + 1
+                            idx += 1
+                            continue
+                        },
+                    }
+                    let lh = if shapedOpt.metrics.lineHeight() > baseLineH {
+                        shapedOpt.metrics.lineHeight()
+                    } else {
+                        baseLineH
+                    }
+                    if maxWidth <= 0.0 || shapedOpt.metrics.advanceWidth <= maxWidth || shapedOpt.glyphs.count == 0 {
+                        &lines.append(element: WrappedLine(
+                            text: seg,
+                            startByte: segStart,
+                            endByte: segEnd,
+                            width: shapedOpt.metrics.advanceWidth,
+                            height: lh))
+                    } else {
+                        var lineStartByte = 0
+                        var lineStartX: Float = 0.0
+                        var lastBreakByte = -1
+                        var lastBreakX: Float = 0.0
+                        var gIdx = 0
+                        while gIdx < shapedOpt.glyphs.count {
+                            let g = shapedOpt.glyphs[gIdx]
+                            let gByte = g.utf8Offset as Int
+                            let relEndX = (g.x + g.advance) - lineStartX
+                            if relEndX > maxWidth && gByte > lineStartByte {
+                                var cutByte = if lastBreakByte > lineStartByte { lastBreakByte } else { gByte }
+                                var cutWidth = if lastBreakByte > lineStartByte { lastBreakX - lineStartX } else { g.x - lineStartX }
+                                if cutWidth < 0.0 { cutWidth = 0.0 }
+                                let sub = sliceUtf8(text: seg, startByte: lineStartByte, endByte: cutByte)
+                                &lines.append(element: WrappedLine(
+                                    text: sub,
+                                    startByte: segStart + lineStartByte,
+                                    endByte: segStart + cutByte,
+                                    width: cutWidth,
+                                    height: lh))
+                                var nextStart = cutByte
+                                if nextStart < seg.count && seg[nextStart] == 32 {
+                                    nextStart += 1
+                                }
+                                lineStartByte = nextStart
+                                // Advance glyph cursor to first glyph at or after nextStart.
+                                var foundNext = false
+                                var scan = 0
+                                while scan < shapedOpt.glyphs.count {
+                                    if (shapedOpt.glyphs[scan].utf8Offset as Int) >= lineStartByte {
+                                        gIdx = scan
+                                        lineStartX = shapedOpt.glyphs[scan].x
+                                        foundNext = true
+                                        break
+                                    }
+                                    scan += 1
+                                }
+                                lastBreakByte = -1
+                                lastBreakX = lineStartX
+                                if !foundNext {
+                                    lineStartByte = seg.count
+                                    break
+                                }
+                            } else {
+                                if gByte < seg.count {
+                                    let b = seg[gByte]
+                                    if b == 32 {
+                                        lastBreakByte = gByte
+                                        lastBreakX = g.x
+                                    } else if b == 45 || b == 47 || b >= 0x80 {
+                                        lastBreakByte = utf8NextBoundary(text: seg, byteIndex: gByte)
+                                        lastBreakX = g.x + g.advance
+                                    }
+                                }
+                                gIdx += 1
+                            }
+                        }
+                        if lineStartByte < seg.count {
+                            let tail = sliceUtf8(text: seg, startByte: lineStartByte, endByte: seg.count)
+                            var tailW = shapedOpt.metrics.advanceWidth - lineStartX
+                            if tailW < 0.0 { tailW = 0.0 }
+                            &lines.append(element: WrappedLine(
+                                text: tail,
+                                startByte: segStart + lineStartByte,
+                                endByte: segEnd,
+                                width: tailW,
+                                height: lh))
+                        }
+                    }
+                }
+                segStart = idx + 1
+            }
+            idx += 1
+        }
+        return lines
+    }
+
+    // Maps a logical X offset inside `text` to the nearest UTF-8 byte index.
+    public mutating func byteIndexForX(
+        font: FontId,
+        fontSizePx: Float,
+        dpiScale: Float,
+        text: String,
+        targetX: Float): Int {
+        if text.count == 0 || targetX <= 0.0 { return 0 }
+        let line = match &self.shapeLine(font: font, fontSizePx: fontSizePx, dpiScale: dpiScale, text: text) {
+            .Ok(s) => s,
+            .Err(_) => {
+                let est = ((targetX / (fontSizePx * 0.58)) + 0.5) as Int
+                if est >= text.count { return text.count }
+                if est <= 0 { return 0 }
+                return est
+            },
+        }
+        if targetX >= line.metrics.advanceWidth { return text.count }
+        var i = 0
+        while i < line.glyphs.count {
+            let g = line.glyphs[i]
+            let mid = g.x + g.advance * 0.5
+            if targetX < mid {
+                return g.utf8Offset as Int
+            }
+            i += 1
+        }
+        return text.count
+    }
+
+    // Maps a UTF-8 byte index inside `text` to its logical X caret offset.
+    public mutating func xForByteIndex(
+        font: FontId,
+        fontSizePx: Float,
+        dpiScale: Float,
+        text: String,
+        byteIndex: Int): Float {
+        if byteIndex <= 0 || text.count == 0 { return 0.0 }
+        let clamped = if byteIndex > text.count { text.count } else { byteIndex }
+        let prefix = sliceUtf8(text: text, startByte: 0, endByte: clamped)
+        return match &self.shapeLine(font: font, fontSizePx: fontSizePx, dpiScale: dpiScale, text: prefix) {
+            .Ok(s) => s.metrics.advanceWidth,
+            .Err(_) => (prefix.count as Float) * fontSizePx * 0.58,
+        }
+    }
+
     public consuming func close(): Void {
         consume self.native.close()
     }
+}
+
+public struct TextSpan {
+    public let text: String
+    public let color: Color?
+    public let fontWeight: FontWeight?
+    public let fontFamily: FontFamily?
+    public let background: Color?
+}
+
+public func textSpan(
+    text: String,
+    color: Color? = nil,
+    fontWeight: FontWeight? = nil,
+    fontFamily: FontFamily? = nil,
+    background: Color? = nil): TextSpan {
+    return TextSpan(
+        text: text,
+        color: color,
+        fontWeight: fontWeight,
+        fontFamily: fontFamily,
+        background: background)
+}
+
+public struct WrappedLine {
+    public let text: String
+    public let startByte: Int
+    public let endByte: Int
+    public let width: Float
+    public let height: Float
+}
+
+public func sliceUtf8(text: String, startByte: Int, endByte: Int): String {
+    return UI.PlatformHAL.sliceUtf8(text: text, startByte: startByte, endByte: endByte)
+}
+
+public func codepointToUtf8(codepoint: UInt32): String {
+    return UI.PlatformHAL.codepointToUtf8(codepoint: codepoint)
+}
+
+public func utf8PrevBoundary(text: String, byteIndex: Int): Int {
+    if byteIndex <= 0 { return 0 }
+    var i = if byteIndex > text.count { text.count } else { byteIndex }
+    i -= 1
+    while i > 0 && (text[i] & 0xC0) == 0x80 {
+        i -= 1
+    }
+    return i
+}
+
+public func utf8NextBoundary(text: String, byteIndex: Int): Int {
+    if byteIndex >= text.count { return text.count }
+    var i = if byteIndex < 0 { 0 } else { byteIndex }
+    i += 1
+    while i < text.count && (text[i] & 0xC0) == 0x80 {
+        i += 1
+    }
+    return i
+}
+
+public func wrapTextHeadless(text: String, fontSizePx: Float, maxWidth: Float, lineHeightMult: Float = 1.4): [WrappedLine] {
+    let charW = fontSizePx * 0.58
+    let lineH = fontSizePx * lineHeightMult
+    var lines: [WrappedLine] = []
+    if text.count == 0 {
+        &lines.append(element: WrappedLine(text: "", startByte: 0, endByte: 0, width: 0.0, height: lineH))
+        return lines
+    }
+    var segStart = 0
+    var i = 0
+    while i <= text.count {
+        if i == text.count || text[i] == 10 {
+            let segEnd = i
+            if maxWidth <= 0.0 || segEnd == segStart {
+                let segText = sliceUtf8(text: text, startByte: segStart, endByte: segEnd)
+                &lines.append(element: WrappedLine(
+                    text: segText,
+                    startByte: segStart,
+                    endByte: segEnd,
+                    width: (segText.count as Float) * charW,
+                    height: lineH))
+            } else {
+                var curStart = segStart
+                var curW: Float = 0.0
+                var lastBreak = -1
+                var p = segStart
+                while p < segEnd {
+                    let b = text[p]
+                    let nextP = utf8NextBoundary(text: text, byteIndex: p)
+                    let cw: Float = if b >= 0x80 { fontSizePx } else { charW }
+                    if curW + cw > maxWidth && p > curStart {
+                        let breakAt = if lastBreak > curStart { lastBreak } else { p }
+                        let sub = sliceUtf8(text: text, startByte: curStart, endByte: breakAt)
+                        &lines.append(element: WrappedLine(
+                            text: sub,
+                            startByte: curStart,
+                            endByte: breakAt,
+                            width: curW,
+                            height: lineH))
+                        curStart = breakAt
+                        if curStart < segEnd && text[curStart] == 32 { curStart += 1 }
+                        curW = 0.0
+                        lastBreak = -1
+                        p = curStart
+                    } else {
+                        curW = curW + cw
+                        if b == 32 || b == 45 || b >= 0x80 {
+                            lastBreak = if b == 32 { p } else { nextP }
+                        }
+                        p = nextP
+                    }
+                }
+                let tail = sliceUtf8(text: text, startByte: curStart, endByte: segEnd)
+                &lines.append(element: WrappedLine(
+                    text: tail,
+                    startByte: curStart,
+                    endByte: segEnd,
+                    width: curW,
+                    height: lineH))
+            }
+            segStart = i + 1
+        }
+        i += 1
+    }
+    return lines
 }
 
 public func createTextSystem(

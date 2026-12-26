@@ -207,7 +207,7 @@ int main(void) {
         JOYEER_BACKEND_ABI_VERSION) {
         return 1;
     }
-    if (strcmp(joyeer_backend_llvm_version(), "22.1.8") != 0) {
+    if (strcmp(joyeer_backend_llvm_version(), "23.1.8") != 0) {
         return 2;
     }
 #if defined(_WIN32)

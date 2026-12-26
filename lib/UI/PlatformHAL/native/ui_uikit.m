@@ -678,6 +678,48 @@ int32_t joyeer_ui_window_wake_up(int64_t window) {
     return JOYEER_UI_OK;
 }
 
+int32_t joyeer_ui_window_set_ime_rect(
+    int64_t window, float x, float y, float width, float height) {
+    (void)window; (void)x; (void)y; (void)width; (void)height;
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_ime_text(
+    int64_t window, uint32_t kind, uint8_t* out_utf8, int32_t out_cap) {
+    (void)window; (void)kind; (void)out_utf8; (void)out_cap;
+    return 0;
+}
+
+int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind) {
+    (void)window; (void)cursor_kind;
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSString* str = [UIPasteboard generalPasteboard].string;
+        if (!str || str.length == 0) return 0;
+        NSData* data = [str dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data || data.length == 0) return 0;
+        int32_t len = (int32_t)data.length;
+        if (out_utf8 && len <= out_cap) memcpy(out_utf8, data.bytes, (size_t)len);
+        return len;
+    }
+}
+
+int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
+    if (text_len < 0 || (text_len > 0 && !text_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSString* str = (text_len > 0)
+            ? [[[NSString alloc] initWithBytes:text_utf8 length:(NSUInteger)text_len
+                                      encoding:NSUTF8StringEncoding] autorelease]
+            : @"";
+        [UIPasteboard generalPasteboard].string = str ? str : @"";
+        return JOYEER_UI_OK;
+    }
+}
+
 int32_t joyeer_ui_window_complete_task(int64_t window, int64_t task_id) {
     if (task_id <= 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
     pthread_mutex_lock(&g_ios_lock);

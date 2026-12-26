@@ -1,0 +1,212 @@
+import UI
+import System
+
+enum Role {
+    User,
+    Assistant,
+}
+
+extension Role: Equatable {}
+
+enum ToolStatus {
+    Running,
+    Done,
+    Error,
+}
+
+extension ToolStatus: Equatable {}
+
+struct ToolCall {
+    let id: Int
+    let name: String
+    let summary: String
+    let detail: String
+    var status: ToolStatus
+    var expanded: Bool
+}
+
+enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+}
+
+extension DiffLineKind: Equatable {}
+
+struct DiffLine {
+    let kind: DiffLineKind
+    let text: String
+}
+
+struct DiffCard {
+    let filePath: String
+    let additions: Int
+    let deletions: Int
+    let lines: [DiffLine]
+}
+
+struct ChatMessage {
+    let id: Int
+    let role: Role
+    var content: String
+    var toolCalls: [ToolCall]
+    let diff: DiffCard?
+    var streaming: Bool
+}
+
+struct Session {
+    let id: Int
+    let title: String
+    let branch: String
+    let model: String
+    var messages: [ChatMessage]
+    var tokenCount: Int
+}
+
+struct AppState {
+    var sessions: [Session]
+    var activeSessionId: Int
+    var draft: String
+    var isStreaming: Bool
+    var nextMessageId: Int
+    var nextSessionId: Int
+    let apiKey: String
+}
+
+enum AppAction {
+    SelectSession(Int),
+    NewSession,
+    DraftChanged(String),
+    SubmitPrompt,
+    QuickPrompt(String),
+    ToggleToolCall(messageId: Int, toolId: Int),
+    StreamChunk(sessionId: Int, messageId: Int, delta: String),
+    StreamToolCall(sessionId: Int, messageId: Int, name: String, summary: String, detail: String),
+    StreamDone(sessionId: Int, messageId: Int),
+    StreamError(sessionId: Int, messageId: Int, error: String),
+}
+
+func makeDraftChanged(value: String): AppAction {
+    return .DraftChanged(value)
+}
+
+func detectApiKey(): String {
+    return match System.environmentVariable(name: "MOSS_API_KEY") {
+        .Ok(.Some(v)) => v,
+        _ => "",
+    }
+}
+
+func initialAppState(): AppState {
+    let sampleDiff = DiffCard(
+        filePath: "lib/UI/app.joyeer",
+        additions: 18,
+        deletions: 4,
+        lines: [
+            DiffLine(kind: .Context, text: "    public mutating func step(nowNs: UInt64): Bool {"),
+            DiffLine(kind: .Removed, text: "-       reconcile(tree: &self.retained, root: element, actions: &self.actions)"),
+            DiffLine(kind: .Added, text: "+       reconcileWithInputs("),
+            DiffLine(kind: .Added, text: "+           tree: &self.retained, root: element,"),
+            DiffLine(kind: .Added, text: "+           actions: &self.actions, changeHandlers: &self.changeHandlers)"),
+            DiffLine(kind: .Context, text: "        &self.syncImeRect()"),
+        ])
+
+    let session1Messages: [ChatMessage] = [
+        ChatMessage(
+            id: 1,
+            role: .User,
+            content: "Build a pure-native GPU-rendered Moss Code desktop UI with zero WebView overhead, multi-line TextArea, IME composition, and live streaming.",
+            toolCalls: [],
+            diff: nil,
+            streaming: false),
+        ChatMessage(
+            id: 2,
+            role: .Assistant,
+            content: "I've wired the **pure-native Metal/D3D12 UI pipeline** in `lib/UI` without any browser engine or DOM.\n\n### What Changed\n- Extended `PlatformHAL` with `<NSTextInputClient>` IME preedit/commit, `NSPasteboard` clipboard, and `NSCursor` switching.\n- Added word/CJK wrapping, `RichText`, and retained `TextArea` with caret & drag selection.\n- Added `StreamSender<A>` for non-blocking background SSE token streaming.\n\n```joyeer\npublic func openTaskStream<A>(\n    tasks: inout AppTasks<A>,\n    capacity: Int = 64,\n    receiver: initializing ChannelReceiver<A?>,\n    stream: initializing StreamSender<A>): Int {\n    // Zero-copy SPSC channel waking the GPU UI thread\n    return &tasks.allocateTaskId()\n}\n```\n\nMemory stays minimal (~15-30 MB RSS) and idle CPU sits at **0%** thanks to event-driven `waitEvents(-1)`.",
+            toolCalls: [
+                ToolCall(
+                    id: 1,
+                    name: "Read",
+                    summary: "lib/UI/PlatformHAL/native/ui_macos.m",
+                    detail: "Inspected NSView keyDown, NSTextInputClient markedText, and Metal swapchain presentation.",
+                    status: .Done,
+                    expanded: false),
+                ToolCall(
+                    id: 2,
+                    name: "Edit",
+                    summary: "lib/UI/app.joyeer (+240 / -28)",
+                    detail: "Wired TextArea editing, Cmd/Ctrl+A/C/V/X clipboard shortcuts, IME preedit/commit, and StreamSender<A>.",
+                    status: .Done,
+                    expanded: false),
+                ToolCall(
+                    id: 3,
+                    name: "Bash",
+                    summary: "ctest -R ^UI\\. --output-on-failure",
+                    detail: "4/4 passed: UI.NativeOracle, UI.TestsDebug, UI.TestsOptimized, UI.Fern",
+                    status: .Done,
+                    expanded: false),
+            ],
+            diff: .Some(sampleDiff),
+            streaming: false),
+    ]
+
+    let session2Messages: [ChatMessage] = [
+        ChatMessage(
+            id: 3,
+            role: .User,
+            content: "Upgrade the embedded LLVM & LLD toolchain to 23.1.8 and verify macOS Debug builds.",
+            toolCalls: [],
+            diff: nil,
+            streaming: false),
+        ChatMessage(
+            id: 4,
+            role: .Assistant,
+            content: "Updated the pinned LLVM/LLD SDK version to `23.1.8` across `CMakeLists.txt`, `compiler/codegen/linker.cpp`, `scripts/validate.py`, and `docs/building.md`.\n\n- Verified `joyeer`, `fern`, `JoyeerUI`, and `JoyeerStandardLibrary` build cleanly.\n- All `UI.*` CTest targets pass on macOS ARM64.",
+            toolCalls: [
+                ToolCall(
+                    id: 1,
+                    name: "Bash",
+                    summary: "cmake --build out/build/macos-debug --target joyeer fern JoyeerUI",
+                    detail: "Built cleanly against Homebrew LLVM 23.1.8 (/opt/homebrew/opt/llvm).",
+                    status: .Done,
+                    expanded: false),
+            ],
+            diff: nil,
+            streaming: false),
+    ]
+
+    return AppState(
+        sessions: [
+            Session(
+                id: 1,
+                title: "GPU Text & IME",
+                branch: "feat/moss-code-native-ui",
+                model: "moss-coder-1",
+                messages: session1Messages,
+                tokenCount: 1420),
+            Session(
+                id: 2,
+                title: "LLVM 23.1.8 Upgrade",
+                branch: "feat/moss-code-native-ui",
+                model: "moss-coder-1",
+                messages: session2Messages,
+                tokenCount: 680),
+        ],
+        activeSessionId: 1,
+        draft: "",
+        isStreaming: false,
+        nextMessageId: 10,
+        nextSessionId: 3,
+        apiKey: detectApiKey())
+}
+
+func activeSessionIndex(state: AppState): Int {
+    var i = 0
+    while i < state.sessions.count {
+        if state.sessions[i].id == state.activeSessionId {
+            return i
+        }
+        i += 1
+    }
+    return 0
+}
