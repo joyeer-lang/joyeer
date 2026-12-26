@@ -1,0 +1,262 @@
+import UI
+
+enum GalleryPage {
+    Home,
+    Buttons,
+    Checkboxes,
+    TextInput,
+    Typography,
+    Surfaces,
+    Flexbox,
+    ScrollLists,
+    AsyncFiles,
+    Streaming,
+}
+
+extension GalleryPage: Equatable {}
+
+enum ThemePreset {
+    SlateDark,
+    MidnightIndigo,
+    WarmGraphite,
+}
+
+extension ThemePreset: Equatable {}
+
+enum TodoFilter {
+    All,
+    Active,
+    Completed,
+}
+
+extension TodoFilter: Equatable {}
+
+struct TodoItem {
+    let id: Int
+    let title: String
+    var done: Bool
+}
+
+struct GalleryState {
+    var page: GalleryPage
+    var theme: ThemePreset
+    // Buttons & Badges page
+    var clickCount: Int
+    var lastButtonClicked: String
+    // Checkboxes page
+    var optHardwareAccel: Bool
+    var optVsync: Bool
+    var optBatchUpload: Bool
+    var optCompactMode: Bool
+    // Text & IME Input page
+    var draftText: String
+    var submittedNotes: [String]
+    // Surfaces page
+    var cardRadius: Float
+    var shadowBlur: Float
+    // Flexbox page
+    var flexRow: Bool
+    var flexJustify: UI.JustifyContent
+    var flexGap: Float
+    // ScrollView & Todo page
+    var todos: [TodoItem]
+    var nextTodoId: Int
+    var todoPresetCursor: Int
+    var todoFilter: TodoFilter
+    // Async File Viewer page
+    var sampleFiles: [String]
+    var selectedFile: String
+    var fileLoading: Bool
+    var fileStatus: String
+    var fileLines: [String]
+    // Streaming & Composition page
+    var streamOutput: String
+    var isStreaming: Bool
+    var streamRuns: Int
+    var subComponentSaves: Int
+}
+
+enum GalleryAction {
+    SelectPage(GalleryPage),
+    SelectTheme(ThemePreset),
+    // Buttons
+    ButtonClicked(label: String, delta: Int),
+    ResetClicks,
+    // Checkboxes
+    ToggleHardwareAccel,
+    ToggleVsync,
+    ToggleBatchUpload,
+    ToggleCompactMode,
+    ToggleAllOptions,
+    // Text Input
+    DraftChanged(String),
+    SubmitDraft,
+    ClearNotes,
+    // Surfaces
+    SetCardRadius(Float),
+    SetShadowBlur(Float),
+    // Flexbox
+    SetFlexRow(Bool),
+    SetFlexJustify(UI.JustifyContent),
+    SetFlexGap(Float),
+    // Todo
+    AddTodoPreset,
+    ToggleTodo(Int),
+    RemoveTodo(Int),
+    SetTodoFilter(TodoFilter),
+    ClearCompletedTodos,
+    // Async File Viewer
+    LoadFile(String),
+    FileLoaded(path: String, lines: [String], byteCount: Int),
+    FileFailed(path: String, error: String),
+    // Streaming & Composition
+    StartStream,
+    StreamDelta(String),
+    StreamFinished,
+    SubSave,
+    SubReset,
+}
+
+func makeDraftChanged(value: String): GalleryAction {
+    return .DraftChanged(value)
+}
+
+struct ThemeColors {
+    let windowBg: UI.Color
+    let sidebarBg: UI.Color
+    let surfaceBg: UI.Color
+    let subtleBg: UI.Color
+    let accent: UI.Color
+    let accentHover: UI.Color
+    let border: UI.Color
+    let textPrimary: UI.Color
+    let textSecondary: UI.Color
+    let textMuted: UI.Color
+}
+
+func themeColors(preset: ThemePreset): ThemeColors {
+    return match preset {
+        .SlateDark => ThemeColors(
+            windowBg: UI.colorRgb8(r: 15, g: 19, b: 28),
+            sidebarBg: UI.colorRgb8(r: 19, g: 24, b: 36),
+            surfaceBg: UI.colorRgb8(r: 25, g: 32, b: 46),
+            subtleBg: UI.colorRgb8(r: 18, g: 23, b: 34),
+            accent: UI.colorRgb8(r: 45, g: 108, b: 223),
+            accentHover: UI.colorRgb8(r: 68, g: 132, b: 245),
+            border: UI.colorRgba8(r: 255, g: 255, b: 255, a: 22),
+            textPrimary: UI.colorRgb8(r: 248, g: 250, b: 252),
+            textSecondary: UI.colorRgb8(r: 203, g: 213, b: 225),
+            textMuted: UI.colorRgb8(r: 120, g: 136, b: 158)),
+        .MidnightIndigo => ThemeColors(
+            windowBg: UI.colorRgb8(r: 14, g: 15, b: 29),
+            sidebarBg: UI.colorRgb8(r: 20, g: 21, b: 40),
+            surfaceBg: UI.colorRgb8(r: 28, g: 30, b: 56),
+            subtleBg: UI.colorRgb8(r: 19, g: 20, b: 38),
+            accent: UI.colorRgb8(r: 124, g: 58, b: 237),
+            accentHover: UI.colorRgb8(r: 147, g: 84, b: 250),
+            border: UI.colorRgba8(r: 196, g: 181, b: 253, a: 28),
+            textPrimary: UI.colorRgb8(r: 248, g: 250, b: 252),
+            textSecondary: UI.colorRgb8(r: 209, g: 213, b: 235),
+            textMuted: UI.colorRgb8(r: 138, g: 142, b: 178)),
+        .WarmGraphite => ThemeColors(
+            windowBg: UI.colorRgb8(r: 20, g: 19, b: 18),
+            sidebarBg: UI.colorRgb8(r: 27, g: 25, b: 24),
+            surfaceBg: UI.colorRgb8(r: 36, g: 34, b: 32),
+            subtleBg: UI.colorRgb8(r: 25, g: 24, b: 22),
+            accent: UI.colorRgb8(r: 217, g: 119, b: 6),
+            accentHover: UI.colorRgb8(r: 245, g: 158, b: 11),
+            border: UI.colorRgba8(r: 255, g: 245, b: 235, a: 24),
+            textPrimary: UI.colorRgb8(r: 250, g: 247, b: 242),
+            textSecondary: UI.colorRgb8(r: 214, g: 208, b: 200),
+            textMuted: UI.colorRgb8(r: 150, g: 142, b: 132)),
+    }
+}
+
+func initialGalleryState(): GalleryState {
+    return GalleryState(
+        page: .Home,
+        theme: .SlateDark,
+        clickCount: 0,
+        lastButtonClicked: "None yet",
+        optHardwareAccel: true,
+        optVsync: true,
+        optBatchUpload: true,
+        optCompactMode: false,
+        draftText: "",
+        submittedNotes: [
+            "Pure-native Metal / D3D12 text editing with zero WebView.",
+            "Try typing Chinese / Japanese IME or Cmd/Ctrl+C/V/X!",
+        ],
+        cardRadius: 12.0,
+        shadowBlur: 18.0,
+        flexRow: true,
+        flexJustify: .SpaceBetween,
+        flexGap: 12.0,
+        todos: [
+            TodoItem(id: 1, title: "Explore Buttons, Checkboxes, and TextArea", done: true),
+            TodoItem(id: 2, title: "Test word & CJK wrapping in Typography", done: false),
+            TodoItem(id: 3, title: "Inspect Flexbox justify & gap controls", done: false),
+            TodoItem(id: 4, title: "Load a repo file asynchronously via spawn", done: false),
+        ],
+        nextTodoId: 5,
+        todoPresetCursor: 0,
+        todoFilter: .All,
+        sampleFiles: [
+            "README.md",
+            "AGENTS.md",
+            "example/README.md",
+            "example/ui-gallery/project.toml",
+            "lib/UI/element.joyeer",
+        ],
+        selectedFile: "",
+        fileLoading: false,
+        fileStatus: "Choose a file on the left to read asynchronously on a background task.",
+        fileLines: [],
+        streamOutput: "",
+        isStreaming: false,
+        streamRuns: 0,
+        subComponentSaves: 0)
+}
+
+// Reusable WinUI-Gallery-style page header.
+func pageHeader(title: String, subtitle: String, apiTag: String, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(gap: 6.0) {
+        UI.HStack(gap: 10.0, styles: [.Align(.Center)]) {
+            UI.Text(
+                value: title,
+                styles: [.FontSize(22.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+            UI.Badge(
+                label: apiTag,
+                background: UI.colorRgba8(r: 56, g: 189, b: 248, a: 32),
+                color: UI.colorRgb8(r: 125, g: 211, b: 252))
+        }
+        UI.Paragraph(
+            value: subtitle,
+            styles: [.FontSize(13.5), .Color(tc.textMuted)])
+        UI.Divider()
+    }
+}
+
+// Reusable WinUI-Gallery-style source code snippet box.
+func codeSnippetCard(code: String, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(
+        gap: 6.0,
+        styles: [
+            .Padding(14.0),
+            .CornerRadius(10.0),
+            .Background(UI.colorRgb8(r: 11, g: 15, b: 22)),
+            .Border(width: 1.0, color: tc.border),
+        ]) {
+        UI.Text(
+            value: "JOYEER SOURCE",
+            styles: [.FontFamily(.Mono), .FontSize(10.5), .FontWeight(.SemiBold), .Color(tc.textMuted)])
+        UI.Paragraph(
+            value: code,
+            styles: [
+                .FontFamily(.Mono),
+                .FontSize(12.0),
+                .LineHeight(1.45),
+                .Color(UI.colorRgb8(r: 186, g: 230, b: 253)),
+            ])
+    }
+}

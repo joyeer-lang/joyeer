@@ -1,0 +1,259 @@
+import UI
+
+enum MdBlock {
+    Heading(level: Int, text: String),
+    Paragraph(text: String),
+    Bullet(text: String),
+    CodeBlock(lang: String, lines: [String]),
+}
+
+func splitLines(text: String): [String] {
+    var lines: [String] = []
+    var start = 0
+    var i = 0
+    while i <= text.count {
+        if i == text.count || text[i] == 10 {
+            let end = if i > start && text[i - 1] == 13 { i - 1 } else { i }
+            &lines.append(element: UI.sliceUtf8(text: text, startByte: start, endByte: end))
+            start = i + 1
+        }
+        i += 1
+    }
+    return lines
+}
+
+func startsWithPrefix(text: String, prefix: String): Bool {
+    if text.count < prefix.count { return false }
+    return UI.sliceUtf8(text: text, startByte: 0, endByte: prefix.count) == prefix
+}
+
+func parseMarkdownBlocks(text: String): [MdBlock] {
+    let lines = splitLines(text: text)
+    var blocks: [MdBlock] = []
+    var inCode = false
+    var codeLang = ""
+    var codeLines: [String] = []
+    var paraBuf = ""
+
+    var i = 0
+    while i < lines.count {
+        let line = lines[i]
+        if startsWithPrefix(text: line, prefix: "```") {
+            if paraBuf.count > 0 {
+                &blocks.append(element: .Paragraph(text: paraBuf))
+                paraBuf = ""
+            }
+            if inCode {
+                &blocks.append(element: .CodeBlock(lang: codeLang, lines: codeLines))
+                inCode = false
+                codeLang = ""
+                codeLines = []
+            } else {
+                inCode = true
+                codeLang = UI.sliceUtf8(text: line, startByte: 3, endByte: line.count)
+                codeLines = []
+            }
+        } else if inCode {
+            &codeLines.append(element: line)
+        } else if line.count == 0 {
+            if paraBuf.count > 0 {
+                &blocks.append(element: .Paragraph(text: paraBuf))
+                paraBuf = ""
+            }
+        } else if startsWithPrefix(text: line, prefix: "### ") {
+            if paraBuf.count > 0 {
+                &blocks.append(element: .Paragraph(text: paraBuf))
+                paraBuf = ""
+            }
+            &blocks.append(element: .Heading(level: 3, text: UI.sliceUtf8(text: line, startByte: 4, endByte: line.count)))
+        } else if startsWithPrefix(text: line, prefix: "## ") {
+            if paraBuf.count > 0 {
+                &blocks.append(element: .Paragraph(text: paraBuf))
+                paraBuf = ""
+            }
+            &blocks.append(element: .Heading(level: 2, text: UI.sliceUtf8(text: line, startByte: 3, endByte: line.count)))
+        } else if startsWithPrefix(text: line, prefix: "- ") {
+            if paraBuf.count > 0 {
+                &blocks.append(element: .Paragraph(text: paraBuf))
+                paraBuf = ""
+            }
+            &blocks.append(element: .Bullet(text: UI.sliceUtf8(text: line, startByte: 2, endByte: line.count)))
+        } else {
+            if paraBuf.count > 0 {
+                paraBuf = paraBuf + " " + line
+            } else {
+                paraBuf = line
+            }
+        }
+        i += 1
+    }
+
+    if inCode {
+        &blocks.append(element: .CodeBlock(lang: codeLang, lines: codeLines))
+    }
+    if paraBuf.count > 0 {
+        &blocks.append(element: .Paragraph(text: paraBuf))
+    }
+    return blocks
+}
+
+// Parses inline `code` and **bold** spans for UI.RichText.
+func parseInlineSpans(text: String, baseColor: UI.Color): [UI.TextSpan] {
+    var spans: [UI.TextSpan] = []
+    var segStart = 0
+    var i = 0
+    while i < text.count {
+        if text[i] == 96 {
+            // Backtick inline code
+            var close = i + 1
+            while close < text.count && text[close] != 96 {
+                close += 1
+            }
+            if close < text.count {
+                if i > segStart {
+                    &spans.append(element: UI.textSpan(
+                        text: UI.sliceUtf8(text: text, startByte: segStart, endByte: i),
+                        color: .Some(baseColor)))
+                }
+                let code = UI.sliceUtf8(text: text, startByte: i + 1, endByte: close)
+                &spans.append(element: UI.textSpan(
+                    text: code,
+                    color: .Some(UI.colorRgb8(r: 244, g: 180, b: 132)),
+                    fontFamily: .Some(.Mono),
+                    background: .Some(UI.colorRgb8(r: 30, g: 38, b: 54))))
+                i = close + 1
+                segStart = i
+                continue
+            }
+        } else if text[i] == 42 && i + 1 < text.count && text[i + 1] == 42 {
+            // **bold**
+            var close = i + 2
+            while close + 1 < text.count && !(text[close] == 42 && text[close + 1] == 42) {
+                close += 1
+            }
+            if close + 1 < text.count {
+                if i > segStart {
+                    &spans.append(element: UI.textSpan(
+                        text: UI.sliceUtf8(text: text, startByte: segStart, endByte: i),
+                        color: .Some(baseColor)))
+                }
+                let bold = UI.sliceUtf8(text: text, startByte: i + 2, endByte: close)
+                &spans.append(element: UI.textSpan(
+                    text: bold,
+                    color: .Some(UI.colorRgb8(r: 248, g: 250, b: 252)),
+                    fontWeight: .Some(.SemiBold)))
+                i = close + 2
+                segStart = i
+                continue
+            }
+        }
+        i += 1
+    }
+    if segStart < text.count {
+        &spans.append(element: UI.textSpan(
+            text: UI.sliceUtf8(text: text, startByte: segStart, endByte: text.count),
+            color: .Some(baseColor)))
+    }
+    if spans.count == 0 {
+        &spans.append(element: UI.textSpan(text: text, color: .Some(baseColor)))
+    }
+    return spans
+}
+
+func isIdentByte(b: UInt8): Bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+func isKeyword(word: String): Bool {
+    return word == "func" || word == "let" || word == "var" || word == "struct" ||
+        word == "enum" || word == "match" || word == "return" || word == "import" ||
+        word == "public" || word == "private" || word == "if" || word == "else" ||
+        word == "while" || word == "for" || word == "in" || word == "consume" ||
+        word == "inout" || word == "mutating" || word == "consuming" || word == "initializing"
+}
+
+// Lightweight syntax highlighter producing monospace UI.TextSpan tokens for code blocks.
+func highlightCodeLine(line: String): [UI.TextSpan] {
+    var spans: [UI.TextSpan] = []
+    let colorDefault = UI.colorRgb8(r: 226, g: 232, b: 240)
+    let colorKeyword = UI.colorRgb8(r: 192, g: 132, b: 252)
+    let colorType = UI.colorRgb8(r: 96, g: 165, b: 250)
+    let colorString = UI.colorRgb8(r: 134, g: 239, b: 172)
+    let colorComment = UI.colorRgb8(r: 100, g: 116, b: 139)
+    let colorNumber = UI.colorRgb8(r: 251, g: 191, b: 36)
+
+    var i = 0
+    while i < line.count {
+        let b = line[i]
+        // Line comment //
+        if b == 47 && i + 1 < line.count && line[i + 1] == 47 {
+            &spans.append(element: UI.textSpan(
+                text: UI.sliceUtf8(text: line, startByte: i, endByte: line.count),
+                color: .Some(colorComment),
+                fontFamily: .Some(.Mono)))
+            break
+        }
+        // String literal "..."
+        if b == 34 {
+            var j = i + 1
+            while j < line.count && line[j] != 34 {
+                if line[j] == 92 && j + 1 < line.count { j += 2 } else { j += 1 }
+            }
+            if j < line.count { j += 1 }
+            &spans.append(element: UI.textSpan(
+                text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+                color: .Some(colorString),
+                fontFamily: .Some(.Mono)))
+            i = j
+            continue
+        }
+        // Number literal
+        if b >= 48 && b <= 57 {
+            var j = i + 1
+            while j < line.count && ((line[j] >= 48 && line[j] <= 57) || line[j] == 46) {
+                j += 1
+            }
+            &spans.append(element: UI.textSpan(
+                text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+                color: .Some(colorNumber),
+                fontFamily: .Some(.Mono)))
+            i = j
+            continue
+        }
+        // Identifier / keyword / PascalCase type
+        if isIdentByte(b: b) {
+            var j = i + 1
+            while j < line.count && isIdentByte(b: line[j]) {
+                j += 1
+            }
+            let word = UI.sliceUtf8(text: line, startByte: i, endByte: j)
+            let tokColor = if isKeyword(word: word) {
+                colorKeyword
+            } else if b >= 65 && b <= 90 {
+                colorType
+            } else {
+                colorDefault
+            }
+            &spans.append(element: UI.textSpan(
+                text: word,
+                color: .Some(tokColor),
+                fontFamily: .Some(.Mono)))
+            i = j
+            continue
+        }
+        // Punctuation / whitespace run
+        var j = i + 1
+        while j < line.count && !isIdentByte(b: line[j]) && line[j] != 34 && line[j] != 47 {
+            j += 1
+        }
+        &spans.append(element: UI.textSpan(
+            text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+            color: .Some(colorDefault),
+            fontFamily: .Some(.Mono)))
+        i = j
+    }
+    if spans.count == 0 {
+        &spans.append(element: UI.textSpan(text: " ", color: .Some(colorDefault), fontFamily: .Some(.Mono)))
+    }
+    return spans
+}

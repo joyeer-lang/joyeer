@@ -1,6 +1,6 @@
 # 0017: Desktop UI framework
 
-- Status: in progress (updated 2026-12-04)
+- Status: in progress (updated 2026-12-26)
 - Decisions: builds on
   [0015](../decisions/0015-noncopyable-and-linear-types.md) (noncopyable
   `deinit` resource owners),
@@ -406,13 +406,22 @@ implementation, and area reviewer sign-off.
   [compiler/codegen/linker.cpp](../../compiler/codegen/linker.cpp) and `fern`
   (`[native.macos] frameworks = [...]`) for `Cocoa`, `Metal`, `QuartzCore`, and
   `CoreText`.
-- [ ] **UI controls — `TextField`, IME, and clipboard.** Add Win32
-  `WM_IME_COMPOSITION` / candidate-window positioning, caret/selection/undo in
-  the retained arena, and system clipboard integration.
-- [ ] **macOS backend.** Implement `AppKit` window/CAMetalLayer + `CoreText`
+- [ ] **UI controls — `TextField`/`TextArea`, IME, and clipboard.** Pure-Joyeer
+  `Paragraph`, `RichText`, multi-line `TextArea`, retained caret/selection/IME
+  preedit, `Cmd/Ctrl+A/C/V/X` clipboard shortcuts, `NSCursor` switching, and
+  macOS AppKit `<NSTextInputClient>` + `NSPasteboard` are implemented and
+  verified; Win32 `WM_IME_COMPOSITION` and `OpenClipboard` native wiring remain
+  to be completed on Windows.
+- [x] **macOS backend.** Implement `AppKit` window/`CAMetalLayer` + `CoreText`
   text shim alongside `sokol_gfx` (`SOKOL_METAL`) behind the same
   `PlatformHAL` C ABI, reusing 100% of the pure-Joyeer atlas, Flexbox,
   retained arena, and component layers.
+  Evidence: `lib/UI/PlatformHAL/native/ui_macos.m` (AppKit window, Metal layer,
+  normalized keycodes, `<NSTextInputClient>` IME preedit/commit + candidate
+  rect, `NSPasteboard` clipboard, `NSCursor` switching), `ui_coretext.m`,
+  `ui_sokol.c` (`SOKOL_METAL`); verified on macOS ARM64 by `UI.NativeOracle`,
+  `UI.TestsDebug`, `UI.TestsOptimized`, `UI.Fern` (4/4), and
+  `example/moss-code/` (`--smoke-test` + live launch at `0.0%` idle CPU).
 - [ ] **Linux backend.** Implement `Wayland`/`X11` window + `HarfBuzz`/`FreeType`
   text shim alongside `sokol_gfx` (`SOKOL_GLCORE` / `SOKOL_VULKAN`) behind
   `PlatformHAL`.
@@ -457,6 +466,29 @@ None currently open. Settled choices:
 
 ## Progress log
 
+- 2026-12-26: Implemented M4 pure-native text editing, IME, clipboard, cursor,
+  streaming tasks, and the `example/moss-code/` pure-native GPU desktop UI
+  on macOS ARM64 (with LLVM 23.1.8):
+  - Extended `PlatformHAL` (`ui_native.h`, `ui_macos.m`, `ui_win32.c`,
+    `ui_uikit.m`, `PlatformHAL/window.joyeer`, `lib/UI/window.joyeer`) with
+    normalized keycodes, `<NSTextInputClient>` IME preedit/commit & candidate
+    positioning (`setImeRect`, `imePreeditText`, `imeCommitText`),
+    `NSPasteboard` clipboard (`clipboardRead`/`clipboardWrite`), and
+    `NSCursor` switching (`setCursor`).
+  - Extended pure-Joyeer `lib/UI` (`style.joyeer`, `text.joyeer`,
+    `element.joyeer`, `retained.joyeer`, `app.joyeer`) with `.FontFamily(.Mono)`,
+    `.LineHeight`, `.Wrap`, ASCII/CJK/newline wrapping, `Paragraph`, `RichText`,
+    multi-line `TextArea`, 2-pass width-aware wrapped layout, mouse drag
+    selection, keyboard editing & `Cmd/Ctrl+A/C/V/X` shortcuts, and
+    multi-message `StreamSender<A>` / `openTaskStream` for live background
+    streaming.
+  - Built and verified `example/moss-code/` (pure-native GPU-rendered
+    Moss Code desktop UI with sessions sidebar, Markdown + monospace
+    syntax-highlighted code blocks, unified diff cards, collapsible tool-call
+    cards, multi-line `TextArea` composer, and live SSE streaming via
+    `Http.openHttpStream` + `Foundation.parseSseLine`): `UI.*` (4/4),
+    `--smoke-test` (exit `0`), and live macOS launch (`0.0%` idle CPU, clean
+    exit).
 - 2026-12-04: Completed Phase 3 (M3) declarative UI ergonomics, core language
   prerequisites, and M3 demos on Windows ARM64 (with Plan 0014 Phase 3's
   closures and generic methods remaining tracked in Plan 0014):

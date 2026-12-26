@@ -1,0 +1,308 @@
+import UI
+import UI.PlatformHAL
+
+func todoPresetTitles(): [String] {
+    return [
+        "Benchmark GPU glyph atlas batch upload",
+        "Verify high-DPI pixel rounding on Retina display",
+        "Test Chinese / Japanese IME candidate window",
+        "Audit 0% idle CPU event-driven waitEvents(-1)",
+        "Add custom component to UI Gallery",
+    ]
+}
+
+func update(
+    state: inout GalleryState,
+    action: GalleryAction,
+    tasks: inout UI.AppTasks<GalleryAction>): UI.Command<GalleryAction> {
+    match action {
+        .SelectPage(next) => { &state.page = next },
+        .SelectTheme(next) => { &state.theme = next },
+        .ButtonClicked(label: lbl, delta: d) => {
+            &state.clickCount += d
+            &state.lastButtonClicked = lbl
+        },
+        .ResetClicks => {
+            &state.clickCount = 0
+            &state.lastButtonClicked = "Reset"
+        },
+        .ToggleHardwareAccel => { &state.optHardwareAccel = !state.optHardwareAccel },
+        .ToggleVsync => { &state.optVsync = !state.optVsync },
+        .ToggleBatchUpload => { &state.optBatchUpload = !state.optBatchUpload },
+        .ToggleCompactMode => { &state.optCompactMode = !state.optCompactMode },
+        .ToggleAllOptions => {
+            let allOn = state.optHardwareAccel && state.optVsync && state.optBatchUpload && state.optCompactMode
+            let next = !allOn
+            &state.optHardwareAccel = next
+            &state.optVsync = next
+            &state.optBatchUpload = next
+            &state.optCompactMode = next
+        },
+        .DraftChanged(next) => { &state.draftText = next },
+        .SubmitDraft => {
+            if state.draftText.count > 0 {
+                &state.submittedNotes.append(element: state.draftText)
+                &state.draftText = ""
+            }
+        },
+        .ClearNotes => { &state.submittedNotes = [] },
+        .SetCardRadius(r) => { &state.cardRadius = r },
+        .SetShadowBlur(b) => { &state.shadowBlur = b },
+        .SetFlexRow(isRow) => { &state.flexRow = isRow },
+        .SetFlexJustify(j) => { &state.flexJustify = j },
+        .SetFlexGap(g) => { &state.flexGap = g },
+        .AddTodoPreset => {
+            let presets = todoPresetTitles()
+            let title = presets[state.todoPresetCursor % presets.count]
+            &state.todoPresetCursor += 1
+            &state.todos.append(element: TodoItem(id: state.nextTodoId, title: "\(title) (#\(state.nextTodoId))", done: false))
+            &state.nextTodoId += 1
+        },
+        .ToggleTodo(targetId) => {
+            var updated: [TodoItem] = []
+            for item in state.todos {
+                if item.id == targetId {
+                    &updated.append(element: TodoItem(id: item.id, title: item.title, done: !item.done))
+                } else {
+                    &updated.append(element: item)
+                }
+            }
+            &state.todos = updated
+        },
+        .RemoveTodo(targetId) => {
+            var kept: [TodoItem] = []
+            for item in state.todos {
+                if item.id != targetId {
+                    &kept.append(element: item)
+                }
+            }
+            &state.todos = kept
+        },
+        .SetTodoFilter(f) => { &state.todoFilter = f },
+        .ClearCompletedTodos => {
+            var kept: [TodoItem] = []
+            for item in state.todos {
+                if !item.done {
+                    &kept.append(element: item)
+                }
+            }
+            &state.todos = kept
+        },
+        .LoadFile(path) => {
+            &state.selectedFile = path
+            &state.fileLoading = true
+            &state.fileStatus = "Loading \(path) on background thread..."
+            var rx: ChannelReceiver<GalleryAction>
+            var reply: UI.TaskReply<GalleryAction>
+            let taskId = UI.openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+            let handle = spawn(
+                function: readFileWorker,
+                input: consume ReadFileJob(path: path, reply: consume reply))
+            &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .FileLoaded(path: p, lines: loaded, byteCount: bytes) => {
+            if p == state.selectedFile {
+                &state.fileLoading = false
+                &state.fileLines = loaded
+                &state.fileStatus = "\(p) — \(bytes) bytes, showing \(loaded.count) lines"
+            }
+        },
+        .FileFailed(path: p, error: msg) => {
+            if p == state.selectedFile {
+                &state.fileLoading = false
+                &state.fileLines = [msg]
+                &state.fileStatus = "Error: \(p)"
+            }
+        },
+        .StartStream => {
+            if !state.isStreaming {
+                &state.isStreaming = true
+                &state.streamOutput = ""
+                &state.streamRuns += 1
+                var rx: ChannelReceiver<GalleryAction?>
+                var stream: UI.StreamSender<GalleryAction>
+                let taskId = UI.openTaskStream(tasks: &tasks, capacity: 32, receiver: &rx, stream: &stream)
+                let handle = spawn(function: demoStreamWorker, input: consume stream)
+                &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
+            }
+        },
+        .StreamDelta(chunk) => {
+            &state.streamOutput = state.streamOutput + chunk
+        },
+        .StreamFinished => {
+            &state.isStreaming = false
+        },
+        .SubSave => { &state.subComponentSaves += 1 },
+        .SubReset => { &state.subComponentSaves = 0 },
+    }
+    return UI.commandNone()
+}
+
+func navItem(label: String, page: GalleryPage, active: GalleryPage, tc: ThemeColors): UI.Element<GalleryAction> {
+    let isSel = page == active
+    return UI.View(
+        styles: [
+            .PaddingXY(horizontal: 10.0, vertical: 7.0),
+            .CornerRadius(7.0),
+            .Background(if isSel { tc.accent } else { UI.colorTransparent() }),
+            .Transition(ms: 100),
+            .Hover([.Background(if isSel { tc.accentHover } else { UI.colorRgba8(r: 255, g: 255, b: 255, a: 18) })]),
+        ],
+        onClick: .Some(.SelectPage(page))) {
+        UI.Text(
+            value: label,
+            styles: [
+                .FontSize(13.0),
+                .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                .Color(if isSel { UI.colorRgb8(r: 255, g: 255, b: 255) } else { tc.textSecondary }),
+            ])
+    }
+}
+
+func navSectionHeader(title: String, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.Text(
+        value: title,
+        styles: [
+            .FontSize(10.5),
+            .FontWeight(.SemiBold),
+            .Color(tc.textMuted),
+            .PaddingXY(horizontal: 10.0, vertical: 4.0),
+        ])
+}
+
+func viewSidebar(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return UI.VStack(
+        gap: 6.0,
+        styles: [
+            .Width(.Px(236.0)),
+            .Height(.Percent(100.0)),
+            .Padding(12.0),
+            .Background(tc.sidebarBg),
+            .Border(width: 1.0, color: tc.border),
+        ]) {
+        UI.HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 6.0, vertical: 6.0)]) {
+            UI.Text(
+                value: "UI Gallery",
+                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+            UI.Spacer()
+            UI.Badge(label: "Joyeer", background: tc.accent, color: UI.colorRgb8(r: 255, g: 255, b: 255))
+        }
+        UI.Divider()
+        UI.ScrollView(styles: [.FlexGrow(1.0), .Gap(4.0)], key: "gallery-nav-scroll") {
+            navItem(label: "Home", page: .Home, active: state.page, tc: tc)
+            navSectionHeader(title: "BASIC INPUT", tc: tc)
+            navItem(label: "Buttons & Badges", page: .Buttons, active: state.page, tc: tc)
+            navItem(label: "Checkboxes", page: .Checkboxes, active: state.page, tc: tc)
+            navItem(label: "Text & IME Input", page: .TextInput, active: state.page, tc: tc)
+            navSectionHeader(title: "TYPOGRAPHY & GPU", tc: tc)
+            navItem(label: "Typography & RichText", page: .Typography, active: state.page, tc: tc)
+            navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
+            navSectionHeader(title: "LAYOUT & LISTS", tc: tc)
+            navItem(label: "Flexbox Layout", page: .Flexbox, active: state.page, tc: tc)
+            navItem(label: "ScrollView & Todo", page: .ScrollLists, active: state.page, tc: tc)
+            navSectionHeader(title: "ASYNC & TEA", tc: tc)
+            navItem(label: "Async File Viewer", page: .AsyncFiles, active: state.page, tc: tc)
+            navItem(label: "Streaming & mapAction", page: .Streaming, active: state.page, tc: tc)
+        }
+        UI.Divider()
+        UI.HStack(gap: 6.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
+            UI.Button(label: "Slate", onClick: .SelectTheme(.SlateDark), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .SlateDark { tc.accent } else { tc.surfaceBg })])
+            UI.Button(label: "Indigo", onClick: .SelectTheme(.MidnightIndigo), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .MidnightIndigo { tc.accent } else { tc.surfaceBg })])
+            UI.Button(label: "Warm", onClick: .SelectTheme(.WarmGraphite), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .WarmGraphite { tc.accent } else { tc.surfaceBg })])
+        }
+    }
+}
+
+func viewActivePage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+    return match state.page {
+        .Home => viewHomePage(state: state, tc: tc),
+        .Buttons => viewButtonsPage(state: state, tc: tc),
+        .Checkboxes => viewCheckboxesPage(state: state, tc: tc),
+        .TextInput => viewTextInputPage(state: state, tc: tc),
+        .Typography => viewTypographyPage(state: state, tc: tc),
+        .Surfaces => viewSurfacesPage(state: state, tc: tc),
+        .Flexbox => viewFlexboxPage(state: state, tc: tc),
+        .ScrollLists => viewScrollListsPage(state: state, tc: tc),
+        .AsyncFiles => viewAsyncFilesPage(state: state, tc: tc),
+        .Streaming => viewStreamingPage(state: state, tc: tc),
+    }
+}
+
+func view(state: GalleryState): UI.Element<GalleryAction> {
+    let tc = themeColors(preset: state.theme)
+    return UI.HStack(
+        gap: 0.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .Height(.Percent(100.0)),
+            .Background(tc.windowBg),
+        ]) {
+        viewSidebar(state: state, tc: tc)
+        UI.ScrollView(
+            styles: [.FlexGrow(1.0), .Height(.Percent(100.0)), .Padding(24.0)],
+            key: "gallery-content-scroll") {
+            viewActivePage(state: state, tc: tc)
+        }
+    }
+}
+
+func runSmokeTest(): Int {
+    var driver: UI.AppDriver<GalleryState, GalleryAction>
+    match UI.createAppDriver(
+        options: UI.AppOptions(
+            title: "Joyeer UI Gallery (Smoke Test)",
+            width: 1120,
+            height: 740,
+            hidden: true,
+            softwareAdapter: true),
+        initialState: initialGalleryState(),
+        initialCommand: .Batch([
+            .Emit(.SelectPage(.Buttons)),
+            .Emit(.ButtonClicked(label: "Smoke", delta: 3)),
+            .Emit(.SelectPage(.Streaming)),
+            .Emit(.StartStream),
+        ]),
+        update: update,
+        view: view) {
+        .Ok(d) => { driver = consume d },
+        .Err(_) => {
+            print(value: "FAIL: could not create Gallery AppDriver")
+            return 1
+        },
+    }
+
+    var steps = 0
+    while steps < 25 && driver.isRunning() {
+        let _ok = &driver.step(nowNs: UI.PlatformHAL.monotonicNanoseconds())
+        steps += 1
+        if !driver.needsAnimationFrame() && steps >= 2 {
+            break
+        }
+        let _w = driver.waitEvents()
+    }
+    consume driver.shutdown()
+    print(value: "ui-gallery smoke test passed (\(steps) steps)")
+    return 0
+}
+
+func main(args: [String]): Int {
+    var i = 0
+    while i < args.count {
+        if args[i] == "--smoke-test" {
+            return runSmokeTest()
+        }
+        i += 1
+    }
+    return match UI.runApp(
+        options: UI.AppOptions(
+            title: "Joyeer UI Gallery",
+            width: 1160,
+            height: 760,
+            clearColor: UI.colorRgb8(r: 15, g: 19, b: 28)),
+        initialState: initialGalleryState(),
+        update: update,
+        view: view) {
+        .Ok(()) => 0,
+        .Err(_) => 1,
+    }
+}

@@ -176,9 +176,40 @@ static void mac_push_event_locked(
 }
 @end
 
-@interface JoyeerMacView : NSView {
+static uint32_t mac_normalize_keycode(NSEvent* event) {
+    unsigned short kc = event.keyCode;
+    switch (kc) {
+        case 51: return 8u;   // Backspace
+        case 48: return 9u;   // Tab
+        case 36: return 13u;  // Return
+        case 76: return 13u;  // Numpad Enter
+        case 53: return 27u;  // Escape
+        case 49: return 32u;  // Space
+        case 116: return 33u; // Page Up
+        case 121: return 34u; // Page Down
+        case 119: return 35u; // End
+        case 115: return 36u; // Home
+        case 123: return 37u; // Left
+        case 126: return 38u; // Up
+        case 124: return 39u; // Right
+        case 125: return 40u; // Down
+        case 117: return 46u; // Forward Delete
+        default: break;
+    }
+    NSString* chars = event.charactersIgnoringModifiers;
+    if (chars.length > 0) {
+        unichar ch = [chars characterAtIndex:0];
+        if (ch >= 'a' && ch <= 'z') return (uint32_t)(ch - 'a' + 'A');
+        if (ch >= 'A' && ch <= 'Z') return (uint32_t)ch;
+        if (ch >= '0' && ch <= '9') return (uint32_t)ch;
+    }
+    return (uint32_t)kc;
+}
+
+@interface JoyeerMacView : NSView <NSTextInputClient> {
 @public
     JoyeerUiAppleWindow* win;
+    BOOL ime_handled_keydown;
 }
 @end
 
@@ -222,23 +253,147 @@ static void mac_push_event_locked(
 }
 - (void)keyDown:(NSEvent*)event {
     uint32_t mods = mac_modifiers(event.modifierFlags);
-    uint32_t kc = event.keyCode == 53 ? 27u : (uint32_t)event.keyCode;
+    uint32_t kc = mac_normalize_keycode(event);
+    BOOL hadMarked = NO;
     os_unfair_lock_lock(&g_mac_lock);
-    mac_push_event_locked(win, JOYEER_UI_EVENT_KEY_DOWN, mods, 0.0f, 0.0f, kc, event.isARepeat ? 1u : 0u);
-    NSString* chars = event.characters;
-    if (chars.length > 0 && !(mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META))) {
-        unichar ch = [chars characterAtIndex:0];
-        if (ch >= 0x20u && ch != 0x7Fu) {
-            mac_push_event_locked(win, JOYEER_UI_EVENT_TEXT_INPUT, mods, 0.0f, 0.0f, (uint32_t)ch, 0);
-        }
-    }
+    hadMarked = (win && win->ime_preedit_len > 0);
     os_unfair_lock_unlock(&g_mac_lock);
+
+    self->ime_handled_keydown = NO;
+    if (!(mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META))) {
+        [self interpretKeyEvents:@[event]];
+    }
+
+    // Forward KeyDown for shortcuts, navigation/editing keys, or when IME did not consume the key.
+    BOOL isControlKey = (kc == 8u || kc == 9u || kc == 13u || kc == 27u ||
+        (kc >= 33u && kc <= 40u) || kc == 46u);
+    if (!hadMarked && (!self->ime_handled_keydown || isControlKey ||
+        (mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META)))) {
+        os_unfair_lock_lock(&g_mac_lock);
+        mac_push_event_locked(win, JOYEER_UI_EVENT_KEY_DOWN, mods, 0.0f, 0.0f, kc, event.isARepeat ? 1u : 0u);
+        os_unfair_lock_unlock(&g_mac_lock);
+    }
 }
 - (void)keyUp:(NSEvent*)event {
-    uint32_t kc = event.keyCode == 53 ? 27u : (uint32_t)event.keyCode;
+    uint32_t kc = mac_normalize_keycode(event);
     os_unfair_lock_lock(&g_mac_lock);
     mac_push_event_locked(win, JOYEER_UI_EVENT_KEY_UP, mac_modifiers(event.modifierFlags), 0.0f, 0.0f, kc, 0);
     os_unfair_lock_unlock(&g_mac_lock);
+}
+
+// ---- NSTextInputClient ----
+
+- (void)doCommandBySelector:(SEL)selector {
+    (void)selector;
+    // Let keyDown emit normalized KEY_DOWN for navigation/control keys.
+}
+
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    NSString* text = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString*)string string]
+        : (NSString*)string;
+    if (!text || text.length == 0) return;
+    self->ime_handled_keydown = YES;
+    NSData* utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8 || utf8.length == 0) return;
+    uint32_t len = (uint32_t)(utf8.length < JOYEER_UI_IME_BUF_CAP ? utf8.length : JOYEER_UI_IME_BUF_CAP);
+    os_unfair_lock_lock(&g_mac_lock);
+    if (win) {
+        if (win->ime_preedit_len > 0) {
+            win->ime_preedit_len = 0;
+            win->ime_preedit_cursor = 0;
+            mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f, 0, 0);
+        }
+        memcpy(win->ime_commit, utf8.bytes, len);
+        win->ime_commit_len = len;
+        mac_push_event_locked(win, JOYEER_UI_EVENT_IME_COMMIT, 0, 0.0f, 0.0f, len, 0);
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    NSString* text = [string isKindOfClass:[NSAttributedString class]]
+        ? [(NSAttributedString*)string string]
+        : (NSString*)string;
+    self->ime_handled_keydown = YES;
+    os_unfair_lock_lock(&g_mac_lock);
+    if (win) {
+        if (!text || text.length == 0) {
+            win->ime_preedit_len = 0;
+            win->ime_preedit_cursor = 0;
+        } else {
+            NSData* utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+            uint32_t len = utf8 ? (uint32_t)(utf8.length < JOYEER_UI_IME_BUF_CAP ? utf8.length : JOYEER_UI_IME_BUF_CAP) : 0u;
+            if (len > 0) memcpy(win->ime_preedit, utf8.bytes, len);
+            win->ime_preedit_len = len;
+            NSUInteger prefixChars = selectedRange.location <= text.length ? selectedRange.location : text.length;
+            NSData* prefixUtf8 = [[text substringToIndex:prefixChars] dataUsingEncoding:NSUTF8StringEncoding];
+            win->ime_preedit_cursor = prefixUtf8 ? (uint32_t)(prefixUtf8.length <= len ? prefixUtf8.length : len) : len;
+        }
+        mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f,
+            win->ime_preedit_len, win->ime_preedit_cursor);
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+
+- (void)unmarkText {
+    os_unfair_lock_lock(&g_mac_lock);
+    if (win && win->ime_preedit_len > 0) {
+        win->ime_preedit_len = 0;
+        win->ime_preedit_cursor = 0;
+        mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f, 0, 0);
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+
+- (BOOL)hasMarkedText {
+    BOOL has = NO;
+    os_unfair_lock_lock(&g_mac_lock);
+    has = (win && win->ime_preedit_len > 0);
+    os_unfair_lock_unlock(&g_mac_lock);
+    return has;
+}
+
+- (NSRange)markedRange {
+    NSUInteger len = 0;
+    os_unfair_lock_lock(&g_mac_lock);
+    len = win ? win->ime_preedit_len : 0u;
+    os_unfair_lock_unlock(&g_mac_lock);
+    return len > 0 ? NSMakeRange(0, len) : NSMakeRange(NSNotFound, 0);
+}
+
+- (NSRange)selectedRange {
+    return NSMakeRange(0, 0);
+}
+
+- (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText {
+    return @[];
+}
+
+- (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range;
+    if (actualRange) *actualRange = NSMakeRange(NSNotFound, 0);
+    return nil;
+}
+
+- (NSUInteger)characterIndexForPoint:(NSPoint)point {
+    (void)point;
+    return 0;
+}
+
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range;
+    if (actualRange) *actualRange = NSMakeRange(0, 0);
+    NSRect localRect = NSMakeRect(0, 0, 1, 18);
+    os_unfair_lock_lock(&g_mac_lock);
+    if (win && win->ime_h > 0.0f) {
+        localRect = NSMakeRect(win->ime_x, win->ime_y, win->ime_w > 1.0f ? win->ime_w : 1.0f, win->ime_h);
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+    NSRect winRect = [self convertRect:localRect toView:nil];
+    return self.window ? [self.window convertRectToScreen:winRect] : winRect;
 }
 @end
 
@@ -291,9 +446,11 @@ int64_t joyeer_ui_window_create(
             JoyeerMacView* view = [[JoyeerMacView alloc] initWithFrame:frame];
             view->win = win;
             view.wantsLayer = YES;
+            view.layerContentsPlacement = NSViewLayerContentsPlacementTopLeft;
             CAMetalLayer* layer = (CAMetalLayer*)view.layer;
             CGFloat scale = nswin.backingScaleFactor > 0.0 ? nswin.backingScaleFactor : 2.0;
             layer.contentsScale = scale;
+            layer.contentsGravity = kCAGravityTopLeft;
             win->dpi_scale = (float)scale;
 
             JoyeerMacWindowDelegate* delegate = [[JoyeerMacWindowDelegate alloc] init];
@@ -347,6 +504,128 @@ int64_t joyeer_ui_window_create(
     }
 }
 
+static bool g_mac_live_resizing = false;
+static JoyeerUiAppleWindow* g_mac_resize_win = NULL;
+static uint32_t g_mac_resize_edges = 0;
+static NSPoint g_mac_resize_start_mouse;
+static NSRect g_mac_resize_start_frame;
+
+// Edge bitmask: 1=right, 2=left, 4=top, 8=bottom.
+static uint32_t mac_detect_resize_edges(NSWindow* nswin, NSPoint loc) {
+    if (!nswin) return 0;
+    if ((nswin.styleMask & NSWindowStyleMaskResizable) == 0) return 0;
+    if ((nswin.styleMask & NSWindowStyleMaskFullScreen) != 0) return 0;
+    NSRect frame = nswin.frame;
+    CGFloat w = frame.size.width;
+    CGFloat h = frame.size.height;
+    const CGFloat edge = 7.0;
+    const CGFloat corner = 16.0;
+    // Exclude traffic-light buttons in the top-left titlebar.
+    if (loc.x >= 4.0 && loc.x <= 76.0 && loc.y >= h - 28.0 && loc.y <= h - 4.0) {
+        return 0;
+    }
+    uint32_t mask = 0;
+    if (loc.x <= edge) mask |= 2u;
+    else if (loc.x >= w - edge) mask |= 1u;
+    if (loc.y <= edge) mask |= 8u;
+    else if (loc.y >= h - 5.0) mask |= 4u;
+    if (mask != 0) {
+        if (loc.x <= corner) mask |= 2u;
+        else if (loc.x >= w - corner) mask |= 1u;
+        if (loc.y <= corner) mask |= 8u;
+        else if (loc.y >= h - corner) mask |= 4u;
+    }
+    return mask;
+}
+
+static void mac_apply_live_resize(void) {
+    if (!g_mac_live_resizing || !g_mac_resize_win || !g_mac_resize_win->native_window) return;
+    NSWindow* nswin = (NSWindow*)g_mac_resize_win->native_window;
+    NSPoint cur = [NSEvent mouseLocation];
+    CGFloat dx = cur.x - g_mac_resize_start_mouse.x;
+    CGFloat dy = cur.y - g_mac_resize_start_mouse.y;
+    NSRect f = g_mac_resize_start_frame;
+    CGFloat minW = nswin.minSize.width > 240.0 ? nswin.minSize.width : 240.0;
+    CGFloat minH = nswin.minSize.height > 180.0 ? nswin.minSize.height : 180.0;
+
+    if (g_mac_resize_edges & 1u) {
+        CGFloat nw = f.size.width + dx;
+        if (nw < minW) nw = minW;
+        f.size.width = nw;
+    }
+    if (g_mac_resize_edges & 2u) {
+        CGFloat nw = f.size.width - dx;
+        if (nw < minW) nw = minW;
+        f.origin.x = f.origin.x + (f.size.width - nw);
+        f.size.width = nw;
+    }
+    if (g_mac_resize_edges & 4u) {
+        CGFloat nh = f.size.height + dy;
+        if (nh < minH) nh = minH;
+        f.size.height = nh;
+    }
+    if (g_mac_resize_edges & 8u) {
+        CGFloat nh = f.size.height - dy;
+        if (nh < minH) nh = minH;
+        f.origin.y = f.origin.y + (f.size.height - nh);
+        f.size.height = nh;
+    }
+    [nswin setFrame:f display:NO];
+}
+
+// Dispatches one NSEvent while intercepting window-border drags non-modally so
+// Joyeer re-layouts and re-renders on every resize tick instead of blocking inside
+// AppKit's modal resize loop until mouse-up.
+static bool mac_dispatch_event(NSEvent* ev) {
+    if (!ev) return false;
+    if (g_mac_live_resizing) {
+        if (ev.type == NSEventTypeLeftMouseDragged) {
+            NSEvent* nextDrag = nil;
+            while ((nextDrag = [NSApp nextEventMatchingMask:NSEventMaskLeftMouseDragged
+                                                  untilDate:[NSDate distantPast]
+                                                     inMode:NSDefaultRunLoopMode
+                                                    dequeue:YES]) != nil) {
+                ev = nextDrag;
+            }
+            mac_apply_live_resize();
+            return true;
+        }
+        if (ev.type == NSEventTypeLeftMouseUp || ([NSEvent pressedMouseButtons] & 1u) == 0) {
+            g_mac_live_resizing = false;
+            g_mac_resize_win = NULL;
+            g_mac_resize_edges = 0;
+            return true;
+        }
+        return false;
+    }
+    if (ev.type == NSEventTypeLeftMouseDown && ev.window != nil) {
+        NSWindow* targetNsWin = ev.window;
+        JoyeerUiAppleWindow* targetWin = NULL;
+        os_unfair_lock_lock(&g_mac_lock);
+        for (uint32_t i = 0; i < JOYEER_UI_MAX_WINDOWS; ++i) {
+            if (g_mac_slots[i].occupied && g_mac_slots[i].window &&
+                g_mac_slots[i].window->native_window == (void*)targetNsWin) {
+                targetWin = g_mac_slots[i].window;
+                break;
+            }
+        }
+        os_unfair_lock_unlock(&g_mac_lock);
+        if (targetWin) {
+            uint32_t edges = mac_detect_resize_edges(targetNsWin, ev.locationInWindow);
+            if (edges != 0) {
+                g_mac_live_resizing = true;
+                g_mac_resize_win = targetWin;
+                g_mac_resize_edges = edges;
+                g_mac_resize_start_mouse = [NSEvent mouseLocation];
+                g_mac_resize_start_frame = targetNsWin.frame;
+                return false;
+            }
+        }
+    }
+    [NSApp sendEvent:ev];
+    return false;
+}
+
 void joyeer_ui_window_destroy(int64_t window) {
     uint32_t slot = 0, gen = 0;
     if (!mac_decode_handle(window, &slot, &gen)) return;
@@ -361,6 +640,11 @@ void joyeer_ui_window_destroy(int64_t window) {
     os_unfair_lock_unlock(&g_mac_lock);
 
     if (!victim) return;
+    if (victim == g_mac_resize_win) {
+        g_mac_live_resizing = false;
+        g_mac_resize_win = NULL;
+        g_mac_resize_edges = 0;
+    }
     @autoreleasepool {
         joyeer_ui_internal_metal_window_detach(victim);
         if (victim->metal_layer) {
@@ -445,12 +729,15 @@ int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms) {
                                                 inMode:NSDefaultRunLoopMode
                                                dequeue:YES];
             if (ev) {
-                [NSApp sendEvent:ev];
-                while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
-                                                untilDate:[NSDate distantPast]
-                                                   inMode:NSDefaultRunLoopMode
-                                                  dequeue:YES]) != nil) {
-                    [NSApp sendEvent:ev];
+                if (!mac_dispatch_event(ev)) {
+                    while ((ev = [NSApp nextEventMatchingMask:NSEventMaskAny
+                                                    untilDate:[NSDate distantPast]
+                                                       inMode:NSDefaultRunLoopMode
+                                                      dequeue:YES]) != nil) {
+                        if (mac_dispatch_event(ev)) {
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -554,6 +841,96 @@ int64_t joyeer_ui_window_poll_completed_task(int64_t window) {
     win->task_count -= 1u;
     os_unfair_lock_unlock(&g_mac_lock);
     return id;
+}
+
+int32_t joyeer_ui_window_set_ime_rect(
+    int64_t window, float x, float y, float width, float height) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    win->ime_x = x;
+    win->ime_y = y;
+    win->ime_w = width;
+    win->ime_h = height;
+    os_unfair_lock_unlock(&g_mac_lock);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_ime_text(
+    int64_t window, uint32_t kind, uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    const uint8_t* src = (kind == JOYEER_UI_IME_TEXT_COMMIT) ? win->ime_commit : win->ime_preedit;
+    uint32_t len = (kind == JOYEER_UI_IME_TEXT_COMMIT) ? win->ime_commit_len : win->ime_preedit_len;
+    if (len > 0 && out_utf8 && (int32_t)len <= out_cap) {
+        memcpy(out_utf8, src, len);
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+    return (int32_t)len;
+}
+
+int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    bool hidden = (win->flags & JOYEER_UI_WINDOW_HIDDEN) != 0;
+    if (win->cursor_kind == cursor_kind) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_OK;
+    }
+    win->cursor_kind = cursor_kind;
+    os_unfair_lock_unlock(&g_mac_lock);
+
+    if (!hidden) {
+        @autoreleasepool {
+            NSCursor* cur = [NSCursor arrowCursor];
+            if (cursor_kind == JOYEER_UI_CURSOR_POINTER) cur = [NSCursor pointingHandCursor];
+            else if (cursor_kind == JOYEER_UI_CURSOR_IBEAM) cur = [NSCursor IBeamCursor];
+            [cur set];
+        }
+    }
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSPasteboard* pb = [NSPasteboard generalPasteboard];
+        NSString* str = [pb stringForType:NSPasteboardTypeString];
+        if (!str || str.length == 0) return 0;
+        NSData* data = [str dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data || data.length == 0) return 0;
+        int32_t len = (int32_t)data.length;
+        if (out_utf8 && len <= out_cap) {
+            memcpy(out_utf8, data.bytes, (size_t)len);
+        }
+        return len;
+    }
+}
+
+int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
+    if (text_len < 0 || (text_len > 0 && !text_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSPasteboard* pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        NSString* str = (text_len > 0)
+            ? [[[NSString alloc] initWithBytes:text_utf8 length:(NSUInteger)text_len
+                                      encoding:NSUTF8StringEncoding] autorelease]
+            : @"";
+        if (!str) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        return [pb setString:str forType:NSPasteboardTypeString] ? JOYEER_UI_OK : JOYEER_UI_ERR_PLATFORM;
+    }
 }
 
 int32_t joyeer_ui_atlas_create(

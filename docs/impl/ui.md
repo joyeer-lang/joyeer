@@ -126,6 +126,22 @@ int32_t joyeer_ui_window_poll_event(int64_t window, uint8_t* out_event_32b);
 // Thread-safe wake-up callable from background Joyeer tasks (e.g., PostMessageW).
 int32_t joyeer_ui_window_wake_up(int64_t window);
 
+// Position the native IME candidate window at a logical caret rectangle.
+int32_t joyeer_ui_window_set_ime_rect(
+    int64_t window, float x, float y, float width, float height);
+
+// Read the latest UTF-8 IME buffer (kind: 0 = preedit/marked text, 1 = committed text).
+// Returns required byte count (or < 0 on error).
+int32_t joyeer_ui_window_ime_text(
+    int64_t window, uint32_t kind, uint8_t* out_utf8, int32_t out_cap);
+
+// Read / write the system clipboard as UTF-8 text.
+int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap);
+int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
+
+// Switch the active pointer cursor (0 = Default, 1 = Pointer, 2 = IBeam).
+int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind);
+
 // Reinterpret IEEE 754 binary32 bits as Float for little-endian wire decoding.
 float joyeer_ui_bits_to_f32(uint32_t bits);
 ```
@@ -134,7 +150,7 @@ float joyeer_ui_bits_to_f32(uint32_t bits);
 
 | Offset | Type | Field | Notes |
 |---|---|---|---|
-| `0` | `UInt32` | `kind` | `1`=CloseRequested, `2`=Resized, `3`=DpiChanged, `4`=MouseMove, `5`=MouseDown, `6`=MouseUp, `7`=MouseWheel, `8`=KeyDown, `9`=KeyUp, `10`=TextInput, `11`=WakeUp, `12`=FocusChanged, `13`=TouchBegan, `14`=TouchMoved, `15`=TouchEnded, `16`=TouchCancelled, `17`=AppLifecycle, `18`=KeyboardInsetsChanged, `19`=SafeAreaChanged |
+| `0` | `UInt32` | `kind` | `1`=CloseRequested, `2`=Resized, `3`=DpiChanged, `4`=MouseMove, `5`=MouseDown, `6`=MouseUp, `7`=MouseWheel, `8`=KeyDown, `9`=KeyUp, `10`=TextInput, `11`=WakeUp, `12`=FocusChanged, `13`=TouchBegan, `14`=TouchMoved, `15`=TouchEnded, `16`=TouchCancelled, `17`=AppLifecycle, `18`=KeyboardInsetsChanged, `19`=SafeAreaChanged, `20`=ImePreedit, `21`=ImeCommit |
 | `4` | `UInt32` | `modifiers` | Bitmask: `1`=Shift, `2`=Ctrl, `4`=Alt, `8`=Meta |
 | `8` | `Float` | `x` | Logical X (mouse), or `delta_x` (wheel), or `dpi_scale` (DpiChanged) |
 | `12` | `Float` | `y` | Logical Y (mouse), or `delta_y` (wheel) |
@@ -384,6 +400,9 @@ public enum Style {
     Color(Color),
     FontSize(Float),
     FontWeight(FontWeight),
+    FontFamily(FontFamily),
+    LineHeight(Float),
+    Wrap(Bool),
     CornerRadius(Float),
     Border(width: Float, color: Color),
     Shadow(blur: Float, offsetY: Float, color: Color),
@@ -397,22 +416,33 @@ Styles apply in array order (later entries override earlier ones). `.Group`
 flattens reusable style lists. `.Hover` and `.Transition` are evaluated in the
 retained arena at frame rate without firing application `Action`s.
 
-### 6.3 Retained Arena, identity, and `Memo`
+### 6.3 Retained Arena, identity, text controls, and `Memo`
 
-- Each frame, `reconcile(previous: inout RetainedTree, next: Element<A>)`
-  matches nodes by structural position plus optional explicit `.key(id:)` /
-  `.id(key:)`.
+- Each frame, `reconcileWithInputs(tree: inout RetainedTree, root: Element<A>, actions: inout [A], changeHandlers: inout [(String): A])`
+  (or `reconcile` when no text-input change handlers are needed) matches nodes
+  by structural position plus optional explicit `key:`.
 - Matched nodes preserve framework-owned ephemeral state: `ScrollView` scroll
-  offset, `TextField` caret/selection/IME preedit, active focus, and
-  in-progress style transition interpolation.
+  offset, `TextArea` / selectable `Paragraph` caret, drag selection anchor,
+  active focus, IME preedit composition string + cursor, and in-progress style
+  transition interpolation.
+- Built-in text primitives include single-line `Text`, word/CJK-wrapped
+  selectable `Paragraph`, multi-span `RichText(spans:)` (for inline code and
+  monospace syntax highlighting), and multi-line `TextArea` with `Enter` submit,
+  `Shift+Enter` newline, `Cmd/Ctrl+A/C/V/X` clipboard shortcuts, and native IME
+  candidate positioning via `Window.setImeRect`.
 - `Memo(id:, value: T, build:)` (where `T: Equatable`) caches the previously
   built subtree and skips rebuilding and diffing whenever `value == cached`.
 
-### 6.4 Async side effects (`Command<Action>`)
+### 6.4 Async side effects (`Command<Action>` & `StreamSender<Action>`)
 
-`Command<Action>` models background work without shared mutable state:
-- `Command.none()` — no side effect.
-- `Command.perform(input:, work:, onDone:)` — moves `input` into a Joyeer
-  `spawn` task, runs `work`, sends the result over a `Channel`, and calls
-  `joyeer_ui_window_wake_up` so the main loop dispatches the resulting `Action`
-  on the next iteration.
+`AppTasks<A>` and `Command<Action>` model background work without shared
+mutable state:
+- `Command.None` / `Command.Emit(action)` / `Command.Batch([Command<A>])`.
+- **One-shot tasks (`openTaskReply` / `TaskReply<A>`)**: moves a 1-slot SPSC
+  `ChannelSender<A>` + `WakeHandle` into a `spawn` task, sends one `Action`,
+  and wakes the UI thread to join the worker immediately.
+- **Multi-message streaming tasks (`openTaskStream` / `StreamSender<A>`)**:
+  moves a buffered SPSC `ChannelSender<A?>` + `WakeHandle` into a `spawn` task
+  so incremental events (such as HTTPS SSE tokens from `Http.openHttpStream` +
+  `Foundation.parseSseLine`) stream directly into `update` without blocking the
+  event loop, joining cleanly when `finish()` sends `nil`.

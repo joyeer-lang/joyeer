@@ -3,7 +3,7 @@
 
 This replaces the hand-run "configure, build, ctest, fern test" handoff on each
 platform. It never installs or resolves a toolchain: CMake, Ninja, a C++20
-compiler (a Developer shell on Windows), and the LLVM/LLD/Clang 22.1.8 SDK
+compiler (a Developer shell on Windows), and the LLVM/LLD/Clang 23.1.8 SDK
 (--llvm-root, JOYEER_LLVM_ROOT, or LLVM_HOME) must already exist. See
 docs/building.md.
 
@@ -68,7 +68,7 @@ def tail(text: str, lines: int = 25) -> str:
 def llvm_root(argument: Optional[str]) -> Path:
     value = argument or os.environ.get("JOYEER_LLVM_ROOT") or os.environ.get("LLVM_HOME")
     if not value:
-        raise ValidationError("set --llvm-root, JOYEER_LLVM_ROOT, or LLVM_HOME to the LLVM/LLD/Clang 22.1.8 SDK")
+        raise ValidationError("set --llvm-root, JOYEER_LLVM_ROOT, or LLVM_HOME to the LLVM/LLD/Clang 23.1.8 SDK")
     path = Path(value).expanduser().resolve()
     if not (path / "lib" / "cmake" / "llvm").is_dir():
         raise ValidationError(f"{path} has no lib/cmake/llvm; point at the full development SDK")
@@ -259,7 +259,7 @@ def table(rows: list[Row]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--llvm-root", help="LLVM/LLD/Clang 22.1.8 SDK (default: JOYEER_LLVM_ROOT, then LLVM_HOME)")
+    parser.add_argument("--llvm-root", help="LLVM/LLD/Clang 23.1.8 SDK (default: JOYEER_LLVM_ROOT, then LLVM_HOME)")
     parser.add_argument("--configs", default="Debug,Release", help="comma-separated: Debug, Release (default both)")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4, help="ctest parallelism")
     parser.add_argument("--no-compression", action="store_true", help="skip the optional miniz-backed Compression library")

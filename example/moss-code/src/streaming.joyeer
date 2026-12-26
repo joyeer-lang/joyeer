@@ -1,0 +1,164 @@
+import UI
+import Foundation
+import Http
+
+struct StreamRequest {
+    let sessionId: Int
+    let messageId: Int
+    let prompt: String
+    let apiKey: String
+    var stream: UI.StreamSender<AppAction>
+}
+
+func stringToBytes(text: String): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < text.count {
+        &out.append(element: text[i])
+        i += 1
+    }
+    return out
+}
+
+func streamMossLive(req: borrowing StreamRequest): Bool {
+    let escapedPrompt = Foundation.jsonEscapeString(text: req.prompt)
+    let bodyJson = "{\"model\":\"moss-coder-1\",\"max_tokens\":1024,\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"" +
+        escapedPrompt + "\"}]}"
+    let headers = "Content-Type: application/json\r\n" +
+        "Authorization: Bearer " + req.apiKey + "\r\n"
+
+    let openRes = Http.openHttpStream(
+        method: "POST",
+        useTls: true,
+        host: "api.moss.dev",
+        port: 443,
+        path: "/v1/messages",
+        headers: headers,
+        body: stringToBytes(text: bodyJson),
+        timeoutMs: 60000,
+        userAgent: "MossCodeUI/1.0")
+
+    var httpStream: Http.HttpLineStream
+    match consume openRes {
+        .Ok(s) => { httpStream = consume s },
+        .Err(err) => {
+            let _e = req.stream.emit(action: .StreamError(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                error: "HTTPS connection failed: " + err))
+            return false
+        },
+    }
+
+    if httpStream.statusCode < 200 || httpStream.statusCode >= 300 {
+        let errBody = match &httpStream.readAllRemaining() {
+            .Ok(b) => b,
+            .Err(_) => "",
+        }
+        let _e = req.stream.emit(action: .StreamError(
+            sessionId: req.sessionId,
+            messageId: req.messageId,
+            error: "HTTP \(httpStream.statusCode): " + errBody))
+        return false
+    }
+
+    var reading = true
+    while reading {
+        match &httpStream.readNextLine() {
+            .Ok(.Some(line)) => {
+                match Foundation.parseSseLine(line: line) {
+                    .Data(payload) => {
+                        match Foundation.parseJson(input: payload) {
+                            .Ok(obj) => {
+                                match Foundation.jsonObjectGet(value: obj, key: "delta") {
+                                    .Some(deltaObj) => {
+                                        match Foundation.jsonObjectGet(value: deltaObj, key: "text") {
+                                            .Some(textVal) => {
+                                                match Foundation.jsonAsString(value: textVal) {
+                                                    .Some(chunk) => {
+                                                        if chunk.count > 0 {
+                                                            let _ok = req.stream.emit(action: .StreamChunk(
+                                                                sessionId: req.sessionId,
+                                                                messageId: req.messageId,
+                                                                delta: chunk))
+                                                        }
+                                                    },
+                                                    .None => {},
+                                                }
+                                            },
+                                            .None => {},
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                            },
+                            .Err(_) => {},
+                        }
+                    },
+                    .Done => { reading = false },
+                    .Ignore => {},
+                }
+            },
+            .Ok(.None) => { reading = false },
+            .Err(err) => {
+                let _e = req.stream.emit(action: .StreamError(
+                    sessionId: req.sessionId,
+                    messageId: req.messageId,
+                    error: "Stream read error: " + err))
+                return false
+            },
+        }
+    }
+    return true
+}
+
+func streamLocalDemo(req: borrowing StreamRequest): Void {
+    let _t = req.stream.emit(action: .StreamToolCall(
+        sessionId: req.sessionId,
+        messageId: req.messageId,
+        name: "Read",
+        summary: "Analyzing workspace context",
+        detail: "Prompt: " + req.prompt))
+
+    let chunks: [String] = [
+        "Got it — working on **",
+        req.prompt,
+        "** in pure-native Joyeer UI mode.\n\n",
+        "### Plan\n",
+        "- Keep rendering 100% GPU-backed (`Metal` / `D3D12`) with zero WebView overhead.\n",
+        "- Stream incremental tokens over `UI.StreamSender<AppAction>` without blocking the event loop.\n\n",
+        "```joyeer\n",
+        "let ok = stream.emit(action: .StreamChunk(\n",
+        "    sessionId: sessionId,\n",
+        "    messageId: messageId,\n",
+        "    delta: token))\n",
+        "```\n\n",
+        "Set `MOSS_API_KEY` in your environment to switch from local demo streaming to live Moss SSE.",
+    ]
+
+    var i = 0
+    while i < chunks.count {
+        let _ok = req.stream.emit(action: .StreamChunk(
+            sessionId: req.sessionId,
+            messageId: req.messageId,
+            delta: chunks[i]))
+        i += 1
+    }
+}
+
+func streamReplyWorker(req: consuming StreamRequest): Void {
+    if req.apiKey.count > 0 {
+        let ok = streamMossLive(req: req)
+        if ok {
+            let _d = req.stream.emit(action: .StreamDone(
+                sessionId: req.sessionId,
+                messageId: req.messageId))
+        }
+    } else {
+        streamLocalDemo(req: req)
+        let _d = req.stream.emit(action: .StreamDone(
+            sessionId: req.sessionId,
+            messageId: req.messageId))
+    }
+    consume req.stream.finish()
+}

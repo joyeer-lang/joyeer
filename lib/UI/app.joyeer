@@ -40,10 +40,43 @@ public struct TaskReply<A> {
     }
 }
 
+// Noncopyable multi-message streaming handle moved into a background `spawn` task.
+// Emits incremental Actions (e.g., SSE tokens) without blocking the UI thread, and
+// signals completion via `finish()` so `AppTasks` joins the worker cleanly.
+public struct StreamSender<A> {
+    let taskId: Int
+    var sender: ChannelSender<A?>
+    let wake: WakeHandle
+
+    public func emit(action: consuming A): Bool {
+        let sent = match self.sender.send(value: .Some(consume action)) {
+            .Ok(()) => true,
+            .Err(_) => false,
+        }
+        if sent {
+            let _res = self.wake.completeTask(taskId: self.taskId)
+        }
+        return sent
+    }
+
+    public consuming func finish(): Void {
+        let _sent = self.sender.send(value: nil)
+        consume self.sender.close()
+        let _res = self.wake.completeTask(taskId: self.taskId)
+    }
+}
+
 // Linear record tracking one in-flight background task until joined on completion or shutdown.
 struct PendingTask<A> {
     let id: Int
     var receiver: ChannelReceiver<A>
+    var handle: JoinHandle<Void>
+}
+
+// Linear record tracking one in-flight streaming background task until it emits `nil` and is joined.
+struct PendingStream<A> {
+    let id: Int
+    var receiver: ChannelReceiver<A?>
     var handle: JoinHandle<Void>
 }
 
@@ -53,6 +86,7 @@ public struct AppTasks<A> {
     let wake: WakeHandle
     var nextId: Int
     var pending: [PendingTask<A>]
+    var streams: [PendingStream<A>]
 
     public func wakeHandle(): WakeHandle {
         return self.wake
@@ -74,20 +108,32 @@ public struct AppTasks<A> {
             handle: consume handle))
     }
 
-    public func activeCount(): Int {
-        return self.pending.count
+    public mutating func trackStream(
+        taskId: Int,
+        receiver: consuming ChannelReceiver<A?>,
+        handle: consuming JoinHandle<Void>): Void {
+        &self.streams.append(element: PendingStream(
+            id: taskId,
+            receiver: consume receiver,
+            handle: consume handle))
     }
 
-    // Extracts and joins the finished task with `taskId`, returning its delivered Action.
+    public func activeCount(): Int {
+        return self.pending.count + self.streams.count
+    }
+
+    // Extracts and joins the finished one-shot task or drains one item from a streaming task.
     public mutating func finishTask(taskId: Int): A? {
         var kept: [PendingTask<A>] = []
         var delivered: A? = nil
+        var matchedOneShot = false
         var draining = true
         while draining {
             let popped = &self.pending.removeLast()
             match consume popped {
                 .Some(task) => {
                     if task.id == taskId {
+                        matchedOneShot = true
                         let received = task.receiver.receive()
                         consume task.receiver.close()
                         consume task.handle.join()
@@ -102,7 +148,7 @@ public struct AppTasks<A> {
                 .None => { draining = false },
             }
         }
-        // Restore remaining tasks in original order.
+        // Restore remaining one-shot tasks in original order.
         var restoring = true
         while restoring {
             let popped = &kept.removeLast()
@@ -112,6 +158,49 @@ public struct AppTasks<A> {
             }
         }
         consume kept.consumeEmpty()
+        if matchedOneShot {
+            return delivered
+        }
+
+        // Check active streaming tasks.
+        var keptStreams: [PendingStream<A>] = []
+        var drainingStreams = true
+        while drainingStreams {
+            let popped = &self.streams.removeLast()
+            match consume popped {
+                .Some(stream) => {
+                    if stream.id == taskId {
+                        let received = stream.receiver.receive()
+                        match consume received {
+                            .Ok(.Some(act)) => {
+                                delivered = consume act
+                                &keptStreams.append(element: consume stream)
+                            },
+                            .Ok(.None) => {
+                                consume stream.receiver.close()
+                                consume stream.handle.join()
+                            },
+                            .Err(_) => {
+                                consume stream.receiver.close()
+                                consume stream.handle.join()
+                            },
+                        }
+                    } else {
+                        &keptStreams.append(element: consume stream)
+                    }
+                },
+                .None => { drainingStreams = false },
+            }
+        }
+        var restoringStreams = true
+        while restoringStreams {
+            let popped = &keptStreams.removeLast()
+            match consume popped {
+                .Some(stream) => { &self.streams.append(element: consume stream) },
+                .None => { restoringStreams = false },
+            }
+        }
+        consume keptStreams.consumeEmpty()
         return delivered
     }
 
@@ -129,11 +218,23 @@ public struct AppTasks<A> {
             }
         }
         consume self.pending.consumeEmpty()
+        var drainingStreams = true
+        while drainingStreams {
+            let popped = &self.streams.removeLast()
+            match consume popped {
+                .Some(stream) => {
+                    consume stream.receiver.close()
+                    consume stream.handle.join()
+                },
+                .None => { drainingStreams = false },
+            }
+        }
+        consume self.streams.consumeEmpty()
     }
 }
 
 public func newAppTasks<A>(wake: WakeHandle): AppTasks<A> {
-    return AppTasks(wake: wake, nextId: 1, pending: [])
+    return AppTasks(wake: wake, nextId: 1, pending: [], streams: [])
 }
 
 // Opens a 1-slot SPSC Channel and returns a fresh `taskId` alongside `(receiver, reply)` for `spawn`.
@@ -147,6 +248,21 @@ public func openTaskReply<A>(
     channel(capacity: 1, sender: &sender, receiver: &rx)
     &receiver = consume rx
     &reply = TaskReply(taskId: taskId, sender: consume sender, wake: tasks.wakeHandle())
+    return taskId
+}
+
+// Opens a buffered SPSC streaming channel and returns a fresh `taskId` alongside `(receiver, stream)` for `spawn`.
+public func openTaskStream<A>(
+    tasks: inout AppTasks<A>,
+    capacity: Int = 64,
+    receiver: initializing ChannelReceiver<A?>,
+    stream: initializing StreamSender<A>): Int {
+    let taskId = &tasks.allocateTaskId()
+    var sender: ChannelSender<A?>
+    var rx: ChannelReceiver<A?>
+    channel(capacity: capacity, sender: &sender, receiver: &rx)
+    &receiver = consume rx
+    &stream = StreamSender(taskId: taskId, sender: consume sender, wake: tasks.wakeHandle())
     return taskId
 }
 
@@ -187,11 +303,15 @@ public struct AppDriver<S, A: Copyable> {
     var tasks: AppTasks<A>
     var retained: RetainedTree
     var actions: [A]
+    var changeHandlers: [(String): A]
     var pendingActions: [A]
     var scene: Scene
     var touch: TouchScrollState
     var safeArea: Edges
     var keyboardBottomInset: Float
+    var draggingTextNode: Int
+    var lastCursor: CursorKind
+    var lastDpiScale: Float
     var needsViewRebuild: Bool
     var needsLayout: Bool
     var needsPaint: Bool
@@ -214,6 +334,100 @@ public struct AppDriver<S, A: Copyable> {
     public func waitEvents(): Result<Bool, WindowError> {
         let timeoutMs: Int32 = if self.needsAnimationFrame() { 8 } else { -1 }
         return self.window.waitEvents(timeoutMs: timeoutMs)
+    }
+
+    mutating func updateCursorForHover(): Void {
+        var desired: CursorKind = .Default
+        var cur = self.retained.hoveredNode
+        while cur >= 0 && cur < self.retained.nodes.count {
+            let n = self.retained.nodes[cur]
+            if n.isTextArea || n.isSelectable {
+                desired = .IBeam
+                break
+            }
+            if n.isButton || n.isCheckbox || n.actionIndex >= 0 {
+                desired = .Pointer
+                break
+            }
+            cur = n.parentIdx
+        }
+        if desired != self.lastCursor {
+            let _res = self.window.setCursor(kind: desired)
+            &self.lastCursor = desired
+        }
+    }
+
+    mutating func syncImeRect(): Void {
+        let fIdx = self.retained.focusedNode
+        if fIdx < 0 || fIdx >= self.retained.nodes.count { return }
+        if !self.retained.nodes[fIdx].isTextArea { return }
+        let cr = caretLogicalRect(
+            tree: self.retained,
+            nodeIdx: fIdx,
+            textSys: &self.textSys,
+            fonts: self.fonts,
+            dpiScale: self.lastDpiScale)
+        let _res = self.window.setImeRect(rect: cr)
+    }
+
+    func selectedTextOfNode(nodeIdx: Int): String {
+        if nodeIdx < 0 || nodeIdx >= self.retained.nodes.count { return "" }
+        let n = self.retained.nodes[nodeIdx]
+        if n.selectionAnchor < 0 || n.selectionAnchor == n.caretByte { return "" }
+        let s = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+        let e = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+        return sliceUtf8(text: n.text, startByte: s, endByte: e)
+    }
+
+    mutating func emitTextChange(nodeIdx: Int, newText: String, newCaret: Int, newAnchor: Int): Void {
+        if nodeIdx < 0 || nodeIdx >= self.retained.nodes.count { return }
+        &self.retained.nodes[nodeIdx].caretByte = newCaret
+        &self.retained.nodes[nodeIdx].selectionAnchor = newAnchor
+        &self.retained.nodes[nodeIdx].imePreedit = ""
+        &self.retained.nodes[nodeIdx].imePreeditCursor = 0
+        syncNodeEphemeral(tree: &self.retained, nodeIdx: nodeIdx)
+        let chIdx = self.retained.nodes[nodeIdx].changeHandlerIndex
+        if chIdx >= 0 && chIdx < self.changeHandlers.count {
+            let act = (self.changeHandlers[chIdx])(newText)
+            &self.pendingActions.append(element: act)
+        }
+        &self.needsLayout = true
+        &self.needsPaint = true
+    }
+
+    mutating func insertTextIntoFocused(inserted: String): Void {
+        let fIdx = self.retained.focusedNode
+        if fIdx < 0 || fIdx >= self.retained.nodes.count { return }
+        let n = self.retained.nodes[fIdx]
+        if !n.isTextArea { return }
+        var selStart = n.caretByte
+        var selEnd = n.caretByte
+        if n.selectionAnchor >= 0 && n.selectionAnchor != n.caretByte {
+            selStart = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+            selEnd = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+        }
+        let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: selStart) +
+            inserted +
+            sliceUtf8(text: n.text, startByte: selEnd, endByte: n.text.count)
+        let nextCaret = selStart + inserted.count
+        &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: nextCaret, newAnchor: -1)
+    }
+
+    mutating func moveFocusedCaret(targetByte: Int, extendSelection: Bool): Void {
+        let fIdx = self.retained.focusedNode
+        if fIdx < 0 || fIdx >= self.retained.nodes.count { return }
+        let n = self.retained.nodes[fIdx]
+        if extendSelection {
+            if n.selectionAnchor < 0 {
+                &self.retained.nodes[fIdx].selectionAnchor = n.caretByte
+            }
+        } else {
+            &self.retained.nodes[fIdx].selectionAnchor = -1
+        }
+        &self.retained.nodes[fIdx].caretByte = targetByte
+        syncNodeEphemeral(tree: &self.retained, nodeIdx: fIdx)
+        &self.needsPaint = true
+        &self.syncImeRect()
     }
 
     public mutating func step(nowNs: UInt64): Bool {
@@ -286,18 +500,89 @@ public struct AppDriver<S, A: Copyable> {
                             &self.needsPaint = true
                         },
                         .MouseMove(x: mx, y: my, modifiers: _, timestampNs: _) => {
+                            if self.draggingTextNode >= 0 && self.draggingTextNode < self.retained.nodes.count {
+                                let byteIdx = hitTestTextByte(
+                                    tree: self.retained,
+                                    nodeIdx: self.draggingTextNode,
+                                    textSys: &self.textSys,
+                                    fonts: self.fonts,
+                                    dpiScale: self.lastDpiScale,
+                                    x: mx,
+                                    y: my)
+                                if byteIdx != self.retained.nodes[self.draggingTextNode].caretByte {
+                                    &self.retained.nodes[self.draggingTextNode].caretByte = byteIdx
+                                    syncNodeEphemeral(tree: &self.retained, nodeIdx: self.draggingTextNode)
+                                    &self.needsPaint = true
+                                }
+                            }
                             if updateHover(tree: &self.retained, x: mx, y: my) {
                                 let still = stepTransitions(tree: &self.retained, dtMs: 0.0)
                                 &self.animating = still
                                 &self.needsPaint = true
+                                &self.updateCursorForHover()
                             }
                         },
-                        .MouseDown(x: mx, y: my, button: btn, modifiers: _, timestampNs: _) => {
+                        .MouseDown(x: mx, y: my, button: btn, modifiers: mods, timestampNs: _) => {
                             match btn {
                                 .Left => {
                                     let hit = hitTest(tree: self.retained, x: mx, y: my)
+                                    if hit.nodeIndex >= 0 && hit.nodeIndex < self.retained.nodes.count {
+                                        let hitNode = self.retained.nodes[hit.nodeIndex]
+                                        if hitNode.isTextArea || hitNode.isSelectable {
+                                            let _fc = setFocus(tree: &self.retained, nodeIdx: hit.nodeIndex)
+                                            let byteIdx = hitTestTextByte(
+                                                tree: self.retained,
+                                                nodeIdx: hit.nodeIndex,
+                                                textSys: &self.textSys,
+                                                fonts: self.fonts,
+                                                dpiScale: self.lastDpiScale,
+                                                x: mx,
+                                                y: my)
+                                            if mods.shift {
+                                                if self.retained.nodes[hit.nodeIndex].selectionAnchor < 0 {
+                                                    &self.retained.nodes[hit.nodeIndex].selectionAnchor = self.retained.nodes[hit.nodeIndex].caretByte
+                                                }
+                                            } else {
+                                                &self.retained.nodes[hit.nodeIndex].selectionAnchor = byteIdx
+                                            }
+                                            &self.retained.nodes[hit.nodeIndex].caretByte = byteIdx
+                                            syncNodeEphemeral(tree: &self.retained, nodeIdx: hit.nodeIndex)
+                                            &self.draggingTextNode = hit.nodeIndex
+                                            &self.needsPaint = true
+                                            if hitNode.isTextArea {
+                                                &self.syncImeRect()
+                                            }
+                                        } else {
+                                            if setFocus(tree: &self.retained, nodeIdx: -1) {
+                                                &self.needsPaint = true
+                                            }
+                                            &self.draggingTextNode = -1
+                                        }
+                                    } else {
+                                        if setFocus(tree: &self.retained, nodeIdx: -1) {
+                                            &self.needsPaint = true
+                                        }
+                                        &self.draggingTextNode = -1
+                                    }
                                     if hit.actionIndex >= 0 && hit.actionIndex < self.actions.count {
                                         &self.pendingActions.append(element: self.actions[hit.actionIndex])
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                        .MouseUp(x: _, y: _, button: btn, modifiers: _, timestampNs: _) => {
+                            match btn {
+                                .Left => {
+                                    if self.draggingTextNode >= 0 {
+                                        let dIdx = self.draggingTextNode
+                                        if dIdx < self.retained.nodes.count {
+                                            if self.retained.nodes[dIdx].selectionAnchor == self.retained.nodes[dIdx].caretByte {
+                                                &self.retained.nodes[dIdx].selectionAnchor = -1
+                                                syncNodeEphemeral(tree: &self.retained, nodeIdx: dIdx)
+                                            }
+                                        }
+                                        &self.draggingTextNode = -1
                                     }
                                 },
                                 _ => {},
@@ -344,16 +629,151 @@ public struct AppDriver<S, A: Copyable> {
                         .TouchCancelled(touchId: tid, x: _, y: _, timestampNs: _) => {
                             touchCancelled(touch: &self.touch, touchId: tid)
                         },
-                        .KeyDown(keyCode: kc, isRepeat: _, modifiers: _, timestampNs: _) => {
-                            if self.options.closeOnEscape && kc == 27 {
-                                &self.running = false
+                        .KeyDown(keyCode: kc, isRepeat: _, modifiers: mods, timestampNs: _) => {
+                            if kc == keyEscape {
+                                if self.retained.focusedNode >= 0 {
+                                    let _cf = setFocus(tree: &self.retained, nodeIdx: -1)
+                                    &self.needsPaint = true
+                                } else if self.options.closeOnEscape {
+                                    &self.running = false
+                                }
+                            } else if self.retained.focusedNode >= 0 && self.retained.focusedNode < self.retained.nodes.count {
+                                let fIdx = self.retained.focusedNode
+                                let n = self.retained.nodes[fIdx]
+                                let cmdOrCtrl = mods.meta || mods.ctrl
+                                if cmdOrCtrl && kc == keyA {
+                                    &self.retained.nodes[fIdx].selectionAnchor = 0
+                                    &self.retained.nodes[fIdx].caretByte = n.text.count
+                                    syncNodeEphemeral(tree: &self.retained, nodeIdx: fIdx)
+                                    &self.needsPaint = true
+                                } else if cmdOrCtrl && kc == keyC {
+                                    let sel = self.selectedTextOfNode(nodeIdx: fIdx)
+                                    if sel.count > 0 {
+                                        let _cw = clipboardWrite(text: sel)
+                                    }
+                                } else if n.isTextArea {
+                                    if cmdOrCtrl && kc == keyX {
+                                        let sel = self.selectedTextOfNode(nodeIdx: fIdx)
+                                        if sel.count > 0 {
+                                            let _cw = clipboardWrite(text: sel)
+                                            let s = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let e = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: s) +
+                                                sliceUtf8(text: n.text, startByte: e, endByte: n.text.count)
+                                            &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: s, newAnchor: -1)
+                                        }
+                                    } else if cmdOrCtrl && kc == keyV {
+                                        match clipboardRead() {
+                                            .Ok(pasted) => {
+                                                if pasted.count > 0 {
+                                                    &self.insertTextIntoFocused(inserted: pasted)
+                                                }
+                                            },
+                                            .Err(_) => {},
+                                        }
+                                    } else if kc == keyEnter {
+                                        if mods.shift {
+                                            &self.insertTextIntoFocused(inserted: "\n")
+                                        } else if n.submitActionIndex >= 0 && n.submitActionIndex < self.actions.count {
+                                            &self.pendingActions.append(element: self.actions[n.submitActionIndex])
+                                        } else {
+                                            &self.insertTextIntoFocused(inserted: "\n")
+                                        }
+                                    } else if kc == keyBackspace {
+                                        if n.selectionAnchor >= 0 && n.selectionAnchor != n.caretByte {
+                                            let s = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let e = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: s) +
+                                                sliceUtf8(text: n.text, startByte: e, endByte: n.text.count)
+                                            &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: s, newAnchor: -1)
+                                        } else if n.caretByte > 0 {
+                                            let prev = utf8PrevBoundary(text: n.text, byteIndex: n.caretByte)
+                                            let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: prev) +
+                                                sliceUtf8(text: n.text, startByte: n.caretByte, endByte: n.text.count)
+                                            &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: prev, newAnchor: -1)
+                                        }
+                                    } else if kc == keyDelete {
+                                        if n.selectionAnchor >= 0 && n.selectionAnchor != n.caretByte {
+                                            let s = if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let e = if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                            let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: s) +
+                                                sliceUtf8(text: n.text, startByte: e, endByte: n.text.count)
+                                            &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: s, newAnchor: -1)
+                                        } else if n.caretByte < n.text.count {
+                                            let next = utf8NextBoundary(text: n.text, byteIndex: n.caretByte)
+                                            let nextText = sliceUtf8(text: n.text, startByte: 0, endByte: n.caretByte) +
+                                                sliceUtf8(text: n.text, startByte: next, endByte: n.text.count)
+                                            &self.emitTextChange(nodeIdx: fIdx, newText: nextText, newCaret: n.caretByte, newAnchor: -1)
+                                        }
+                                    } else if kc == keyLeft {
+                                        let target = if !mods.shift && n.selectionAnchor >= 0 && n.selectionAnchor != n.caretByte {
+                                            if n.selectionAnchor < n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                        } else {
+                                            utf8PrevBoundary(text: n.text, byteIndex: n.caretByte)
+                                        }
+                                        &self.moveFocusedCaret(targetByte: target, extendSelection: mods.shift)
+                                    } else if kc == keyRight {
+                                        let target = if !mods.shift && n.selectionAnchor >= 0 && n.selectionAnchor != n.caretByte {
+                                            if n.selectionAnchor > n.caretByte { n.selectionAnchor } else { n.caretByte }
+                                        } else {
+                                            utf8NextBoundary(text: n.text, byteIndex: n.caretByte)
+                                        }
+                                        &self.moveFocusedCaret(targetByte: target, extendSelection: mods.shift)
+                                    } else if kc == keyHome {
+                                        &self.moveFocusedCaret(targetByte: 0, extendSelection: mods.shift)
+                                    } else if kc == keyEnd {
+                                        &self.moveFocusedCaret(targetByte: n.text.count, extendSelection: mods.shift)
+                                    } else if kc == keyTab {
+                                        &self.insertTextIntoFocused(inserted: "  ")
+                                    }
+                                }
                             }
                         },
                         .WakeUp(timestampNs: _) => {},
-                        .MouseUp(x: _, y: _, button: _, modifiers: _, timestampNs: _) => {},
                         .KeyUp(keyCode: _, modifiers: _, timestampNs: _) => {},
-                        .TextInput(codepoint: _, modifiers: _, timestampNs: _) => {},
+                        .TextInput(codepoint: cp, modifiers: mods, timestampNs: _) => {
+                            if !mods.meta && !mods.ctrl && cp >= 32 && cp != 127 {
+                                let ch = codepointToUtf8(codepoint: cp)
+                                if ch.count > 0 {
+                                    &self.insertTextIntoFocused(inserted: ch)
+                                }
+                            }
+                        },
                         .FocusChanged(focused: _, timestampNs: _) => {},
+                        .ImePreedit(byteLength: _, cursorByte: cb, timestampNs: _) => {
+                            let fIdx = self.retained.focusedNode
+                            if fIdx >= 0 && fIdx < self.retained.nodes.count && self.retained.nodes[fIdx].isTextArea {
+                                let pre = match self.window.imePreeditText() {
+                                    .Ok(s) => s,
+                                    .Err(_) => "",
+                                }
+                                var cur = cb as Int
+                                if cur > pre.count { cur = pre.count }
+                                &self.retained.nodes[fIdx].imePreedit = pre
+                                &self.retained.nodes[fIdx].imePreeditCursor = cur
+                                syncNodeEphemeral(tree: &self.retained, nodeIdx: fIdx)
+                                &self.needsLayout = true
+                                &self.needsPaint = true
+                            }
+                        },
+                        .ImeCommit(byteLength: _, timestampNs: _) => {
+                            let fIdx = self.retained.focusedNode
+                            if fIdx >= 0 && fIdx < self.retained.nodes.count && self.retained.nodes[fIdx].isTextArea {
+                                &self.retained.nodes[fIdx].imePreedit = ""
+                                &self.retained.nodes[fIdx].imePreeditCursor = 0
+                                let committed = match self.window.imeCommitText() {
+                                    .Ok(s) => s,
+                                    .Err(_) => "",
+                                }
+                                if committed.count > 0 {
+                                    &self.insertTextIntoFocused(inserted: committed)
+                                } else {
+                                    syncNodeEphemeral(tree: &self.retained, nodeIdx: fIdx)
+                                    &self.needsLayout = true
+                                    &self.needsPaint = true
+                                }
+                            }
+                        },
                     }
                 },
                 .Ok(.None) => { polling = false },
@@ -380,7 +800,11 @@ public struct AppDriver<S, A: Copyable> {
         // 4. Reconcile declarative view tree against retained arena when state changed.
         if self.needsViewRebuild {
             let element = (self.viewFn)(self.state)
-            reconcile(tree: &self.retained, root: element, actions: &self.actions)
+            reconcileWithInputs(
+                tree: &self.retained,
+                root: element,
+                actions: &self.actions,
+                changeHandlers: &self.changeHandlers)
             &self.needsViewRebuild = false
             &self.needsLayout = true
             &self.needsPaint = true
@@ -411,6 +835,7 @@ public struct AppDriver<S, A: Copyable> {
                     let lw = m.logicalWidth as Float
                     let lh = m.logicalHeight as Float
                     let dpi = m.dpiScale
+                    &self.lastDpiScale = dpi
                     if self.needsLayout {
                         layoutRetainedTree(
                             tree: &self.retained,
@@ -421,6 +846,7 @@ public struct AppDriver<S, A: Copyable> {
                             dpiScale: dpi,
                             safeArea: effSafe)
                         &self.needsLayout = false
+                        &self.syncImeRect()
                     }
                     &self.scene.clear()
                     paintRetainedTree(
@@ -511,11 +937,15 @@ public func createAppDriver<S, A: Copyable>(
         tasks: consume tasks,
         retained: newRetainedTree(),
         actions: [],
+        changeHandlers: [],
         pendingActions: pendingActions,
         scene: newScene(),
         touch: newTouchScrollState(),
         safeArea: safeArea,
         keyboardBottomInset: 0.0,
+        draggingTextNode: -1,
+        lastCursor: .Default,
+        lastDpiScale: 1.0,
         needsViewRebuild: true,
         needsLayout: true,
         needsPaint: true,
