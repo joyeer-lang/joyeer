@@ -27,6 +27,32 @@ typedef BOOL(WINAPI* JoyeerSetProcessDpiAwarenessContextFn)(DPI_AWARENESS_CONTEX
 typedef UINT(WINAPI* JoyeerGetDpiForWindowFn)(HWND);
 typedef BOOL(WINAPI* JoyeerAdjustWindowRectExForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
 
+typedef struct JoyeerDwmMargins {
+    int cxLeftWidth;
+    int cxRightWidth;
+    int cyTopHeight;
+    int cyBottomHeight;
+} JoyeerDwmMargins;
+
+typedef HRESULT(WINAPI* JoyeerDwmExtendFrameIntoClientAreaFn)(HWND, const JoyeerDwmMargins*);
+
+static void extend_dwm_frame(HWND hwnd) {
+    static bool resolved = false;
+    static JoyeerDwmExtendFrameIntoClientAreaFn fn = NULL;
+    if (!resolved) {
+        resolved = true;
+        HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+        if (dwm) {
+            fn = (JoyeerDwmExtendFrameIntoClientAreaFn)GetProcAddress(
+                dwm, "DwmExtendFrameIntoClientArea");
+        }
+    }
+    if (fn) {
+        JoyeerDwmMargins m = { 0, 0, 1, 0 };
+        fn(hwnd, &m);
+    }
+}
+
 typedef struct JoyeerUiSlot {
     uint32_t generation;
     bool occupied;
@@ -486,6 +512,45 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
+        case WM_NCCALCSIZE: {
+            if (wparam == TRUE && win && (win->flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+                NCCALCSIZE_PARAMS* params = (NCCALCSIZE_PARAMS*)lparam;
+                int fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                int fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                if (IsZoomed(hwnd)) {
+                    params->rgrc[0].top += fy;
+                    params->rgrc[0].left += fx;
+                    params->rgrc[0].right -= fx;
+                    params->rgrc[0].bottom -= fy;
+                } else {
+                    params->rgrc[0].left += fx;
+                    params->rgrc[0].right -= fx;
+                    params->rgrc[0].bottom -= fy;
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_NCHITTEST: {
+            if (win && (win->flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+                LRESULT defHit = DefWindowProcW(hwnd, msg, wparam, lparam);
+                if (defHit == HTCLIENT && (win->flags & JOYEER_UI_WINDOW_RESIZABLE) != 0 && !IsZoomed(hwnd)) {
+                    RECT wr;
+                    if (GetWindowRect(hwnd, &wr)) {
+                        POINT pt = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+                        int border = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        if (border < 6) border = 6;
+                        if (pt.y < wr.top + border) {
+                            if (pt.x < wr.left + border * 2) return HTTOPLEFT;
+                            if (pt.x >= wr.right - border * 2) return HTTOPRIGHT;
+                            return HTTOP;
+                        }
+                    }
+                }
+                return defHit;
+            }
+            break;
+        }
         case WM_CLOSE:
             if (win) {
                 push_event(win, JOYEER_UI_EVENT_CLOSE_REQUESTED, 0, 0.0f, 0.0f, 0, 0);
@@ -806,6 +871,11 @@ int64_t joyeer_ui_window_create(
     win->generation = generation;
     win->flags = flags;
     win->dpi_scale = 1.0f;
+    if ((flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+        win->titlebar_height = 40.0f;
+        win->titlebar_left_inset = 0.0f;
+        win->titlebar_right_inset = 0.0f;
+    }
     win->logical_width = (uint32_t)logical_width;
     win->logical_height = (uint32_t)logical_height;
     win->physical_width = (uint32_t)logical_width;
@@ -862,6 +932,13 @@ int64_t joyeer_ui_window_create(
             scaled_rc.right - scaled_rc.left,
             scaled_rc.bottom - scaled_rc.top,
             SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    if ((flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+        extend_dwm_frame(hwnd);
+        SetWindowPos(
+            hwnd, NULL, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     RECT client;
@@ -967,6 +1044,44 @@ int32_t joyeer_ui_window_safe_area(int64_t handle, uint8_t* out_insets_16b) {
     JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
     if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
     memset(out_insets_16b, 0, JOYEER_UI_SAFE_AREA_BYTES);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    write_f32_le(out_insets_12b + 0, 40.0f);
+    write_f32_le(out_insets_12b + 4, 0.0f);
+    write_f32_le(out_insets_12b + 8, 0.0f);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_titlebar_insets(int64_t handle, uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    write_f32_le(out_insets_12b + 0, win->titlebar_height);
+    write_f32_le(out_insets_12b + 4, win->titlebar_left_inset);
+    write_f32_le(out_insets_12b + 8, win->titlebar_right_inset);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_begin_drag(int64_t handle) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    if (win->hwnd && (win->flags & JOYEER_UI_WINDOW_HIDDEN) == 0) {
+        if (GetCapture() == win->hwnd) ReleaseCapture();
+        SendMessageW(win->hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    }
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_toggle_maximize(int64_t handle) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    if (win->hwnd && (win->flags & JOYEER_UI_WINDOW_HIDDEN) == 0 &&
+        (win->flags & JOYEER_UI_WINDOW_RESIZABLE) != 0) {
+        ShowWindow(win->hwnd, IsZoomed(win->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    }
     return JOYEER_UI_OK;
 }
 

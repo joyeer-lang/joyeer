@@ -88,7 +88,8 @@ Status codes: `0` = OK, `-1` = invalid argument, `-2` = invalid/closed handle,
 `-3` = platform/GPU failure, `-4` = unsupported.
 Window creation `flags`: `1` = `RESIZABLE`, `2` = `HIDDEN`,
 `4` = `SOFTWARE_ADAPTER` (request WARP directly; default tries hardware first
-and falls back to WARP).
+and falls back to WARP), `8` = `CUSTOM_TITLEBAR` (extend content into the
+window titlebar for unified sidebar/header chrome).
 
 ```c
 // Create a Per-Monitor DPI-aware window + attached GPU swapchain/renderer.
@@ -113,6 +114,15 @@ int32_t joyeer_ui_window_metrics(int64_t window, uint8_t* out_metrics_20b);
 //   [0..4)  f32 top    [4..8)  f32 right
 //   [8..12) f32 bottom [12..16) f32 left (all in logical pixels; 0 on desktop)
 int32_t joyeer_ui_window_safe_area(int64_t window, uint8_t* out_insets_16b);
+
+// Query default or live unified-titlebar insets into a 12-byte buffer:
+//   [0..4) f32 height  [4..8) f32 left_inset  [8..12) f32 right_inset (logical pixels)
+int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b);
+int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b);
+
+// Begin an OS-managed window drag or toggle zoom/maximize (for custom titlebars).
+int32_t joyeer_ui_window_begin_drag(int64_t window);
+int32_t joyeer_ui_window_toggle_maximize(int64_t window);
 
 // Block until at least one OS event or wake-up arrives, or timeout_ms elapses.
 // timeout_ms < 0 waits indefinitely; timeout_ms == 0 pumps without blocking.
@@ -199,11 +209,28 @@ int64_t joyeer_ui_text_create(void);
 void joyeer_ui_text_destroy(int64_t engine);
 
 // Resolve a font family name + weight (100..900) + style (0=Normal, 1=Italic)
-// into a stable font_id (> 0). Empty family selects the system UI font.
+// into a stable font_id (> 0). Custom loaded families are matched before system fonts.
+// Empty family selects the system UI font.
 int32_t joyeer_ui_text_resolve_font(
     int64_t engine,
     const uint8_t* family_utf8, int64_t family_len,
     uint32_t weight, uint32_t style);
+
+// Load a TrueType/OpenType (.ttf/.otf) font from memory or a UTF-8 file path, or
+// load the built-in Lucide icon font (registered under `family_utf8`, default "lucide").
+int32_t joyeer_ui_text_load_font_bytes(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* font_bytes, int64_t font_len,
+    uint32_t weight, uint32_t style);
+int32_t joyeer_ui_text_load_font_file(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* path_utf8, int64_t path_len,
+    uint32_t weight, uint32_t style);
+int32_t joyeer_ui_text_load_builtin_lucide(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len);
 
 // Shape a single UTF-8 line (no hard newlines) using OS font fallback.
 // Writes line metrics into out_metrics_16b:

@@ -13,6 +13,18 @@ private func nativeWindowMetrics(window: Int, outMetrics: inout [UInt8]): Int32
 @c_extern(symbol: "joyeer_ui_window_safe_area", pointer: "outInsets")
 private func nativeWindowSafeArea(window: Int, outInsets: inout [UInt8]): Int32
 
+@c_extern(symbol: "joyeer_ui_default_titlebar_insets", pointer: "outInsets")
+private func nativeDefaultTitlebarInsets(outInsets: inout [UInt8]): Int32
+
+@c_extern(symbol: "joyeer_ui_window_titlebar_insets", pointer: "outInsets")
+private func nativeWindowTitlebarInsets(window: Int, outInsets: inout [UInt8]): Int32
+
+@c_extern(symbol: "joyeer_ui_window_begin_drag")
+private func nativeWindowBeginDrag(window: Int): Int32
+
+@c_extern(symbol: "joyeer_ui_window_toggle_maximize")
+private func nativeWindowToggleMaximize(window: Int): Int32
+
 @c_extern(symbol: "joyeer_ui_window_wait_events")
 private func nativeWindowWaitEvents(window: Int, timeoutMs: Int32): Int32
 
@@ -123,6 +135,7 @@ public func clipboardWrite(text: String): Result<Void, HalError> {
 public let windowFlagResizable: UInt32 = 1
 public let windowFlagHidden: UInt32 = 2
 public let windowFlagSoftwareAdapter: UInt32 = 4
+public let windowFlagCustomTitlebar: UInt32 = 8
 
 public let modFlagShift: UInt32 = 1
 public let modFlagCtrl: UInt32 = 2
@@ -158,6 +171,12 @@ public struct HalSafeArea {
     public let right: Float
     public let bottom: Float
     public let left: Float
+}
+
+public struct HalTitlebarInsets {
+    public let height: Float
+    public let left: Float
+    public let right: Float
 }
 
 public struct HalRawEvent {
@@ -216,6 +235,28 @@ public func decodeSafeAreaBuffer(bytes: [UInt8]): Result<HalSafeArea, HalError> 
         left: readF32LE(buffer: bytes, offset: 12)))
 }
 
+public func decodeTitlebarInsetsBuffer(bytes: [UInt8]): Result<HalTitlebarInsets, HalError> {
+    if bytes.count < 12 {
+        return .Err(.InvalidArgument)
+    }
+    return .Ok(HalTitlebarInsets(
+        height: readF32LE(buffer: bytes, offset: 0),
+        left: readF32LE(buffer: bytes, offset: 4),
+        right: readF32LE(buffer: bytes, offset: 8)))
+}
+
+public func halDefaultTitlebarInsets(): HalTitlebarInsets {
+    var buf = zeroBuffer(length: 12)
+    let status = nativeDefaultTitlebarInsets(outInsets: &buf)
+    if status != 0 {
+        return HalTitlebarInsets(height: 0.0, left: 0.0, right: 0.0)
+    }
+    return match decodeTitlebarInsetsBuffer(bytes: buf) {
+        .Ok(insets) => insets,
+        .Err(_) => HalTitlebarInsets(height: 0.0, left: 0.0, right: 0.0),
+    }
+}
+
 public func decodeEventBuffer(bytes: [UInt8]): Result<HalRawEvent, HalError> {
     if bytes.count < 32 {
         return .Err(.InvalidArgument)
@@ -271,6 +312,30 @@ public struct NativeWindow {
             return .Err(halErrorFromStatus(status: status))
         }
         return decodeSafeAreaBuffer(bytes: buf)
+    }
+
+    public func titlebarInsets(): Result<HalTitlebarInsets, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        var buf = zeroBuffer(length: 12)
+        let status = nativeWindowTitlebarInsets(window: self.handle, outInsets: &buf)
+        if status != 0 {
+            return .Err(halErrorFromStatus(status: status))
+        }
+        return decodeTitlebarInsetsBuffer(bytes: buf)
+    }
+
+    public func beginDrag(): Result<Void, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowBeginDrag(window: self.handle)
+        if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(())
+    }
+
+    public func toggleMaximize(): Result<Void, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowToggleMaximize(window: self.handle)
+        if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(())
     }
 
     public func waitEvents(timeoutMs: Int32): Result<Bool, HalError> {

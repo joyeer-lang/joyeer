@@ -28,6 +28,7 @@ public struct RetainedNode {
     public let parentIdx: Int
     public var firstChild: Int
     public var lastChild: Int
+    public var prevSibling: Int
     public var nextSibling: Int
     public let style: ResolvedStyle
     public let text: String
@@ -270,7 +271,10 @@ func reconcileElement<A: Copyable>(
         selectionAnchor: clampedAnchor,
         imePreedit: preserved.imePreedit,
         imePreeditCursor: preserved.imePreeditCursor)
-    &nextEphemeral[identity] = nextEph
+    if nextEph.scrollOffsetY != 0.0 || nextEph.hoverProgress != 0.0 || nextEph.focused ||
+        nextEph.caretByte != 0 || nextEph.selectionAnchor >= 0 || nextEph.imePreedit.count > 0 {
+        &nextEphemeral[identity] = nextEph
+    }
 
     let nodeIdx = tree.nodes.count
     &tree.nodes.append(element: RetainedNode(
@@ -279,6 +283,7 @@ func reconcileElement<A: Copyable>(
         parentIdx: parentIdx,
         firstChild: -1,
         lastChild: -1,
+        prevSibling: -1,
         nextSibling: -1,
         style: resolved,
         text: text,
@@ -319,21 +324,21 @@ func reconcileElement<A: Copyable>(
             &tree.nodes[parentIdx].lastChild = nodeIdx
         } else {
             &tree.nodes[tail].nextSibling = nodeIdx
+            &tree.nodes[nodeIdx].prevSibling = tail
             &tree.nodes[parentIdx].lastChild = nodeIdx
         }
     }
 
     var i = 0
     while i < element.children.count {
-        let child = element.children[i]
-        let cId = childIdentity(parentPath: identity, key: child.key, index: i)
+        let cId = childIdentity(parentPath: identity, key: element.children[i].key, index: i)
         let _childIdx = reconcileElement(
             tree: &tree,
             previousEphemeral: previousEphemeral,
             nextEphemeral: &nextEphemeral,
             actions: &actions,
             changeHandlers: &changeHandlers,
-            element: child,
+            element: element.children[i],
             identity: cId,
             parentIdx: nodeIdx)
         i += 1
@@ -350,15 +355,19 @@ public func reconcileWithInputs<A: Copyable>(
     var previous = tree.ephemeral
     var i = 0
     while i < tree.nodes.count {
-        let n = tree.nodes[i]
-        &previous[n.identity] = EphemeralState(
-            scrollOffsetY: n.scrollOffsetY,
-            hoverProgress: n.hoverProgress,
-            focused: n.focused,
-            caretByte: n.caretByte,
-            selectionAnchor: n.selectionAnchor,
-            imePreedit: n.imePreedit,
-            imePreeditCursor: n.imePreeditCursor)
+        if tree.nodes[i].scrollOffsetY != 0.0 || tree.nodes[i].hoverProgress != 0.0 ||
+            tree.nodes[i].focused || tree.nodes[i].caretByte != 0 ||
+            tree.nodes[i].selectionAnchor >= 0 || tree.nodes[i].imePreedit.count > 0 {
+            let n = tree.nodes[i]
+            &previous[n.identity] = EphemeralState(
+                scrollOffsetY: n.scrollOffsetY,
+                hoverProgress: n.hoverProgress,
+                focused: n.focused,
+                caretByte: n.caretByte,
+                selectionAnchor: n.selectionAnchor,
+                imePreedit: n.imePreedit,
+                imePreeditCursor: n.imePreeditCursor)
+        }
         i += 1
     }
 
@@ -454,7 +463,7 @@ public func memo<K: Equatable & Copyable, A: Copyable>(
     }
 }
 
-// Font palette for regular/medium/semibold/bold weights across Sans and Mono families.
+// Font palette for regular/medium/semibold/bold weights across Sans, Mono, and loaded custom `.ttf` fonts.
 public struct FontPalette {
     public let regular: FontId
     public let medium: FontId
@@ -463,6 +472,17 @@ public struct FontPalette {
     public let monoRegular: FontId
     public let monoSemiBold: FontId
     public let monoBold: FontId
+    public var customFonts: [String: FontId] = [:]
+
+    public mutating func register(font: Font): Void {
+        if font.family.count > 0 {
+            &self.customFonts[font.family] = font.id
+        }
+    }
+
+    public func custom(family: String): FontId? {
+        return self.customFonts.get(key: family)
+    }
 
     public func forWeight(weight: FontWeight): FontId {
         return match weight {
@@ -481,6 +501,10 @@ public struct FontPalette {
                 .Medium => self.monoRegular,
                 .SemiBold => self.monoSemiBold,
                 .Bold => self.monoBold,
+            },
+            .Custom(name) => match self.customFonts.get(key: name) {
+                .Some(id) => id,
+                .None => self.forWeight(weight: weight),
             },
         }
     }
@@ -510,14 +534,19 @@ public func resolveDefaultFontPalette(textSys: borrowing TextSystem): Result<Fon
     let monoReg = resolveMonoFallback(textSys: textSys, weight: fontWeightRegular, fallback: regular)
     let monoSemi = resolveMonoFallback(textSys: textSys, weight: fontWeightSemiBold, fallback: semiBold)
     let monoBold = resolveMonoFallback(textSys: textSys, weight: fontWeightBold, fallback: bold)
-    return .Ok(FontPalette(
+    var palette = FontPalette(
         regular: regular,
         medium: medium,
         semiBold: semiBold,
         bold: bold,
         monoRegular: monoReg,
         monoSemiBold: monoSemi,
-        monoBold: monoBold))
+        monoBold: monoBold)
+    match textSys.loadBuiltinLucide() {
+        .Ok(lucideFont) => { &palette.register(font: lucideFont) },
+        .Err(_) => {},
+    }
+    return .Ok(palette)
 }
 
 // Headless approximate leaf measurer for tests without a native TextSystem.
@@ -575,18 +604,48 @@ extension HeadlessLeafMeasurer: LayoutMeasurer {
     }
 }
 
-// Pre-measured leaf sizes computed via DirectWrite before running Flexbox.
+// Pre-measured leaf sizes stored in flat SoA arrays indexed by layout NodeId (O(1), zero hashing).
 struct PrecomputedMeasurer {
-    var widths: [Int: Float]
-    var heights: [Int: Float]
+    var hasSize: [Bool]
+    var widths: [Float]
+    var heights: [Float]
+
+    mutating func setSize(index: Int, width: Float, height: Float): Void {
+        if index >= 0 && index < self.hasSize.count {
+            &self.hasSize[index] = true
+            &self.widths[index] = width
+            &self.heights[index] = height
+        }
+    }
+}
+
+func newPrecomputedMeasurer(count: Int): PrecomputedMeasurer {
+    var hasSize: [Bool] = []
+    var widths: [Float] = []
+    var heights: [Float] = []
+    var i = 0
+    while i < count {
+        &hasSize.append(element: false)
+        &widths.append(element: 0.0)
+        &heights.append(element: 0.0)
+        i += 1
+    }
+    return PrecomputedMeasurer(hasSize: hasSize, widths: widths, heights: heights)
+}
+
+func hasExplicitPx(len: Length): Bool {
+    return match len {
+        .Px(_) => true,
+        _ => false,
+    }
 }
 
 extension PrecomputedMeasurer: LayoutMeasurer {
     public mutating func measure(node: NodeId, availableWidth: Float?, availableHeight: Float?): Size? {
-        return match self.widths.get(key: node.index) {
-            .Some(w) => Size(width: w, height: self.heights.get(key: node.index) ?? 18.0),
-            .None => nil,
+        if node.index < 0 || node.index >= self.hasSize.count || !self.hasSize[node.index] {
+            return nil
         }
+        return Size(width: self.widths[node.index], height: self.heights[node.index])
     }
 }
 
@@ -683,12 +742,12 @@ public func layoutRetainedTree(
     if tree.rootIdx < 0 { return }
     let innerW = maxFloat(a: 0.0, b: availableWidth - safeArea.left - safeArea.right)
     let innerH = maxFloat(a: 0.0, b: availableHeight - safeArea.top - safeArea.bottom)
-    var measurer = PrecomputedMeasurer(widths: [:], heights: [:])
+    var measurer = newPrecomputedMeasurer(count: tree.layoutTree.nodeCount())
     var hasWrapped = false
     var i = 0
     while i < tree.nodes.count {
-        let n = tree.nodes[i]
-        if (n.isText && n.style.wrap) || n.isRichText || n.isTextArea {
+        if (tree.nodes[i].isText && tree.nodes[i].style.wrap) || tree.nodes[i].isRichText || tree.nodes[i].isTextArea {
+            let n = tree.nodes[i]
             hasWrapped = true
             let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
             let display = if n.isTextArea && n.text.count == 0 {
@@ -719,9 +778,11 @@ public func layoutRetainedTree(
                 totalH = n.style.fontSize * n.style.lineHeight
             }
             &tree.nodes[i].wrappedLines = lines
-            &measurer.widths[n.layoutId.index] = maxW
-            &measurer.heights[n.layoutId.index] = totalH
-        } else if n.isText || n.isButton || n.isCheckbox {
+            &measurer.setSize(index: n.layoutId.index, width: maxW, height: totalH)
+        } else if tree.nodes[i].isText && hasExplicitPx(len: tree.nodes[i].style.flex.width) && hasExplicitPx(len: tree.nodes[i].style.flex.height) {
+            // Fixed-size non-wrapped Text (e.g. GlyphIcon / Icon) needs no shaping or copy during layout.
+        } else if tree.nodes[i].isText || tree.nodes[i].isButton || tree.nodes[i].isCheckbox {
+            let n = tree.nodes[i]
             let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
             let measured = match &textSys.measureLine(
                 font: font,
@@ -734,11 +795,15 @@ public func layoutRetainedTree(
                     height: n.style.fontSize * 1.35),
             }
             if n.isCheckbox {
-                &measurer.widths[n.layoutId.index] = 26.0 + measured.width
-                &measurer.heights[n.layoutId.index] = maxFloat(a: 20.0, b: measured.height)
+                &measurer.setSize(
+                    index: n.layoutId.index,
+                    width: 26.0 + measured.width,
+                    height: maxFloat(a: 20.0, b: measured.height))
             } else {
-                &measurer.widths[n.layoutId.index] = measured.width
-                &measurer.heights[n.layoutId.index] = measured.height
+                &measurer.setSize(
+                    index: n.layoutId.index,
+                    width: measured.width,
+                    height: measured.height)
             }
         }
         i += 1
@@ -756,8 +821,8 @@ public func layoutRetainedTree(
         var changed = false
         var wi = 0
         while wi < tree.nodes.count {
-            let n = tree.nodes[wi]
-            if (n.isText && n.style.wrap) || n.isRichText || n.isTextArea {
+            if (tree.nodes[wi].isText && tree.nodes[wi].style.wrap) || tree.nodes[wi].isRichText || tree.nodes[wi].isTextArea {
+                let n = tree.nodes[wi]
                 let box = tree.layoutTree.layoutOf(node: n.layoutId)
                 let contentW = maxFloat(a: 20.0, b: box.width - n.style.flex.padding.left - n.style.flex.padding.right)
                 let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
@@ -787,10 +852,14 @@ public func layoutRetainedTree(
                     totalH = n.style.fontSize * n.style.lineHeight
                 }
                 &tree.nodes[wi].wrappedLines = lines
-                let prevH = measurer.heights.get(key: n.layoutId.index) ?? 0.0
+                let idx = n.layoutId.index
+                let prevH: Float = if idx >= 0 && idx < measurer.heights.count && measurer.hasSize[idx] {
+                    measurer.heights[idx]
+                } else {
+                    0.0
+                }
                 if totalH != prevH {
-                    &measurer.widths[n.layoutId.index] = contentW
-                    &measurer.heights[n.layoutId.index] = totalH
+                    &measurer.setSize(index: idx, width: contentW, height: totalH)
                     changed = true
                 }
             }
@@ -829,48 +898,52 @@ func hitTestNode(
     x: Float,
     y: Float,
     ancestorScroll: Int): HitResult {
-    let n = tree.nodes[nodeIdx]
-    if !pointInClip(clip: n.clipRect, x: x, y: y) {
+    let clip = tree.nodes[nodeIdx].clipRect
+    if !pointInClip(clip: clip, x: x, y: y) {
         return emptyHitResult()
     }
-    let insideSelf = n.paintRect.contains(px: x, py: y)
+    let rect = tree.nodes[nodeIdx].paintRect
+    // Cull subtrees completely outside an active clip rect (matching paintNode).
+    if clip.width > 0.0 && clip.height > 0.0 {
+        if rect.x + rect.width <= clip.x || rect.x >= clip.x + clip.width ||
+           rect.y + rect.height <= clip.y || rect.y >= clip.y + clip.height {
+            return emptyHitResult()
+        }
+    }
+    let isScrollView = tree.nodes[nodeIdx].isScrollView
+    let insideSelf = rect.contains(px: x, py: y)
     // A ScrollView clips all descendants to its viewport.
-    if n.isScrollView && !insideSelf {
+    if isScrollView && !insideSelf {
         return emptyHitResult()
     }
-    let nextScroll = if n.isScrollView && insideSelf { nodeIdx } else { ancestorScroll }
+    let nextScroll = if isScrollView && insideSelf { nodeIdx } else { ancestorScroll }
+    let selfAction = tree.nodes[nodeIdx].actionIndex
 
-    // Collect children and test in reverse paint order (topmost visual child first).
-    var children: [Int] = []
-    var c = n.firstChild
+    // Walk children in reverse paint order via intrusive prevSibling links (zero allocations).
+    var c = tree.nodes[nodeIdx].lastChild
     while c >= 0 {
-        &children.append(element: c)
-        c = tree.nodes[c].nextSibling
-    }
-    var i = children.count - 1
-    while i >= 0 {
         let hit = hitTestNode(
             tree: tree,
-            nodeIdx: children[i],
+            nodeIdx: c,
             x: x,
             y: y,
             ancestorScroll: nextScroll)
         if hit.nodeIndex >= 0 {
-            if hit.actionIndex < 0 && n.actionIndex >= 0 {
+            if hit.actionIndex < 0 && selfAction >= 0 {
                 return HitResult(
                     nodeIndex: hit.nodeIndex,
-                    actionIndex: n.actionIndex,
+                    actionIndex: selfAction,
                     scrollNodeIndex: hit.scrollNodeIndex)
             }
             return hit
         }
-        i -= 1
+        c = tree.nodes[c].prevSibling
     }
 
     if insideSelf {
         return HitResult(
             nodeIndex: nodeIdx,
-            actionIndex: n.actionIndex,
+            actionIndex: selfAction,
             scrollNodeIndex: nextScroll)
     }
     return emptyHitResult()
@@ -887,18 +960,21 @@ public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
 public func updateHover(tree: inout RetainedTree, x: Float, y: Float): Bool {
     let hit = hitTest(tree: tree, x: x, y: y)
     let prevHovered = tree.hoveredNode
-    var i = 0
-    while i < tree.nodes.count {
-        &tree.nodes[i].hovered = false
-        i += 1
+    if hit.nodeIndex == prevHovered {
+        return false
+    }
+    var oldCursor = prevHovered
+    while oldCursor >= 0 && oldCursor < tree.nodes.count {
+        &tree.nodes[oldCursor].hovered = false
+        oldCursor = tree.nodes[oldCursor].parentIdx
     }
     var cursor = hit.nodeIndex
-    while cursor >= 0 {
+    while cursor >= 0 && cursor < tree.nodes.count {
         &tree.nodes[cursor].hovered = true
         cursor = tree.nodes[cursor].parentIdx
     }
     &tree.hoveredNode = hit.nodeIndex
-    return hit.nodeIndex != prevHovered
+    return true
 }
 
 // Applies a direct logical pixel vertical scroll delta to a specific ScrollView node index.
@@ -1129,25 +1205,27 @@ public func stepTransitions(tree: inout RetainedTree, dtMs: Float): Bool {
     var active = false
     var i = 0
     while i < tree.nodes.count {
-        let n = tree.nodes[i]
-        if n.style.hover.hasAny {
-            let target: Float = if n.hovered { 1.0 } else { 0.0 }
-            let cur = n.hoverProgress
-            if cur != target {
-                var next = target
-                if n.style.transitionMs > 0 && dtMs > 0.0 {
-                    let step = dtMs / (n.style.transitionMs as Float)
-                    if target > cur {
-                        next = cur + step
-                        if next >= target { next = target }
-                    } else {
-                        next = cur - step
-                        if next <= target { next = target }
+        if tree.nodes[i].hovered || tree.nodes[i].hoverProgress > 0.0 {
+            let n = tree.nodes[i]
+            if n.style.hover.hasAny {
+                let target: Float = if n.hovered { 1.0 } else { 0.0 }
+                let cur = n.hoverProgress
+                if cur != target {
+                    var next = target
+                    if n.style.transitionMs > 0 && dtMs > 0.0 {
+                        let step = dtMs / (n.style.transitionMs as Float)
+                        if target > cur {
+                            next = cur + step
+                            if next >= target { next = target }
+                        } else {
+                            next = cur - step
+                            if next <= target { next = target }
+                        }
                     }
-                }
-                &tree.nodes[i].hoverProgress = next
-                if next != target {
-                    active = true
+                    &tree.nodes[i].hoverProgress = next
+                    if next != target {
+                        active = true
+                    }
                 }
             }
         }
@@ -1454,17 +1532,18 @@ func paintNode(
     fonts: FontPalette,
     scene: inout Scene,
     dpiScale: Float): Void {
-    let n = tree.nodes[nodeIdx]
-    let rect = n.paintRect
-    let clip = n.clipRect
+    let rect = tree.nodes[nodeIdx].paintRect
+    let clip = tree.nodes[nodeIdx].clipRect
 
-    // Cull nodes completely outside ancestor clip rect.
+    // Cull nodes completely outside ancestor clip rect before copying RetainedNode.
     if clip.width > 0.0 && clip.height > 0.0 {
         if rect.x + rect.width <= clip.x || rect.x >= clip.x + clip.width ||
            rect.y + rect.height <= clip.y || rect.y >= clip.y + clip.height {
             return
         }
     }
+
+    let n = tree.nodes[nodeIdx]
 
     let style = evaluateHoverStyle(style: n.style, t: n.hoverProgress)
 

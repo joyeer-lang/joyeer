@@ -25,6 +25,7 @@ extern "C" {
 #define JOYEER_UI_WINDOW_RESIZABLE        (1u << 0)
 #define JOYEER_UI_WINDOW_HIDDEN           (1u << 1)
 #define JOYEER_UI_WINDOW_SOFTWARE_ADAPTER (1u << 2)
+#define JOYEER_UI_WINDOW_CUSTOM_TITLEBAR  (1u << 3)
 
 #define JOYEER_UI_EVENT_CLOSE_REQUESTED  1u
 #define JOYEER_UI_EVENT_RESIZED          2u
@@ -71,9 +72,10 @@ extern "C" {
 #define JOYEER_UI_MOUSE_RIGHT  1u
 #define JOYEER_UI_MOUSE_MIDDLE 2u
 
-#define JOYEER_UI_METRICS_BYTES      20
-#define JOYEER_UI_SAFE_AREA_BYTES    16
-#define JOYEER_UI_EVENT_BYTES        32
+#define JOYEER_UI_METRICS_BYTES          20
+#define JOYEER_UI_SAFE_AREA_BYTES        16
+#define JOYEER_UI_TITLEBAR_INSETS_BYTES  12
+#define JOYEER_UI_EVENT_BYTES            32
 #define JOYEER_UI_QUAD_BYTES         96
 #define JOYEER_UI_SHADOW_BYTES       64
 #define JOYEER_UI_MONO_SPRITE_BYTES  64
@@ -99,6 +101,20 @@ int32_t joyeer_ui_window_metrics(int64_t window, uint8_t* out_metrics_20b);
 
 // Writes 16 bytes LE: f32 top, f32 right, f32 bottom, f32 left (logical pixels).
 int32_t joyeer_ui_window_safe_area(int64_t window, uint8_t* out_insets_16b);
+
+// Writes 12 bytes LE: f32 height, f32 left_inset, f32 right_inset (logical pixels).
+// Returns platform defaults for a custom titlebar window (without needing a handle).
+int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b);
+
+// Writes 12 bytes LE: f32 height, f32 left_inset, f32 right_inset (logical pixels).
+// Returns 0,0,0 when JOYEER_UI_WINDOW_CUSTOM_TITLEBAR is not set or on mobile.
+int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b);
+
+// Begins an OS-managed window drag for the active left-mouse press (custom titlebar).
+int32_t joyeer_ui_window_begin_drag(int64_t window);
+
+// Toggles window zoom / maximize state (custom titlebar double-click).
+int32_t joyeer_ui_window_toggle_maximize(int64_t window);
 
 int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms);
 
@@ -160,6 +176,30 @@ int32_t joyeer_ui_text_resolve_font(
     const uint8_t* family_utf8, int64_t family_len,
     uint32_t weight, uint32_t style);
 
+// Load a TrueType/OpenType (.ttf/.otf) font from an in-memory buffer and register it
+// under `family_utf8` (or the font's embedded family name if `family_len == 0`).
+int32_t joyeer_ui_text_load_font_bytes(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* font_bytes, int64_t font_len,
+    uint32_t weight, uint32_t style);
+
+// Load a TrueType/OpenType (.ttf/.otf) font from a UTF-8 filesystem path and register it
+// under `family_utf8` (or the font's embedded family name if `family_len == 0`).
+int32_t joyeer_ui_text_load_font_file(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* path_utf8, int64_t path_len,
+    uint32_t weight, uint32_t style);
+
+// Load the built-in Lucide icon font and register it under `family_utf8` (default "lucide").
+int32_t joyeer_ui_text_load_builtin_lucide(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len);
+
+extern const uint8_t joyeer_ui_embedded_lucide_ttf[];
+extern const int64_t joyeer_ui_embedded_lucide_ttf_len;
+
 int32_t joyeer_ui_text_shape_line(
     int64_t engine,
     int32_t font_id, float font_size_px, float dpi_scale,
@@ -200,6 +240,9 @@ typedef struct JoyeerUiWindow {
     uint32_t physical_width;
     uint32_t physical_height;
     float dpi_scale;
+    float titlebar_height;
+    float titlebar_left_inset;
+    float titlebar_right_inset;
     uint16_t pending_high_surrogate;
     bool swapchain_dirty;
 
@@ -260,6 +303,10 @@ typedef struct JoyeerUiAppleWindow {
     float safe_right;
     float safe_bottom;
     float safe_left;
+    float titlebar_height;
+    float titlebar_left_inset;
+    float titlebar_right_inset;
+    void* last_mouse_down_event; /* NSEvent* (retained, macOS only) */
     bool backgrounded;
     bool closed;
 

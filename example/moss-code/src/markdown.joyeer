@@ -14,7 +14,7 @@ func splitLines(text: String): [String] {
     while i <= text.count {
         if i == text.count || text[i] == 10 {
             let end = if i > start && text[i - 1] == 13 { i - 1 } else { i }
-            &lines.append(element: UI.sliceUtf8(text: text, startByte: start, endByte: end))
+            &lines.append(element: sliceUtf8(text: text, startByte: start, endByte: end))
             start = i + 1
         }
         i += 1
@@ -24,7 +24,7 @@ func splitLines(text: String): [String] {
 
 func startsWithPrefix(text: String, prefix: String): Bool {
     if text.count < prefix.count { return false }
-    return UI.sliceUtf8(text: text, startByte: 0, endByte: prefix.count) == prefix
+    return sliceUtf8(text: text, startByte: 0, endByte: prefix.count) == prefix
 }
 
 func parseMarkdownBlocks(text: String): [MdBlock] {
@@ -50,7 +50,7 @@ func parseMarkdownBlocks(text: String): [MdBlock] {
                 codeLines = []
             } else {
                 inCode = true
-                codeLang = UI.sliceUtf8(text: line, startByte: 3, endByte: line.count)
+                codeLang = sliceUtf8(text: line, startByte: 3, endByte: line.count)
                 codeLines = []
             }
         } else if inCode {
@@ -65,19 +65,19 @@ func parseMarkdownBlocks(text: String): [MdBlock] {
                 &blocks.append(element: .Paragraph(text: paraBuf))
                 paraBuf = ""
             }
-            &blocks.append(element: .Heading(level: 3, text: UI.sliceUtf8(text: line, startByte: 4, endByte: line.count)))
+            &blocks.append(element: .Heading(level: 3, text: sliceUtf8(text: line, startByte: 4, endByte: line.count)))
         } else if startsWithPrefix(text: line, prefix: "## ") {
             if paraBuf.count > 0 {
                 &blocks.append(element: .Paragraph(text: paraBuf))
                 paraBuf = ""
             }
-            &blocks.append(element: .Heading(level: 2, text: UI.sliceUtf8(text: line, startByte: 3, endByte: line.count)))
+            &blocks.append(element: .Heading(level: 2, text: sliceUtf8(text: line, startByte: 3, endByte: line.count)))
         } else if startsWithPrefix(text: line, prefix: "- ") {
             if paraBuf.count > 0 {
                 &blocks.append(element: .Paragraph(text: paraBuf))
                 paraBuf = ""
             }
-            &blocks.append(element: .Bullet(text: UI.sliceUtf8(text: line, startByte: 2, endByte: line.count)))
+            &blocks.append(element: .Bullet(text: sliceUtf8(text: line, startByte: 2, endByte: line.count)))
         } else {
             if paraBuf.count > 0 {
                 paraBuf = paraBuf + " " + line
@@ -98,8 +98,8 @@ func parseMarkdownBlocks(text: String): [MdBlock] {
 }
 
 // Parses inline `code` and **bold** spans for UI.RichText.
-func parseInlineSpans(text: String, baseColor: UI.Color): [UI.TextSpan] {
-    var spans: [UI.TextSpan] = []
+func parseInlineSpans(text: String, baseColor: Color): [TextSpan] {
+    var spans: [TextSpan] = []
     var segStart = 0
     var i = 0
     while i < text.count {
@@ -111,16 +111,16 @@ func parseInlineSpans(text: String, baseColor: UI.Color): [UI.TextSpan] {
             }
             if close < text.count {
                 if i > segStart {
-                    &spans.append(element: UI.textSpan(
-                        text: UI.sliceUtf8(text: text, startByte: segStart, endByte: i),
+                    &spans.append(element: textSpan(
+                        text: sliceUtf8(text: text, startByte: segStart, endByte: i),
                         color: .Some(baseColor)))
                 }
-                let code = UI.sliceUtf8(text: text, startByte: i + 1, endByte: close)
-                &spans.append(element: UI.textSpan(
+                let code = sliceUtf8(text: text, startByte: i + 1, endByte: close)
+                &spans.append(element: textSpan(
                     text: code,
-                    color: .Some(UI.colorRgb8(r: 244, g: 180, b: 132)),
+                    color: .Some(colorRgb8(r: 244, g: 180, b: 132)),
                     fontFamily: .Some(.Mono),
-                    background: .Some(UI.colorRgb8(r: 30, g: 38, b: 54))))
+                    background: .Some(colorRgb8(r: 30, g: 38, b: 54))))
                 i = close + 1
                 segStart = i
                 continue
@@ -133,14 +133,14 @@ func parseInlineSpans(text: String, baseColor: UI.Color): [UI.TextSpan] {
             }
             if close + 1 < text.count {
                 if i > segStart {
-                    &spans.append(element: UI.textSpan(
-                        text: UI.sliceUtf8(text: text, startByte: segStart, endByte: i),
+                    &spans.append(element: textSpan(
+                        text: sliceUtf8(text: text, startByte: segStart, endByte: i),
                         color: .Some(baseColor)))
                 }
-                let bold = UI.sliceUtf8(text: text, startByte: i + 2, endByte: close)
-                &spans.append(element: UI.textSpan(
+                let bold = sliceUtf8(text: text, startByte: i + 2, endByte: close)
+                &spans.append(element: textSpan(
                     text: bold,
-                    color: .Some(UI.colorRgb8(r: 248, g: 250, b: 252)),
+                    color: .Some(colorRgb8(r: 248, g: 250, b: 252)),
                     fontWeight: .Some(.SemiBold)))
                 i = close + 2
                 segStart = i
@@ -150,12 +150,12 @@ func parseInlineSpans(text: String, baseColor: UI.Color): [UI.TextSpan] {
         i += 1
     }
     if segStart < text.count {
-        &spans.append(element: UI.textSpan(
-            text: UI.sliceUtf8(text: text, startByte: segStart, endByte: text.count),
+        &spans.append(element: textSpan(
+            text: sliceUtf8(text: text, startByte: segStart, endByte: text.count),
             color: .Some(baseColor)))
     }
     if spans.count == 0 {
-        &spans.append(element: UI.textSpan(text: text, color: .Some(baseColor)))
+        &spans.append(element: textSpan(text: text, color: .Some(baseColor)))
     }
     return spans
 }
@@ -173,22 +173,22 @@ func isKeyword(word: String): Bool {
 }
 
 // Lightweight syntax highlighter producing monospace UI.TextSpan tokens for code blocks.
-func highlightCodeLine(line: String): [UI.TextSpan] {
-    var spans: [UI.TextSpan] = []
-    let colorDefault = UI.colorRgb8(r: 226, g: 232, b: 240)
-    let colorKeyword = UI.colorRgb8(r: 192, g: 132, b: 252)
-    let colorType = UI.colorRgb8(r: 96, g: 165, b: 250)
-    let colorString = UI.colorRgb8(r: 134, g: 239, b: 172)
-    let colorComment = UI.colorRgb8(r: 100, g: 116, b: 139)
-    let colorNumber = UI.colorRgb8(r: 251, g: 191, b: 36)
+func highlightCodeLine(line: String): [TextSpan] {
+    var spans: [TextSpan] = []
+    let colorDefault = colorRgb8(r: 226, g: 232, b: 240)
+    let colorKeyword = colorRgb8(r: 192, g: 132, b: 252)
+    let colorType = colorRgb8(r: 96, g: 165, b: 250)
+    let colorString = colorRgb8(r: 134, g: 239, b: 172)
+    let colorComment = colorRgb8(r: 100, g: 116, b: 139)
+    let colorNumber = colorRgb8(r: 251, g: 191, b: 36)
 
     var i = 0
     while i < line.count {
         let b = line[i]
         // Line comment //
         if b == 47 && i + 1 < line.count && line[i + 1] == 47 {
-            &spans.append(element: UI.textSpan(
-                text: UI.sliceUtf8(text: line, startByte: i, endByte: line.count),
+            &spans.append(element: textSpan(
+                text: sliceUtf8(text: line, startByte: i, endByte: line.count),
                 color: .Some(colorComment),
                 fontFamily: .Some(.Mono)))
             break
@@ -200,8 +200,8 @@ func highlightCodeLine(line: String): [UI.TextSpan] {
                 if line[j] == 92 && j + 1 < line.count { j += 2 } else { j += 1 }
             }
             if j < line.count { j += 1 }
-            &spans.append(element: UI.textSpan(
-                text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+            &spans.append(element: textSpan(
+                text: sliceUtf8(text: line, startByte: i, endByte: j),
                 color: .Some(colorString),
                 fontFamily: .Some(.Mono)))
             i = j
@@ -213,8 +213,8 @@ func highlightCodeLine(line: String): [UI.TextSpan] {
             while j < line.count && ((line[j] >= 48 && line[j] <= 57) || line[j] == 46) {
                 j += 1
             }
-            &spans.append(element: UI.textSpan(
-                text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+            &spans.append(element: textSpan(
+                text: sliceUtf8(text: line, startByte: i, endByte: j),
                 color: .Some(colorNumber),
                 fontFamily: .Some(.Mono)))
             i = j
@@ -226,7 +226,7 @@ func highlightCodeLine(line: String): [UI.TextSpan] {
             while j < line.count && isIdentByte(b: line[j]) {
                 j += 1
             }
-            let word = UI.sliceUtf8(text: line, startByte: i, endByte: j)
+            let word = sliceUtf8(text: line, startByte: i, endByte: j)
             let tokColor = if isKeyword(word: word) {
                 colorKeyword
             } else if b >= 65 && b <= 90 {
@@ -234,7 +234,7 @@ func highlightCodeLine(line: String): [UI.TextSpan] {
             } else {
                 colorDefault
             }
-            &spans.append(element: UI.textSpan(
+            &spans.append(element: textSpan(
                 text: word,
                 color: .Some(tokColor),
                 fontFamily: .Some(.Mono)))
@@ -246,14 +246,14 @@ func highlightCodeLine(line: String): [UI.TextSpan] {
         while j < line.count && !isIdentByte(b: line[j]) && line[j] != 34 && line[j] != 47 {
             j += 1
         }
-        &spans.append(element: UI.textSpan(
-            text: UI.sliceUtf8(text: line, startByte: i, endByte: j),
+        &spans.append(element: textSpan(
+            text: sliceUtf8(text: line, startByte: i, endByte: j),
             color: .Some(colorDefault),
             fontFamily: .Some(.Mono)))
         i = j
     }
     if spans.count == 0 {
-        &spans.append(element: UI.textSpan(text: " ", color: .Some(colorDefault), fontFamily: .Some(.Mono)))
+        &spans.append(element: textSpan(text: " ", color: .Some(colorDefault), fontFamily: .Some(.Mono)))
     }
     return spans
 }

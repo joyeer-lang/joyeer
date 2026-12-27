@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <os/lock.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -140,6 +141,14 @@ typedef struct CtResolvedFont {
     CTFontRef base_font;   /* retained at canonical 16pt */
 } CtResolvedFont;
 
+typedef struct CtCustomFontEntry {
+    char* family;
+    size_t family_len;
+    uint32_t weight;
+    uint32_t style;
+    int32_t font_id;
+} CtCustomFontEntry;
+
 typedef struct JoyeerCtEngine {
     CtFaceEntry* faces;
     size_t face_count;
@@ -148,6 +157,10 @@ typedef struct JoyeerCtEngine {
     CtResolvedFont* fonts;
     size_t font_count;
     size_t font_cap;
+
+    CtCustomFontEntry* custom_fonts;
+    size_t custom_count;
+    size_t custom_cap;
 } JoyeerCtEngine;
 
 typedef struct CtEngineSlot {
@@ -189,14 +202,22 @@ static void ct_destroy_engine(JoyeerCtEngine* eng) {
     for (size_t i = 0; i < eng->font_count; ++i) {
         if (eng->fonts[i].base_font) CFRelease(eng->fonts[i].base_font);
     }
+    for (size_t i = 0; i < eng->custom_count; ++i) {
+        free(eng->custom_fonts[i].family);
+    }
     free(eng->faces);
     free(eng->fonts);
+    free(eng->custom_fonts);
     free(eng);
 }
 
 static uint32_t ct_register_face(JoyeerCtEngine* eng, CTFontRef font) {
     if (!eng || !font) return 0;
     CFStringRef ps = CTFontCopyPostScriptName(font);
+    if (!ps) {
+        ps = CFStringCreateWithFormat(
+            kCFAllocatorDefault, NULL, CFSTR("__joyeer_custom_face_%zu"), eng->face_count);
+    }
     if (!ps) return 0;
     for (size_t i = 0; i < eng->face_count; ++i) {
         if (CFEqual(eng->faces[i].ps_name, ps)) {
@@ -370,6 +391,99 @@ void joyeer_ui_text_destroy(int64_t engine) {
     ct_destroy_engine(victim);
 }
 
+static int32_t ct_find_custom_font_locked(
+    JoyeerCtEngine* eng,
+    const uint8_t* family_utf8, int64_t family_len,
+    uint32_t weight, uint32_t style) {
+    if (!eng || !family_utf8 || family_len <= 0) return 0;
+    int32_t best_id = 0;
+    uint32_t best_score = 0xFFFFFFFFu;
+    for (size_t i = 0; i < eng->custom_count; ++i) {
+        const CtCustomFontEntry* e = &eng->custom_fonts[i];
+        if (e->family_len == (size_t)family_len &&
+            memcmp(e->family, family_utf8, (size_t)family_len) == 0) {
+            uint32_t wdiff = (e->weight > weight) ? (e->weight - weight) : (weight - e->weight);
+            uint32_t sdiff = (e->style == style) ? 0u : 10000u;
+            uint32_t score = sdiff + wdiff;
+            if (score < best_score) {
+                best_score = score;
+                best_id = e->font_id;
+            }
+        }
+    }
+    return best_id;
+}
+
+static int32_t ct_add_resolved_font_locked(
+    JoyeerCtEngine* eng, CTFontRef font, uint32_t weight, uint32_t style) {
+    uint32_t face_id = ct_register_face(eng, font);
+    if (face_id == 0) {
+        CFRelease(font);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    for (size_t i = 0; i < eng->font_count; ++i) {
+        if (eng->fonts[i].primary_face_id == face_id &&
+            eng->fonts[i].weight == weight &&
+            eng->fonts[i].style == style) {
+            CFRelease(font);
+            return (int32_t)(i + 1u);
+        }
+    }
+
+    if (eng->font_count == eng->font_cap) {
+        size_t next_cap = eng->font_cap > 0 ? eng->font_cap * 2u : 8u;
+        CtResolvedFont* grown = (CtResolvedFont*)realloc(eng->fonts, next_cap * sizeof(CtResolvedFont));
+        if (!grown) {
+            CFRelease(font);
+            return JOYEER_UI_ERR_PLATFORM;
+        }
+        eng->fonts = grown;
+        eng->font_cap = next_cap;
+    }
+
+    eng->fonts[eng->font_count].primary_face_id = face_id;
+    eng->fonts[eng->font_count].weight = weight;
+    eng->fonts[eng->font_count].style = style;
+    eng->fonts[eng->font_count].base_font = font;
+    eng->font_count += 1u;
+    return (int32_t)eng->font_count;
+}
+
+static void ct_record_custom_font_locked(
+    JoyeerCtEngine* eng,
+    const uint8_t* family_utf8, int64_t family_len,
+    uint32_t weight, uint32_t style, int32_t font_id) {
+    if (!eng || !family_utf8 || family_len <= 0 || font_id <= 0) return;
+    for (size_t i = 0; i < eng->custom_count; ++i) {
+        CtCustomFontEntry* e = &eng->custom_fonts[i];
+        if (e->family_len == (size_t)family_len &&
+            memcmp(e->family, family_utf8, (size_t)family_len) == 0 &&
+            e->weight == weight && e->style == style) {
+            e->font_id = font_id;
+            return;
+        }
+    }
+    if (eng->custom_count == eng->custom_cap) {
+        size_t next_cap = eng->custom_cap > 0 ? eng->custom_cap * 2u : 8u;
+        CtCustomFontEntry* grown = (CtCustomFontEntry*)realloc(
+            eng->custom_fonts, next_cap * sizeof(CtCustomFontEntry));
+        if (!grown) return;
+        eng->custom_fonts = grown;
+        eng->custom_cap = next_cap;
+    }
+    char* copy = (char*)malloc((size_t)family_len + 1u);
+    if (!copy) return;
+    memcpy(copy, family_utf8, (size_t)family_len);
+    copy[family_len] = '\0';
+    eng->custom_fonts[eng->custom_count].family = copy;
+    eng->custom_fonts[eng->custom_count].family_len = (size_t)family_len;
+    eng->custom_fonts[eng->custom_count].weight = weight;
+    eng->custom_fonts[eng->custom_count].style = style;
+    eng->custom_fonts[eng->custom_count].font_id = font_id;
+    eng->custom_count += 1u;
+}
+
 int32_t joyeer_ui_text_resolve_font(
     int64_t engine,
     const uint8_t* family_utf8, int64_t family_len,
@@ -388,48 +502,144 @@ int32_t joyeer_ui_text_resolve_font(
         return JOYEER_UI_ERR_INVALID_HANDLE;
     }
 
+    int32_t custom_id = ct_find_custom_font_locked(eng, family_utf8, family_len, weight, style);
+    if (custom_id > 0) {
+        os_unfair_lock_unlock(&g_ct_lock);
+        return custom_id;
+    }
+
     CTFontRef font = ct_create_styled_font(family_utf8, family_len, weight, style);
     if (!font) {
         os_unfair_lock_unlock(&g_ct_lock);
         return JOYEER_UI_ERR_PLATFORM;
     }
-    uint32_t face_id = ct_register_face(eng, font);
-    if (face_id == 0) {
-        CFRelease(font);
+    int32_t font_id = ct_add_resolved_font_locked(eng, font, weight, style);
+    os_unfair_lock_unlock(&g_ct_lock);
+    return font_id;
+}
+
+int32_t joyeer_ui_text_load_font_bytes(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* font_bytes, int64_t font_len,
+    uint32_t weight, uint32_t style) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8) ||
+        !font_bytes || font_len <= 0 || font_len > (64ll * 1024ll * 1024ll)) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (style != JOYEER_UI_FONT_STYLE_NORMAL && style != JOYEER_UI_FONT_STYLE_ITALIC) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, font_bytes, (CFIndex)font_len);
+    if (!data) return JOYEER_UI_ERR_PLATFORM;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
+    CFRelease(data);
+    if (!provider) return JOYEER_UI_ERR_PLATFORM;
+
+    CGFontRef cg_font = CGFontCreateWithDataProvider(provider);
+    CGDataProviderRelease(provider);
+    if (!cg_font) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    CTFontRef ct_font = CTFontCreateWithGraphicsFont(cg_font, 16.0, NULL, NULL);
+    CGFontRelease(cg_font);
+    if (!ct_font) return JOYEER_UI_ERR_PLATFORM;
+
+    char embedded_family[256];
+    const uint8_t* reg_family = family_utf8;
+    int64_t reg_family_len = family_len;
+    if (reg_family_len == 0) {
+        CFStringRef cf_fam = CTFontCopyFamilyName(ct_font);
+        if (cf_fam) {
+            if (CFStringGetCString(cf_fam, embedded_family, sizeof(embedded_family), kCFStringEncodingUTF8)) {
+                reg_family = (const uint8_t*)embedded_family;
+                reg_family_len = (int64_t)strlen(embedded_family);
+            }
+            CFRelease(cf_fam);
+        }
+    }
+
+    os_unfair_lock_lock(&g_ct_lock);
+    JoyeerCtEngine* eng = ct_lookup_locked(engine);
+    if (!eng) {
         os_unfair_lock_unlock(&g_ct_lock);
+        CFRelease(ct_font);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+
+    int32_t font_id = ct_add_resolved_font_locked(eng, ct_font, weight, style);
+    if (font_id > 0 && reg_family && reg_family_len > 0) {
+        ct_record_custom_font_locked(eng, reg_family, reg_family_len, weight, style, font_id);
+    }
+    os_unfair_lock_unlock(&g_ct_lock);
+    return font_id;
+}
+
+int32_t joyeer_ui_text_load_font_file(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* path_utf8, int64_t path_len,
+    uint32_t weight, uint32_t style) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8) ||
+        !path_utf8 || path_len <= 0 || path_len > 4096) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (style != JOYEER_UI_FONT_STYLE_NORMAL && style != JOYEER_UI_FONT_STYLE_ITALIC) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    char* path_buf = (char*)malloc((size_t)path_len + 1u);
+    if (!path_buf) return JOYEER_UI_ERR_PLATFORM;
+    memcpy(path_buf, path_utf8, (size_t)path_len);
+    path_buf[path_len] = '\0';
+
+    FILE* fp = fopen(path_buf, "rb");
+    free(path_buf);
+    if (!fp) return JOYEER_UI_ERR_PLATFORM;
+
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    long file_size = ftell(fp);
+    if (file_size <= 0 || file_size > (64l * 1024l * 1024l) || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    uint8_t* bytes = (uint8_t*)malloc((size_t)file_size);
+    if (!bytes) {
+        fclose(fp);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    size_t read_n = fread(bytes, 1, (size_t)file_size, fp);
+    fclose(fp);
+    if (read_n != (size_t)file_size) {
+        free(bytes);
         return JOYEER_UI_ERR_PLATFORM;
     }
 
-    for (size_t i = 0; i < eng->font_count; ++i) {
-        if (eng->fonts[i].primary_face_id == face_id &&
-            eng->fonts[i].weight == weight &&
-            eng->fonts[i].style == style) {
-            CFRelease(font);
-            os_unfair_lock_unlock(&g_ct_lock);
-            return (int32_t)(i + 1u);
-        }
-    }
+    int32_t res = joyeer_ui_text_load_font_bytes(
+        engine, family_utf8, family_len, bytes, (int64_t)read_n, weight, style);
+    free(bytes);
+    return res;
+}
 
-    if (eng->font_count == eng->font_cap) {
-        size_t next_cap = eng->font_cap > 0 ? eng->font_cap * 2u : 8u;
-        CtResolvedFont* grown = (CtResolvedFont*)realloc(eng->fonts, next_cap * sizeof(CtResolvedFont));
-        if (!grown) {
-            CFRelease(font);
-            os_unfair_lock_unlock(&g_ct_lock);
-            return JOYEER_UI_ERR_PLATFORM;
-        }
-        eng->fonts = grown;
-        eng->font_cap = next_cap;
+int32_t joyeer_ui_text_load_builtin_lucide(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8)) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
     }
-
-    eng->fonts[eng->font_count].primary_face_id = face_id;
-    eng->fonts[eng->font_count].weight = weight;
-    eng->fonts[eng->font_count].style = style;
-    eng->fonts[eng->font_count].base_font = font;
-    eng->font_count += 1u;
-    int32_t font_id = (int32_t)eng->font_count;
-    os_unfair_lock_unlock(&g_ct_lock);
-    return font_id;
+    const uint8_t* fam = (family_len > 0) ? family_utf8 : (const uint8_t*)"lucide";
+    int64_t fam_len = (family_len > 0) ? family_len : 6;
+    return joyeer_ui_text_load_font_bytes(
+        engine,
+        fam, fam_len,
+        joyeer_ui_embedded_lucide_ttf,
+        joyeer_ui_embedded_lucide_ttf_len,
+        400u,
+        JOYEER_UI_FONT_STYLE_NORMAL);
 }
 
 int32_t joyeer_ui_text_shape_line(

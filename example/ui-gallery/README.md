@@ -3,6 +3,11 @@
 A unified, WinUI Gallery–inspired showcase of Joyeer's pure-native GPU UI
 framework (`lib/UI/`), replacing the individual M0–M3 desktop milestone demos.
 
+Use the sidebar toggle icon button in the unified window titlebar (next to the
+window controls) to collapse or expand the navigation panel. It starts expanded;
+hiding it gives the current page the full window width without resetting the
+selected page, theme, or input.
+
 ## What's Inside
 
 - **Home**: overview cards linking directly to every control and capability.
@@ -13,6 +18,8 @@ framework (`lib/UI/`), replacing the individual M0–M3 desktop milestone demos.
 - **Typography & Surfaces**: `Typography & RichText` (font weights, Sans/Mono,
   mixed Latin+CJK wrapping, multi-span `RichText`) and `Surfaces & Shadows`
   (rounded `Quad`s, borders, analytical drop `Shadow`s, live theme presets).
+- **FontIcon**: searchable scrollable grid of all 2,557 bundled Lucide 1.96.0
+  `.ttf` icons with live size controls and a pinned `GlyphIcon` inspector.
 - **Layout & Lists**: interactive `Flexbox Layout` playground (`Row`/`Column`,
   `Justify`, `Gap`, `FlexGrow`) and `ScrollView & Todo` (keyed scrolling,
   `@collect` inline `for`/`if`/`match`).

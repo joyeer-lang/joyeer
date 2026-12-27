@@ -426,6 +426,7 @@ if(JOYEER_BUILD_UI)
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/layout.joyeer"
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/style.joyeer"
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/element.joyeer"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/icons.joyeer"
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/retained.joyeer"
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/app.joyeer")
 endif()
