@@ -85,8 +85,6 @@ file(GENERATE OUTPUT "${package}/UI.PlatformHAL/text.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/PlatformHAL/text.joyeer")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/sokol-LICENSE"
     INPUT "${joyeer_sokol_SOURCE_DIR}/LICENSE")
-file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/lucide-LICENSE"
-    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/PlatformHAL/licenses/lucide-LICENSE")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/Joyeer-LICENSE"
     INPUT "${JOYEER_SOURCE_DIR}/LICENSE")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/project.toml"
