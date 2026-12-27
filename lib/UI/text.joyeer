@@ -7,13 +7,60 @@ public enum FontStyle {
     Italic,
 }
 
+extension FontStyle: Equatable {}
+
 public let fontWeightRegular: UInt32 = 400
 public let fontWeightMedium: UInt32 = 500
 public let fontWeightSemiBold: UInt32 = 600
 public let fontWeightBold: UInt32 = 700
+public let builtinLucideFamily: String = "lucide"
 
 public struct FontId {
     public let raw: Int32
+}
+
+// Source of a TrueType/OpenType (.ttf/.otf) font loaded at runtime.
+public enum FontSource {
+    File(path: String),
+    Bytes([UInt8]),
+    BuiltinLucide,
+}
+
+// Declarative descriptor for loading a custom `.ttf`/`.otf` font (pass via `AppOptions.fonts`
+// or `TextSystem.loadFont`).
+public struct FontAsset {
+    public let family: String
+    public let source: FontSource
+    public let weight: UInt32 = 400
+    public let style: FontStyle = .Normal
+}
+
+// Loaded font descriptor binding a logical family name and metrics traits to a native `FontId`.
+public struct Font {
+    public let id: FontId
+    public let family: String
+    public let weight: UInt32
+    public let style: FontStyle
+}
+
+public func fontFromFile(
+    family: String,
+    path: String,
+    weight: UInt32 = fontWeightRegular,
+    style: FontStyle = .Normal): FontAsset {
+    return FontAsset(family: family, source: .File(path: path), weight: weight, style: style)
+}
+
+public func fontFromBytes(
+    family: String,
+    bytes: [UInt8],
+    weight: UInt32 = fontWeightRegular,
+    style: FontStyle = .Normal): FontAsset {
+    return FontAsset(family: family, source: .Bytes(bytes), weight: weight, style: style)
+}
+
+public func builtinLucideFont(family: String = builtinLucideFamily): FontAsset {
+    return FontAsset(family: family, source: .BuiltinLucide, weight: fontWeightRegular, style: .Normal)
 }
 
 public struct LineMetrics {
@@ -82,6 +129,60 @@ public struct TextSystem {
         return match self.native.resolveFont(family: family, weight: weight, style: styleCode) {
             .Ok(id) => .Ok(FontId(raw: id)),
             .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func loadFontFile(
+        family: String,
+        path: String,
+        weight: UInt32 = fontWeightRegular,
+        style: FontStyle = .Normal): Result<Font, WindowError> {
+        let styleCode = match style {
+            .Normal => UI.PlatformHAL.fontStyleNormal,
+            .Italic => UI.PlatformHAL.fontStyleItalic,
+        }
+        return match self.native.loadFontFile(
+            family: family, path: path, weight: weight, style: styleCode) {
+            .Ok(id) => .Ok(Font(id: FontId(raw: id), family: family, weight: weight, style: style)),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func loadFontBytes(
+        family: String,
+        bytes: [UInt8],
+        weight: UInt32 = fontWeightRegular,
+        style: FontStyle = .Normal): Result<Font, WindowError> {
+        let styleCode = match style {
+            .Normal => UI.PlatformHAL.fontStyleNormal,
+            .Italic => UI.PlatformHAL.fontStyleItalic,
+        }
+        return match self.native.loadFontBytes(
+            family: family, bytes: bytes, weight: weight, style: styleCode) {
+            .Ok(id) => .Ok(Font(id: FontId(raw: id), family: family, weight: weight, style: style)),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func loadBuiltinLucide(family: String = builtinLucideFamily): Result<Font, WindowError> {
+        let effectiveFamily = if family.count > 0 { family } else { builtinLucideFamily }
+        return match self.native.loadBuiltinLucide(family: effectiveFamily) {
+            .Ok(id) => .Ok(Font(
+                id: FontId(raw: id),
+                family: effectiveFamily,
+                weight: fontWeightRegular,
+                style: .Normal)),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func loadFont(asset: FontAsset): Result<Font, WindowError> {
+        return match asset.source {
+            .File(path: p) => self.loadFontFile(
+                family: asset.family, path: p, weight: asset.weight, style: asset.style),
+            .Bytes(buf) => self.loadFontBytes(
+                family: asset.family, bytes: buf, weight: asset.weight, style: asset.style),
+            .BuiltinLucide => self.loadBuiltinLucide(family: asset.family),
         }
     }
 
@@ -527,7 +628,7 @@ public func wrapTextHeadless(text: String, fontSizePx: Float, maxWidth: Float, l
 public func createTextSystem(
     atlasWidth: UInt32 = 2048,
     atlasHeight: UInt32 = 2048,
-    maxCachedLines: Int = 512): Result<TextSystem, WindowError> {
+    maxCachedLines: Int = 4096): Result<TextSystem, WindowError> {
     var native: UI.PlatformHAL.NativeTextEngine
     match UI.PlatformHAL.createNativeTextEngine() {
         .Ok(eng) => { native = consume eng },

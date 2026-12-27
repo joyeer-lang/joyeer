@@ -15,6 +15,7 @@ workspace, so building the compiler and running CTest never depends on them.
 The macOS Remote Desktop (RDP) server has moved to its own repository:
 [`joyeer-lang/joyeer-remote-desktop`](https://github.com/joyeer-lang/joyeer-remote-desktop).
 
-In Moss Code, use **Hide sidebar** / **Show sidebar** in the conversation header.
-The sidebar starts expanded. Hiding it gives the conversation the full window
-width without changing the active session, messages, or draft.
+In Moss Code, use the sidebar toggle icon button in the unified window titlebar
+(next to the window controls). The sidebar starts expanded. Hiding it gives the
+conversation the full window width without changing the active session,
+messages, or draft.

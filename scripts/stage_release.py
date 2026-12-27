@@ -315,6 +315,7 @@ def stage_release(build: Path, destination: Path, notices: Path, source: Path, s
             "lib/UI.PlatformHAL/window.joyeer",
             "lib/UI.PlatformHAL/scene.joyeer",
             "lib/UI.PlatformHAL/licenses/Joyeer-LICENSE",
+            "lib/UI.PlatformHAL/licenses/lucide-LICENSE",
             "lib/UI.PlatformHAL/licenses/sokol-LICENSE",
             f"lib/UI.PlatformHAL/native/{ui_archive}",
             "lib/UI/project.toml",

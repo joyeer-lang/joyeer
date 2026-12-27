@@ -49,7 +49,7 @@ distribution.
 CMake may acquire pinned project dependencies as needed: LibXml2 2.14.5,
 zlib 1.3.1, and zstd 1.5.7 on Windows, GoogleTest 1.15.2 for unit tests,
 miniz 3.1.0 for the optional [Compression](impl/compression.md) module, and
-`sokol` (pinned commit) for the optional [UI](impl/ui.md) module
+`sokol` (pinned commit) + `lucide-font` 1.96.0 (ISC) for the optional [UI](impl/ui.md) module
 (`-DJOYEER_BUILD_UI=ON`). First-time dependency population requires network
 access.
 

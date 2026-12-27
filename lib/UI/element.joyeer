@@ -20,16 +20,16 @@ public struct Element<A: Copyable> {
 
 // Generic styled container (defaults to Column direction).
 public func View<A: Copyable>(
-    styles: [Style] = [],
+    styles: consuming [Style] = [],
     key: String? = nil,
     onClick: A? = nil,
-    @collect children: [Element<A>] = []): Element<A> {
+    @collect children: consuming [Element<A>] = []): Element<A> {
     return Element(
         key: key,
         kind: .Box,
-        styles: styles,
+        styles: consume styles,
         onClick: onClick,
-        children: children)
+        children: consume children)
 }
 
 // Vertical stack container.
@@ -37,7 +37,7 @@ public func VStack<A: Copyable>(
     gap: Float = 8.0,
     styles: [Style] = [],
     key: String? = nil,
-    @collect children: [Element<A>] = []): Element<A> {
+    @collect children: consuming [Element<A>] = []): Element<A> {
     var combined: [Style] = [.FlexDirection(.Column), .Gap(gap)]
     for style in styles {
         &combined.append(element: style)
@@ -45,9 +45,9 @@ public func VStack<A: Copyable>(
     return Element(
         key: key,
         kind: .Box,
-        styles: combined,
+        styles: consume combined,
         onClick: nil,
-        children: children)
+        children: consume children)
 }
 
 // Horizontal stack container.
@@ -55,7 +55,7 @@ public func HStack<A: Copyable>(
     gap: Float = 8.0,
     styles: [Style] = [],
     key: String? = nil,
-    @collect children: [Element<A>] = []): Element<A> {
+    @collect children: consuming [Element<A>] = []): Element<A> {
     var combined: [Style] = [.FlexDirection(.Row), .Gap(gap)]
     for style in styles {
         &combined.append(element: style)
@@ -63,9 +63,9 @@ public func HStack<A: Copyable>(
     return Element(
         key: key,
         kind: .Box,
-        styles: combined,
+        styles: consume combined,
         onClick: nil,
-        children: children)
+        children: consume children)
 }
 
 // Single-line (or wrapped when `.Wrap(true)` is set) text leaf measured by the native text engine.
@@ -213,7 +213,7 @@ public func Checkbox<A: Copyable>(
 public func ScrollView<A: Copyable>(
     styles: [Style] = [],
     key: String? = nil,
-    @collect children: [Element<A>] = []): Element<A> {
+    @collect children: consuming [Element<A>] = []): Element<A> {
     var combined: [Style] = [.FlexDirection(.Column)]
     for style in styles {
         &combined.append(element: style)
@@ -221,9 +221,9 @@ public func ScrollView<A: Copyable>(
     return Element(
         key: key,
         kind: .ScrollView,
-        styles: combined,
+        styles: consume combined,
         onClick: nil,
-        children: children)
+        children: consume children)
 }
 
 // Elevated card surface container with default padding, rounded corners, and subtle border.
@@ -231,7 +231,7 @@ public func Card<A: Copyable>(
     gap: Float = 10.0,
     styles: [Style] = [],
     key: String? = nil,
-    @collect children: [Element<A>] = []): Element<A> {
+    @collect children: consuming [Element<A>] = []): Element<A> {
     var combined: [Style] = [
         .FlexDirection(.Column),
         .Gap(gap),
@@ -246,9 +246,9 @@ public func Card<A: Copyable>(
     return Element(
         key: key,
         kind: .Box,
-        styles: combined,
+        styles: consume combined,
         onClick: nil,
-        children: children)
+        children: consume children)
 }
 
 // Flexible spacer consuming remaining space along its parent stack's main axis.
@@ -271,6 +271,43 @@ public func Divider<A: Copyable>(
         styles: [.Width(.Percent(100.0)), .Height(.Px(height)), .Background(color)],
         onClick: nil,
         children: [])
+}
+
+// Thin vertical rule divider spanning the full height of its parent row.
+public func VerticalDivider<A: Copyable>(
+    color: Color = colorRgba8(r: 255, g: 255, b: 255, a: 22),
+    width: Float = 1.0): Element<A> {
+    return Element(
+        key: nil,
+        kind: .Box,
+        styles: [.Width(.Px(width)), .Height(.Percent(100.0)), .FlexShrink(0.0), .Background(color)],
+        onClick: nil,
+        children: [])
+}
+
+// Titlebar sidebar-toggle icon button rendered using the built-in Lucide icon font.
+public func SidebarToggleButton<A: Copyable>(
+    expanded: Bool,
+    onClick: A,
+    iconColor: Color = colorRgb8(r: 148, g: 163, b: 184),
+    hoverBackground: Color = colorRgba8(r: 255, g: 255, b: 255, a: 22),
+    key: String? = nil): Element<A> {
+    let _expanded = expanded
+    return View(
+        styles: [
+            .Width(.Px(28.0)),
+            .Height(.Px(26.0)),
+            .CornerRadius(6.0),
+            .Justify(.Center),
+            .Align(.Center),
+            .FlexShrink(0.0),
+            .Transition(ms: 100),
+            .Hover([.Background(hoverBackground)]),
+        ],
+        key: key,
+        onClick: .Some(onClick)) {
+        Icon(name: .PanelLeft, size: 17.0, color: iconColor)
+    }
 }
 
 // Compact pill badge for status labels and counters.

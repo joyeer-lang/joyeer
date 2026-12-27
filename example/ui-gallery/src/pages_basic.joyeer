@@ -139,6 +139,17 @@ func viewHomePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> 
                 target: .Streaming,
                 tc: tc)
         }
+
+        HStack(gap: 12.0) {
+            galleryTile(
+                title: "FontIcon (Lucide)",
+                desc: "Browse and search all \(state.lucideIcons.count) bundled Lucide .ttf icons rendered via GPU GlyphAtlas.",
+                tag: "Icons",
+                target: .FontIcons,
+                tc: tc)
+            View(styles: [.FlexGrow(1.0)])
+            View(styles: [.FlexGrow(1.0)])
+        }
     }
 }
 

@@ -308,6 +308,19 @@ func measureNodeSize<M: LayoutMeasurer>(
     let explicitW = knownW ?? resolveLength(length: style.width, parentSize: parentInnerW)
     let explicitH = knownH ?? resolveLength(length: style.height, parentSize: parentInnerH)
 
+    // Short-circuit when both dimensions are already explicitly fixed.
+    match explicitW {
+        .Some(ew) => match explicitH {
+            .Some(eh) => {
+                return Size(
+                    width: clampLength(value: ew, minLen: style.minWidth, maxLen: style.maxWidth, parentSize: parentInnerW),
+                    height: clampLength(value: eh, minLen: style.minHeight, maxLen: style.maxHeight, parentSize: parentInnerH))
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+
     // Leaf node: invoke measurer if either axis is still unknown.
     if tree.firstChild[nodeIdx] < 0 {
         let availInnerW: Float? = match explicitW {

@@ -1,0 +1,285 @@
+import UI
+
+let fontIconColumns: Int = 12
+
+func toLowerAscii(b: UInt8): UInt8 {
+    if b >= 65 && b <= 90 {
+        return b + 32
+    }
+    return b
+}
+
+func stripNewlines(text: String): String {
+    var hasNl = false
+    var i = 0
+    while i < text.count {
+        if text[i] == 10 || text[i] == 13 {
+            hasNl = true
+            break
+        }
+        i += 1
+    }
+    if !hasNl { return text }
+    var out = ""
+    var segStart = 0
+    var j = 0
+    while j <= text.count {
+        if j == text.count || text[j] == 10 || text[j] == 13 {
+            if j > segStart {
+                out = out + sliceUtf8(text: text, startByte: segStart, endByte: j)
+            }
+            segStart = j + 1
+        }
+        j += 1
+    }
+    return out
+}
+
+func containsAsciiIgnoreCase(haystack: String, needle: String): Bool {
+    if needle.count == 0 { return true }
+    if needle.count > haystack.count { return false }
+    let limit = haystack.count - needle.count
+    var start = 0
+    while start <= limit {
+        var matched = true
+        var k = 0
+        while k < needle.count {
+            if toLowerAscii(b: haystack[start + k]) != toLowerAscii(b: needle[k]) {
+                matched = false
+                break
+            }
+            k += 1
+        }
+        if matched { return true }
+        start += 1
+    }
+    return false
+}
+
+func filterLucideIndices(entries: [LucideIconEntry], query: String): [Int] {
+    var matches: [Int] = []
+    var i = 0
+    while i < entries.count {
+        if query.count == 0 || containsAsciiIgnoreCase(haystack: entries[i].name, needle: query) {
+            &matches.append(element: i)
+        }
+        i += 1
+    }
+    return matches
+}
+
+func makeIconSearchChanged(value: String): GalleryAction {
+    return .IconSearchChanged(stripNewlines(text: value))
+}
+
+func iconSizeLabel(size: Float): String {
+    if size <= 16.5 { return "16.0" }
+    if size <= 20.5 { return "20.0" }
+    if size <= 24.5 { return "24.0" }
+    return "32.0"
+}
+
+func viewIconTile(
+    entryIndex: Int,
+    entry: LucideIconEntry,
+    selected: Bool,
+    iconSize: Float,
+    tc: ThemeColors): Element<GalleryAction> {
+    let tileBg = if selected {
+        colorRgba8(r: 56, g: 132, b: 245, a: 44)
+    } else {
+        tc.subtleBg
+    }
+    let tileBorder = if selected { tc.accent } else { tc.border }
+    let glyphColor = if selected { tc.textPrimary } else { tc.textSecondary }
+    let tileHeight: Float = if iconSize >= 30.0 { 56.0 } else { 46.0 }
+
+    return View(
+        styles: [
+            .Align(.Center),
+            .Justify(.Center),
+            .FlexGrow(1.0),
+            .FlexBasis(.Px(0.0)),
+            .Height(.Px(tileHeight)),
+            .CornerRadius(8.0),
+            .Background(tileBg),
+            .Border(width: if selected { 1.5 } else { 1.0 }, color: tileBorder),
+            .Transition(ms: 100),
+            .Hover([.Background(tc.surfaceBg)]),
+        ],
+        key: "lucide-tile-\(entryIndex)",
+        onClick: .Some(.SelectLucideIcon(entryIndex))) {
+        Text(
+            value: entry.glyph,
+            styles: [
+                .Width(.Px(iconSize)),
+                .Height(.Px(iconSize)),
+                .FontFamily(.Custom(builtinLucideFamily)),
+                .FontSize(iconSize),
+                .Color(glyphColor),
+            ])
+    }
+}
+
+func viewFontIconsPage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
+    let totalCount = state.lucideIcons.count
+    let matches = filterLucideIndices(entries: state.lucideIcons, query: state.iconQuery)
+    let matchCount = matches.count
+
+    let hasSelection = state.selectedIconIndex >= 0 && state.selectedIconIndex < totalCount
+    let selectedEntry = if hasSelection {
+        state.lucideIcons[state.selectedIconIndex]
+    } else if totalCount > 0 {
+        state.lucideIcons[0]
+    } else {
+        LucideIconEntry(name: "panel-left", codepoint: 0xe12a, hex: "0xe12a", glyph: codepointToUtf8(codepoint: 0xe12a))
+    }
+    let sizeStr = iconSizeLabel(size: state.iconSize)
+    let snippet = "GlyphIcon(fontFamily: \"lucide\", codepoint: \(selectedEntry.hex), size: \(sizeStr), color: tc.textPrimary)"
+
+    let countSummary = if state.iconQuery.count == 0 {
+        "\(totalCount) icons"
+    } else {
+        "\(matchCount) / \(totalCount) icons"
+    }
+
+    var rowStarts: [Int] = []
+    var r = 0
+    while r < matchCount {
+        &rowStarts.append(element: r)
+        r += fontIconColumns
+    }
+    let colOffsets: [Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+    return VStack(gap: 14.0) {
+        pageHeader(
+            title: "FontIcon — Lucide Icons",
+            subtitle: "All \(totalCount) monochrome icons from the bundled Lucide 1.96.0 .ttf font rendered via TextSystem + GPU GlyphAtlas.",
+            apiTag: "Font · Icon · GlyphIcon",
+            tc: tc)
+
+        // Pinned selected-icon inspector
+        Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            HStack(gap: 16.0, styles: [.Align(.Center)]) {
+                View(styles: [
+                    .Width(.Px(60.0)),
+                    .Height(.Px(60.0)),
+                    .FlexShrink(0.0),
+                    .CornerRadius(12.0),
+                    .Justify(.Center),
+                    .Align(.Center),
+                    .Background(tc.subtleBg),
+                    .Border(width: 1.0, color: tc.accent),
+                ]) {
+                    GlyphIcon(
+                        fontFamily: builtinLucideFamily,
+                        codepoint: selectedEntry.codepoint,
+                        size: 32.0,
+                        color: tc.textPrimary)
+                }
+                VStack(gap: 6.0, styles: [.FlexGrow(1.0)]) {
+                    HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                        Text(
+                            value: selectedEntry.name,
+                            styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+                        Badge(
+                            label: selectedEntry.hex,
+                            background: colorRgba8(r: 56, g: 189, b: 248, a: 28),
+                            color: colorRgb8(r: 125, g: 211, b: 252))
+                        Badge(
+                            label: "lucide.ttf",
+                            background: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+                            color: tc.textSecondary)
+                    }
+                    Paragraph(
+                        value: snippet,
+                        styles: [
+                            .FontFamily(.Mono),
+                            .FontSize(12.0),
+                            .Color(colorRgb8(r: 186, g: 230, b: 253)),
+                            .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                            .CornerRadius(6.0),
+                            .Background(colorRgb8(r: 11, g: 15, b: 22)),
+                        ])
+                }
+            }
+        }
+
+        // Pinned search & size toolbar
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            Icon(name: .Search, size: 16.0, color: tc.textMuted)
+            TextArea(
+                value: state.iconQuery,
+                placeholder: "Search all \(totalCount) Lucide icons...",
+                onChange: makeIconSearchChanged,
+                styles: [.FlexGrow(1.0), .MinHeight(.Px(36.0)), .PaddingXY(horizontal: 10.0, vertical: 7.0), .FontSize(13.0)],
+                key: "fonticon-search")
+            if state.iconQuery.count > 0 {
+                Button(
+                    label: "Clear",
+                    onClick: .IconSearchChanged(""),
+                    styles: [
+                        .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                        .FontSize(12.0),
+                        .Background(colorRgb8(r: 51, g: 65, b: 85)),
+                    ])
+            }
+            Button(label: "16px", onClick: .SetIconSize(16.0), styles: [.PaddingXY(horizontal: 8.0, vertical: 6.0), .FontSize(11.5), .Background(if state.iconSize == 16.0 { tc.accent } else { colorRgb8(r: 45, g: 55, b: 72) })])
+            Button(label: "20px", onClick: .SetIconSize(20.0), styles: [.PaddingXY(horizontal: 8.0, vertical: 6.0), .FontSize(11.5), .Background(if state.iconSize == 20.0 { tc.accent } else { colorRgb8(r: 45, g: 55, b: 72) })])
+            Button(label: "24px", onClick: .SetIconSize(24.0), styles: [.PaddingXY(horizontal: 8.0, vertical: 6.0), .FontSize(11.5), .Background(if state.iconSize == 24.0 { tc.accent } else { colorRgb8(r: 45, g: 55, b: 72) })])
+            Button(label: "32px", onClick: .SetIconSize(32.0), styles: [.PaddingXY(horizontal: 8.0, vertical: 6.0), .FontSize(11.5), .Background(if state.iconSize == 32.0 { tc.accent } else { colorRgb8(r: 45, g: 55, b: 72) })])
+            Text(value: countSummary, styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(tc.textMuted)])
+        }
+
+        // Scrollable full icon list (all matching icons, no pagination, icon-only tiles)
+        if matchCount == 0 {
+            Card(gap: 10.0, styles: [.Align(.Center), .Padding(28.0), .Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+                Text(
+                    value: "No Lucide icons match \"\(state.iconQuery)\"",
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                Button(
+                    label: "Show All \(totalCount) Icons",
+                    onClick: .IconSearchChanged(""),
+                    styles: [.Background(tc.accent)])
+            }
+        } else {
+            let rowHeight: Float = if state.iconSize >= 30.0 { 56.0 } else { 46.0 }
+            ScrollView(
+                styles: [
+                    .Height(.Px(440.0)),
+                    .Gap(6.0),
+                    .Padding(10.0),
+                    .CornerRadius(12.0),
+                    .Background(tc.surfaceBg),
+                    .Border(width: 1.0, color: tc.border),
+                ],
+                key: "fonticon-grid-scroll") {
+                for rowStart in rowStarts {
+                    HStack(
+                        gap: 6.0,
+                        styles: [
+                            .Width(.Percent(100.0)),
+                            .Height(.Px(rowHeight)),
+                            .FlexShrink(0.0),
+                        ],
+                        key: "icon-row-\(rowStart)") {
+                        for col in colOffsets {
+                            let pos = rowStart + col
+                            if pos < matchCount {
+                                let entryIdx = matches[pos]
+                                viewIconTile(
+                                    entryIndex: entryIdx,
+                                    entry: state.lucideIcons[entryIdx],
+                                    selected: entryIdx == state.selectedIconIndex,
+                                    iconSize: state.iconSize,
+                                    tc: tc)
+                            } else {
+                                View(styles: [.FlexGrow(1.0), .FlexBasis(.Px(0.0))])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

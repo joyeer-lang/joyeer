@@ -13,6 +13,28 @@ private func nativeTextResolveFont(
     weight: UInt32,
     style: UInt32): Int32
 
+@c_extern(symbol: "joyeer_ui_text_load_font_bytes", pointer: "fontBytes")
+private func nativeTextLoadFontBytes(
+    engine: Int,
+    family: String,
+    fontBytes: [UInt8],
+    fontLen: Int,
+    weight: UInt32,
+    style: UInt32): Int32
+
+@c_extern(symbol: "joyeer_ui_text_load_font_file")
+private func nativeTextLoadFontFile(
+    engine: Int,
+    family: String,
+    path: String,
+    weight: UInt32,
+    style: UInt32): Int32
+
+@c_extern(symbol: "joyeer_ui_text_load_builtin_lucide")
+private func nativeTextLoadBuiltinLucide(
+    engine: Int,
+    family: String): Int32
+
 @c_extern(symbol: "joyeer_ui_text_shape_line",
     pointer: "outMetrics", pointer: "outGlyphs")
 private func nativeTextShapeLine(
@@ -134,6 +156,51 @@ public struct NativeTextEngine {
         if id == 0 {
             return .Err(.PlatformFailure)
         }
+        return .Ok(id)
+    }
+
+    public func loadFontBytes(
+        family: String,
+        bytes: [UInt8],
+        weight: UInt32,
+        style: UInt32): Result<Int32, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        if bytes.count == 0 { return .Err(.InvalidArgument) }
+        let id = nativeTextLoadFontBytes(
+            engine: self.handle,
+            family: family,
+            fontBytes: bytes,
+            fontLen: bytes.count,
+            weight: weight,
+            style: style)
+        if id < 0 { return .Err(halErrorFromStatus(status: id)) }
+        if id == 0 { return .Err(.PlatformFailure) }
+        return .Ok(id)
+    }
+
+    public func loadFontFile(
+        family: String,
+        path: String,
+        weight: UInt32,
+        style: UInt32): Result<Int32, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        if path.count == 0 { return .Err(.InvalidArgument) }
+        let id = nativeTextLoadFontFile(
+            engine: self.handle,
+            family: family,
+            path: path,
+            weight: weight,
+            style: style)
+        if id < 0 { return .Err(halErrorFromStatus(status: id)) }
+        if id == 0 { return .Err(.PlatformFailure) }
+        return .Ok(id)
+    }
+
+    public func loadBuiltinLucide(family: String = "lucide"): Result<Int32, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let id = nativeTextLoadBuiltinLucide(engine: self.handle, family: family)
+        if id < 0 { return .Err(halErrorFromStatus(status: id)) }
+        if id == 0 { return .Err(.PlatformFailure) }
         return .Ok(id)
     }
 

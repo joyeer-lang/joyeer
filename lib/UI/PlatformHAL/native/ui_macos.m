@@ -114,6 +114,61 @@ static void mac_push_event_locked(
     win->event_count += 1u;
 }
 
+static void mac_refresh_titlebar_insets(JoyeerUiAppleWindow* win, NSWindow* nswin) {
+    if (!win || (win->flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) == 0) return;
+    float h = 40.0f;
+    float left = 78.0f;
+    if (nswin) {
+        if ((nswin.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+            left = 0.0f;
+        } else {
+            NSView* contentView = nswin.contentView;
+            if (contentView) {
+                NSRect cb = contentView.bounds;
+                NSRect lr = nswin.contentLayoutRect;
+                CGFloat rawH = cb.size.height - lr.size.height;
+                if (rawH >= 32.0 && rawH <= 64.0) {
+                    h = (float)round(rawH);
+                }
+                NSButton* zoomBtn = [nswin standardWindowButton:NSWindowZoomButton];
+                if (zoomBtn && zoomBtn.superview) {
+                    NSRect zr = [contentView convertRect:zoomBtn.bounds fromView:zoomBtn];
+                    float rightEdge = (float)NSMaxX(zr);
+                    if (rightEdge >= 40.0f && rightEdge <= 120.0f) {
+                        left = ceilf(rightEdge + 12.0f);
+                    }
+                    float midY = (float)NSMidY(zr);
+                    if (midY >= 14.0f && midY <= 30.0f) {
+                        h = (float)round(midY * 2.0f);
+                    }
+                }
+            }
+        }
+    }
+    os_unfair_lock_lock(&g_mac_lock);
+    win->titlebar_height = h;
+    win->titlebar_left_inset = left;
+    win->titlebar_right_inset = 0.0f;
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+
+static bool mac_is_on_traffic_lights(NSWindow* nswin, NSPoint locInWindow) {
+    if (!nswin) return false;
+    NSWindowButton buttons[3] = {
+        NSWindowCloseButton,
+        NSWindowMiniaturizeButton,
+        NSWindowZoomButton,
+    };
+    for (int i = 0; i < 3; ++i) {
+        NSButton* btn = [nswin standardWindowButton:buttons[i]];
+        if (btn && !btn.hidden && btn.superview) {
+            NSRect r = NSInsetRect([btn convertRect:btn.bounds toView:nil], -2.0, -2.0);
+            if (NSPointInRect(locInWindow, r)) return true;
+        }
+    }
+    return false;
+}
+
 @interface JoyeerMacWindowDelegate : NSObject <NSWindowDelegate> {
 @public
     JoyeerUiAppleWindow* win;
@@ -136,6 +191,7 @@ static void mac_push_event_locked(
     uint32_t lh = content.size.height > 0.0 ? (uint32_t)llround(content.size.height) : 0u;
     uint32_t pw = (uint32_t)llround(content.size.width * scale);
     uint32_t ph = (uint32_t)llround(content.size.height * scale);
+    mac_refresh_titlebar_insets(win, nswin);
     os_unfair_lock_lock(&g_mac_lock);
     if (win) {
         win->logical_width = lw;
@@ -145,6 +201,20 @@ static void mac_push_event_locked(
         win->dpi_scale = (float)scale;
         mac_push_event_locked(win, JOYEER_UI_EVENT_RESIZED, 0, 0.0f, 0.0f, pw, ph);
     }
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+- (void)windowDidEnterFullScreen:(NSNotification*)notification {
+    NSWindow* nswin = (NSWindow*)notification.object;
+    mac_refresh_titlebar_insets(win, nswin);
+    os_unfair_lock_lock(&g_mac_lock);
+    mac_push_event_locked(win, JOYEER_UI_EVENT_SAFE_AREA, 0, 0.0f, 0.0f, 0, 0);
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+- (void)windowDidExitFullScreen:(NSNotification*)notification {
+    NSWindow* nswin = (NSWindow*)notification.object;
+    mac_refresh_titlebar_insets(win, nswin);
+    os_unfair_lock_lock(&g_mac_lock);
+    mac_push_event_locked(win, JOYEER_UI_EVENT_SAFE_AREA, 0, 0.0f, 0.0f, 0, 0);
     os_unfair_lock_unlock(&g_mac_lock);
 }
 - (void)windowDidChangeBackingProperties:(NSNotification*)notification {
@@ -417,6 +487,11 @@ int64_t joyeer_ui_window_create(
         win->logical_width = (uint32_t)logical_width;
         win->logical_height = (uint32_t)logical_height;
         win->dpi_scale = 2.0f;
+        if ((flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+            win->titlebar_height = 40.0f;
+            win->titlebar_left_inset = 78.0f;
+            win->titlebar_right_inset = 0.0f;
+        }
 
         if ((flags & JOYEER_UI_WINDOW_HIDDEN) == 0) {
             [NSApplication sharedApplication];
@@ -425,6 +500,7 @@ int64_t joyeer_ui_window_create(
             NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                 NSWindowStyleMaskMiniaturizable;
             if (flags & JOYEER_UI_WINDOW_RESIZABLE) style |= NSWindowStyleMaskResizable;
+            if (flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) style |= NSWindowStyleMaskFullSizeContentView;
 
             NSRect frame = NSMakeRect(0, 0, logical_width, logical_height);
             NSWindow* nswin = [[NSWindow alloc] initWithContentRect:frame
@@ -443,6 +519,18 @@ int64_t joyeer_ui_window_create(
             [nswin setTitle:nsTitle ? nsTitle : @"Joyeer"];
             [nswin setAcceptsMouseMovedEvents:YES];
 
+            if ((flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
+                [nswin setTitlebarAppearsTransparent:YES];
+                [nswin setTitleVisibility:NSWindowTitleHidden];
+                NSToolbar* toolbar = [[[NSToolbar alloc] initWithIdentifier:@"JoyeerUnifiedToolbar"] autorelease];
+                [toolbar setAllowsUserCustomization:NO];
+                [nswin setToolbar:toolbar];
+                if (@available(macOS 11.0, *)) {
+                    [nswin setToolbarStyle:NSWindowToolbarStyleUnifiedCompact];
+                    [nswin setTitlebarSeparatorStyle:NSTitlebarSeparatorStyleNone];
+                }
+            }
+
             JoyeerMacView* view = [[JoyeerMacView alloc] initWithFrame:frame];
             view->win = win;
             view.wantsLayer = YES;
@@ -457,6 +545,7 @@ int64_t joyeer_ui_window_create(
             delegate->win = win;
             [nswin setDelegate:delegate];
             [nswin setContentView:view];
+            [nswin makeFirstResponder:view];
             [nswin center];
             [nswin makeKeyAndOrderFront:nil];
             [NSApp activateIgnoringOtherApps:YES];
@@ -464,6 +553,7 @@ int64_t joyeer_ui_window_create(
             win->native_window = (void*)nswin;
             win->native_view = (void*)view;
             win->metal_layer = (void*)[layer retain];
+            mac_refresh_titlebar_insets(win, nswin);
         }
 
         win->physical_width = (uint32_t)llround((double)win->logical_width * (double)win->dpi_scale);
@@ -521,7 +611,7 @@ static uint32_t mac_detect_resize_edges(NSWindow* nswin, NSPoint loc) {
     const CGFloat edge = 7.0;
     const CGFloat corner = 16.0;
     // Exclude traffic-light buttons in the top-left titlebar.
-    if (loc.x >= 4.0 && loc.x <= 76.0 && loc.y >= h - 28.0 && loc.y <= h - 4.0) {
+    if (mac_is_on_traffic_lights(nswin, loc)) {
         return 0;
     }
     uint32_t mask = 0;
@@ -598,7 +688,7 @@ static bool mac_dispatch_event(NSEvent* ev) {
         }
         return false;
     }
-    if (ev.type == NSEventTypeLeftMouseDown && ev.window != nil) {
+    if ((ev.type == NSEventTypeLeftMouseDown || ev.type == NSEventTypeLeftMouseUp) && ev.window != nil) {
         NSWindow* targetNsWin = ev.window;
         JoyeerUiAppleWindow* targetWin = NULL;
         os_unfair_lock_lock(&g_mac_lock);
@@ -611,14 +701,36 @@ static bool mac_dispatch_event(NSEvent* ev) {
         }
         os_unfair_lock_unlock(&g_mac_lock);
         if (targetWin) {
-            uint32_t edges = mac_detect_resize_edges(targetNsWin, ev.locationInWindow);
-            if (edges != 0) {
-                g_mac_live_resizing = true;
-                g_mac_resize_win = targetWin;
-                g_mac_resize_edges = edges;
-                g_mac_resize_start_mouse = [NSEvent mouseLocation];
-                g_mac_resize_start_frame = targetNsWin.frame;
-                return false;
+            if (ev.type == NSEventTypeLeftMouseDown) {
+                uint32_t edges = mac_detect_resize_edges(targetNsWin, ev.locationInWindow);
+                if (edges != 0) {
+                    g_mac_live_resizing = true;
+                    g_mac_resize_win = targetWin;
+                    g_mac_resize_edges = edges;
+                    g_mac_resize_start_mouse = [NSEvent mouseLocation];
+                    g_mac_resize_start_frame = targetNsWin.frame;
+                    return false;
+                }
+            }
+            if ((targetWin->flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0 && targetWin->native_view) {
+                JoyeerMacView* view = (JoyeerMacView*)targetWin->native_view;
+                NSPoint pt = [view convertPoint:ev.locationInWindow fromView:nil];
+                if (pt.y >= 0.0 && pt.y <= (CGFloat)targetWin->titlebar_height + 2.0 &&
+                    !mac_is_on_traffic_lights(targetNsWin, ev.locationInWindow)) {
+                    if (ev.type == NSEventTypeLeftMouseDown) {
+                        if (!targetNsWin.isKeyWindow) {
+                            [targetNsWin makeKeyAndOrderFront:nil];
+                        }
+                        if (targetWin->last_mouse_down_event) {
+                            [(NSEvent*)targetWin->last_mouse_down_event release];
+                        }
+                        targetWin->last_mouse_down_event = (void*)[ev retain];
+                        [view mouseDown:ev];
+                    } else {
+                        [view mouseUp:ev];
+                    }
+                    return false;
+                }
             }
         }
     }
@@ -646,6 +758,10 @@ void joyeer_ui_window_destroy(int64_t window) {
         g_mac_resize_edges = 0;
     }
     @autoreleasepool {
+        if (victim->last_mouse_down_event) {
+            [(NSEvent*)victim->last_mouse_down_event release];
+            victim->last_mouse_down_event = NULL;
+        }
         joyeer_ui_internal_metal_window_detach(victim);
         if (victim->metal_layer) {
             [(CAMetalLayer*)victim->metal_layer release];
@@ -696,6 +812,72 @@ int32_t joyeer_ui_window_safe_area(int64_t window, uint8_t* out_insets_16b) {
     mac_write_f32_le(out_insets_16b + 8, win->safe_bottom);
     mac_write_f32_le(out_insets_16b + 12, win->safe_left);
     os_unfair_lock_unlock(&g_mac_lock);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    mac_write_f32_le(out_insets_12b + 0, 40.0f);
+    mac_write_f32_le(out_insets_12b + 4, 78.0f);
+    mac_write_f32_le(out_insets_12b + 8, 0.0f);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    mac_write_f32_le(out_insets_12b + 0, win->titlebar_height);
+    mac_write_f32_le(out_insets_12b + 4, win->titlebar_left_inset);
+    mac_write_f32_le(out_insets_12b + 8, win->titlebar_right_inset);
+    os_unfair_lock_unlock(&g_mac_lock);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_begin_drag(int64_t window) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    NSWindow* nswin = (NSWindow*)win->native_window;
+    NSEvent* ev = (NSEvent*)win->last_mouse_down_event;
+    if (ev) [ev retain];
+    os_unfair_lock_unlock(&g_mac_lock);
+
+    if (nswin && ev) {
+        @autoreleasepool {
+            if (([NSEvent pressedMouseButtons] & 1u) != 0) {
+                [nswin performWindowDragWithEvent:ev];
+            }
+            [ev release];
+        }
+    } else if (ev) {
+        [ev release];
+    }
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_toggle_maximize(int64_t window) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    NSWindow* nswin = (NSWindow*)win->native_window;
+    os_unfair_lock_unlock(&g_mac_lock);
+
+    if (nswin) {
+        @autoreleasepool {
+            [nswin performZoom:nil];
+        }
+    }
     return JOYEER_UI_OK;
 }
 

@@ -391,7 +391,9 @@ func viewMessage(msg: ChatMessage): Element<AppAction> {
     }
 }
 
-func viewSidebar(state: AppState): Element<AppAction> {
+func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
     let modeText = if state.apiKey.count > 0 { "Live SSE API" } else { "Local Demo Stream" }
     let modeColor = if state.apiKey.count > 0 {
         colorRgb8(r: 74, g: 222, b: 128)
@@ -400,84 +402,106 @@ func viewSidebar(state: AppState): Element<AppAction> {
     }
 
     return VStack(
-        gap: 12.0,
+        gap: 0.0,
         styles: [
-            .Width(.Px(240.0)),
+            .Width(.Px(244.0)),
             .FlexShrink(0.0),
             .Height(.Percent(100.0)),
-            .Padding(14.0),
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
-            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
         ],
         key: "sidebar") {
-        HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            Text(
-                value: "Moss Code",
-                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+        // Unified titlebar strip (traffic lights sit in left inset)
+        HStack(
+            gap: 8.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 0.0, right: 12.0, bottom: 0.0, left: toggleLeftPad)),
+            ]) {
+            SidebarToggleButton(
+                expanded: true,
+                onClick: .ToggleSidebar,
+                iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                key: "sidebar-toggle")
             Spacer()
             Badge(
                 label: "GPU",
                 background: colorRgb8(r: 72, g: 42, b: 28),
                 color: colorRgb8(r: 244, g: 162, b: 124))
         }
-        Button(
-            label: "+ New Session",
-            onClick: .NewSession,
+        VStack(
+            gap: 12.0,
             styles: [
-                .Width(.Percent(100.0)),
-                .Background(colorRgb8(r: 217, g: 119, b: 87)),
-                .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
-            ])
-        Divider()
-        Text(
-            value: "SESSIONS",
-            styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-        ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
-            for sess in state.sessions {
-                let isActive = sess.id == state.activeSessionId
-                let rowBg = if isActive {
-                    colorRgb8(r: 30, g: 40, b: 58)
-                } else {
-                    colorTransparent()
-                }
-                View(
-                    styles: [
-                        .FlexDirection(.Column),
-                        .Gap(3.0),
-                        .PaddingXY(horizontal: 10.0, vertical: 8.0),
-                        .CornerRadius(8.0),
-                        .Background(rowBg),
-                        .Transition(ms: 100),
-                        .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
-                    ],
-                    key: "sess-\(sess.id)",
-                    onClick: .Some(.SelectSession(sess.id))) {
-                    Text(
-                        value: sess.title,
+                .FlexGrow(1.0),
+                .PaddingEdges(Edges(top: 4.0, right: 14.0, bottom: 14.0, left: 14.0)),
+            ]) {
+            Text(
+                value: "Moss Code",
+                styles: [.FontSize(15.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+            Button(
+                label: "+ New Session",
+                onClick: .NewSession,
+                styles: [
+                    .Width(.Percent(100.0)),
+                    .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                    .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
+                ])
+            Divider()
+            Text(
+                value: "SESSIONS",
+                styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+            ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
+                for sess in state.sessions {
+                    let isActive = sess.id == state.activeSessionId
+                    let rowBg = if isActive {
+                        colorRgb8(r: 30, g: 40, b: 58)
+                    } else {
+                        colorTransparent()
+                    }
+                    View(
                         styles: [
-                            .FontSize(13.0),
-                            .FontWeight(if isActive { .SemiBold } else { .Regular }),
-                            .Color(colorRgb8(r: 241, g: 245, b: 249)),
-                        ])
-                    Text(
-                        value: sess.branch,
-                        styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                            .FlexDirection(.Column),
+                            .Gap(3.0),
+                            .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                            .CornerRadius(8.0),
+                            .Background(rowBg),
+                            .Transition(ms: 100),
+                            .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                        ],
+                        key: "sess-\(sess.id)",
+                        onClick: .Some(.SelectSession(sess.id))) {
+                        Text(
+                            value: sess.title,
+                            styles: [
+                                .FontSize(13.0),
+                                .FontWeight(if isActive { .SemiBold } else { .Regular }),
+                                .Color(colorRgb8(r: 241, g: 245, b: 249)),
+                            ])
+                        Text(
+                            value: sess.branch,
+                            styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    }
                 }
             }
-        }
-        Divider()
-        VStack(gap: 4.0) {
-            Text(
-                value: modeText,
-                styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(modeColor)])
-            Text(
-                value: "Pure Native · Zero WebView",
-                styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+            Divider()
+            VStack(gap: 4.0) {
+                Text(
+                    value: modeText,
+                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(modeColor)])
+                Text(
+                    value: "Pure Native · Zero WebView",
+                    styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+            }
         }
     }
 }
 
 func view(state: AppState): Element<AppAction> {
+    let tb = defaultTitlebarInsets()
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
+    let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
     let sIdx = activeSessionIndex(state: state)
     let session = state.sessions[sIdx]
     let sendLabel = if state.isStreaming { "Streaming..." } else { "Send" }
@@ -490,31 +514,30 @@ func view(state: AppState): Element<AppAction> {
             .Background(colorRgb8(r: 13, g: 17, b: 23)),
         ]) {
         if state.sidebarVisible {
-            viewSidebar(state: state)
+            viewSidebar(state: state, tb: tb)
+            VerticalDivider(color: colorRgba8(r: 255, g: 255, b: 255, a: 18))
         }
         VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "main-content") {
-            // Top header bar
+            // Unified top titlebar
             HStack(
                 gap: 10.0,
                 styles: [
-                    .PaddingXY(horizontal: 20.0, vertical: 12.0),
+                    .Height(.Px(tbHeight)),
+                    .PaddingEdges(Edges(top: 0.0, right: 16.0 + tb.right, bottom: 0.0, left: headerLeftPad)),
                     .Align(.Center),
-                    .Background(colorRgb8(r: 17, g: 22, b: 32)),
-                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 14)),
+                    .Background(colorRgb8(r: 13, g: 17, b: 23)),
                 ]) {
-                Button(
-                    label: if state.sidebarVisible { "Hide sidebar" } else { "Show sidebar" },
-                    onClick: .ToggleSidebar,
-                    styles: [
-                        .FontSize(12.0),
-                        .PaddingXY(horizontal: 10.0, vertical: 8.0),
-                        .Background(colorRgb8(r: 30, g: 40, b: 58)),
-                        .Hover([.Background(colorRgb8(r: 40, g: 52, b: 72))]),
-                    ],
-                    key: "sidebar-toggle")
+                if !state.sidebarVisible {
+                    SidebarToggleButton(
+                        expanded: false,
+                        onClick: .ToggleSidebar,
+                        iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                        hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                        key: "sidebar-toggle")
+                }
                 Text(
                     value: session.title,
-                    styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Badge(
                     label: session.branch,
                     background: colorRgb8(r: 28, g: 38, b: 56),
@@ -524,6 +547,7 @@ func view(state: AppState): Element<AppAction> {
                     value: "\(session.model) · ~\(session.tokenCount) tok",
                     styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
             }
+            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
 
             // Scrollable conversation feed
             ScrollView(
@@ -602,11 +626,12 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
     var tree = newRetainedTree()
     var actions: [AppAction] = []
     var changeHandlers: [(String): AppAction] = []
+    var firstToggleX: Float = -1.0
     var pass = 0
     while pass < 3 {
         let root = view(state: state)
         let visible = pass != 1
-        if root.children.count != (if visible { 2 } else { 1 }) {
+        if root.children.count != (if visible { 3 } else { 1 }) {
             print(value: "FAIL: sidebar visibility did not change the layout")
             return false
         }
@@ -618,8 +643,30 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
             return false
         }
         let width = tree.nodes[contentIdx].paintRect.width
-        if width < (if visible { 939.0 } else { 1179.0 }) || width > (if visible { 941.0 } else { 1181.0 }) {
+        if width < (if visible { 934.0 } else { 1179.0 }) || width > (if visible { 936.0 } else { 1181.0 }) {
             print(value: "FAIL: sidebar toggle did not resize content (\(width))")
+            return false
+        }
+        let toggleIdentity = if visible {
+            "root/k:sidebar/0/k:sidebar-toggle"
+        } else {
+            "root/k:main-content/0/k:sidebar-toggle"
+        }
+        let toggleIdx = tree.findByIdentity(identity: toggleIdentity)
+        if toggleIdx < 0 {
+            print(value: "FAIL: sidebar toggle icon button is missing")
+            return false
+        }
+        let tr = tree.nodes[toggleIdx].paintRect
+        if firstToggleX < 0.0 {
+            firstToggleX = tr.x
+        } else if tr.x < firstToggleX - 1.0 || tr.x > firstToggleX + 1.0 {
+            print(value: "FAIL: sidebar toggle button shifted horizontally (\(firstToggleX) -> \(tr.x))")
+            return false
+        }
+        let hit = hitTest(tree: tree, x: tr.x + tr.width * 0.5, y: tr.y + tr.height * 0.5)
+        if hit.actionIndex < 0 || hit.actionIndex >= actions.count {
+            print(value: "FAIL: sidebar toggle button is not clickable")
             return false
         }
         var composerIdx = -1
@@ -640,21 +687,7 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
             print(value: "FAIL: sidebar toggle reset composer focus or caret")
             return false
         }
-        let content = root.children[root.children.count - 1]
-        let button = content.children[0].children[0]
-        match button.kind {
-            .Button(label: label, onClick: .Some(action)) => {
-                if label != (if visible { "Hide sidebar" } else { "Show sidebar" }) {
-                    print(value: "FAIL: sidebar toggle label does not match visibility")
-                    return false
-                }
-                let _command = update(state: &state, action: action, tasks: &tasks)
-            },
-            _ => {
-                print(value: "FAIL: sidebar toggle button is missing")
-                return false
-            },
-        }
+        let _command = update(state: &state, action: actions[hit.actionIndex], tasks: &tasks)
         if state.activeSessionId != sessionId || state.draft != "Keep this draft" || state.sessions[0].messages.count != messageCount {
             print(value: "FAIL: sidebar toggle changed session or draft state")
             return false
@@ -672,7 +705,8 @@ func runSmokeTest(): Int {
         logicalHeight: 760,
         resizable: false,
         hidden: true,
-        softwareAdapter: true)) {
+        softwareAdapter: true,
+        customTitlebar: true)) {
         .Ok(w) => { window = consume w },
         .Err(_) => {
             print(value: "FAIL: could not create sidebar test window")
@@ -692,7 +726,8 @@ func runSmokeTest(): Int {
             width: 1180,
             height: 760,
             hidden: true,
-            softwareAdapter: true),
+            softwareAdapter: true,
+            customTitlebar: true),
         initialState: initialAppState(),
         initialCommand: .Batch([
             .Emit(.ToggleSidebar),
@@ -734,6 +769,7 @@ func main(args: [String]): Int {
             title: "Moss Code — Joyeer Native GPU",
             width: 1200,
             height: 780,
+            customTitlebar: true,
             clearColor: colorRgb8(r: 13, g: 17, b: 23)),
         initialState: initialAppState(),
         update: update,

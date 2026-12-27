@@ -273,6 +273,8 @@ public struct AppOptions {
     public let resizable: Bool = true
     public let hidden: Bool = false
     public let softwareAdapter: Bool = false
+    public let customTitlebar: Bool = false
+    public let fonts: [FontAsset] = []
     public let clearColor: Color = colorRgb8(r: 15, g: 19, b: 28)
     public let closeOnEscape: Bool = true
     public let respectSafeArea: Bool = true
@@ -298,7 +300,7 @@ public struct AppDriver<S, A: Copyable> {
     let options: AppOptions
     var window: Window
     var textSys: TextSystem
-    let fonts: FontPalette
+    var fonts: FontPalette
     var state: S
     var tasks: AppTasks<A>
     var retained: RetainedTree
@@ -308,6 +310,10 @@ public struct AppDriver<S, A: Copyable> {
     var scene: Scene
     var touch: TouchScrollState
     var safeArea: Edges
+    var titlebar: TitlebarInsets
+    var lastTitlebarClickNs: UInt64
+    var lastTitlebarClickX: Float
+    var lastTitlebarClickY: Float
     var keyboardBottomInset: Float
     var draggingTextNode: Int
     var lastCursor: CursorKind
@@ -324,6 +330,18 @@ public struct AppDriver<S, A: Copyable> {
 
     public func isRunning(): Bool {
         return self.running
+    }
+
+    public func titlebarInsets(): TitlebarInsets {
+        return self.titlebar
+    }
+
+    public mutating func loadFont(asset: FontAsset): Result<Font, WindowError> {
+        let loaded = self.textSys.loadFont(asset: asset)?
+        &self.fonts.register(font: loaded)
+        &self.needsLayout = true
+        &self.needsPaint = true
+        return .Ok(loaded)
     }
 
     public func needsAnimationFrame(): Bool {
@@ -465,6 +483,12 @@ public struct AppDriver<S, A: Copyable> {
                                     .Err(_) => {},
                                 }
                             }
+                            if self.options.customTitlebar {
+                                match self.window.titlebarInsets() {
+                                    .Ok(tb) => { &self.titlebar = tb },
+                                    .Err(_) => {},
+                                }
+                            }
                             &self.needsLayout = true
                             &self.needsPaint = true
                         },
@@ -478,9 +502,15 @@ public struct AppDriver<S, A: Copyable> {
                                     .Ok(insets) => { &self.safeArea = insets },
                                     .Err(_) => {},
                                 }
-                                &self.needsLayout = true
-                                &self.needsPaint = true
                             }
+                            if self.options.customTitlebar {
+                                match self.window.titlebarInsets() {
+                                    .Ok(tb) => { &self.titlebar = tb },
+                                    .Err(_) => {},
+                                }
+                            }
+                            &self.needsLayout = true
+                            &self.needsPaint = true
                         },
                         .AppLifecycle(state: life, timestampNs: _) => {
                             match life {
@@ -522,7 +552,7 @@ public struct AppDriver<S, A: Copyable> {
                                 &self.updateCursorForHover()
                             }
                         },
-                        .MouseDown(x: mx, y: my, button: btn, modifiers: mods, timestampNs: _) => {
+                        .MouseDown(x: mx, y: my, button: btn, modifiers: mods, timestampNs: ts) => {
                             match btn {
                                 .Left => {
                                     let hit = hitTest(tree: self.retained, x: mx, y: my)
@@ -566,6 +596,20 @@ public struct AppDriver<S, A: Copyable> {
                                     }
                                     if hit.actionIndex >= 0 && hit.actionIndex < self.actions.count {
                                         &self.pendingActions.append(element: self.actions[hit.actionIndex])
+                                    } else if self.options.customTitlebar && self.titlebar.height > 0.0 && my <= self.titlebar.height && self.draggingTextNode < 0 {
+                                        let dx = mx - self.lastTitlebarClickX
+                                        let dy = my - self.lastTitlebarClickY
+                                        let withinDist = dx >= -6.0 && dx <= 6.0 && dy >= -6.0 && dy <= 6.0
+                                        let withinTime = self.lastTitlebarClickNs > 0 && ts >= self.lastTitlebarClickNs && (ts - self.lastTitlebarClickNs) <= 450000000
+                                        if withinDist && withinTime {
+                                            &self.lastTitlebarClickNs = 0
+                                            let _z = self.window.toggleMaximize()
+                                        } else {
+                                            &self.lastTitlebarClickNs = ts
+                                            &self.lastTitlebarClickX = mx
+                                            &self.lastTitlebarClickY = my
+                                            let _d = self.window.beginDrag()
+                                        }
                                     }
                                 },
                                 _ => {},
@@ -896,7 +940,8 @@ public func createAppDriver<S, A: Copyable>(
         logicalHeight: options.height,
         resizable: options.resizable,
         hidden: options.hidden,
-        softwareAdapter: options.softwareAdapter))?
+        softwareAdapter: options.softwareAdapter,
+        customTitlebar: options.customTitlebar))?
 
     var textSys: TextSystem
     match createTextSystem() {
@@ -907,7 +952,7 @@ public func createAppDriver<S, A: Copyable>(
         },
     }
 
-    let fonts = match resolveDefaultFontPalette(textSys: textSys) {
+    var fonts = match resolveDefaultFontPalette(textSys: textSys) {
         .Ok(p) => p,
         .Err(err) => {
             consume textSys.close()
@@ -916,10 +961,31 @@ public func createAppDriver<S, A: Copyable>(
         },
     }
 
+    var fi = 0
+    while fi < options.fonts.count {
+        match textSys.loadFont(asset: options.fonts[fi]) {
+            .Ok(loaded) => { &fonts.register(font: loaded) },
+            .Err(err) => {
+                consume textSys.close()
+                consume window.close()
+                return .Err(err)
+            },
+        }
+        fi += 1
+    }
+
     var safeArea = zeroEdges()
     if options.respectSafeArea {
         match window.safeArea() {
             .Ok(insets) => { safeArea = insets },
+            .Err(_) => {},
+        }
+    }
+
+    var titlebar = TitlebarInsets(height: 0.0, left: 0.0, right: 0.0)
+    if options.customTitlebar {
+        match window.titlebarInsets() {
+            .Ok(tb) => { titlebar = tb },
             .Err(_) => {},
         }
     }
@@ -942,6 +1008,10 @@ public func createAppDriver<S, A: Copyable>(
         scene: newScene(),
         touch: newTouchScrollState(),
         safeArea: safeArea,
+        titlebar: titlebar,
+        lastTitlebarClickNs: 0,
+        lastTitlebarClickX: 0.0,
+        lastTitlebarClickY: 0.0,
         keyboardBottomInset: 0.0,
         draggingTextNode: -1,
         lastCursor: .Default,

@@ -184,6 +184,7 @@ class StageReleaseTests(unittest.TestCase):
             "lib/UI.PlatformHAL/window.joyeer",
             "lib/UI.PlatformHAL/scene.joyeer",
             "lib/UI.PlatformHAL/licenses/Joyeer-LICENSE",
+            "lib/UI.PlatformHAL/licenses/lucide-LICENSE",
             "lib/UI.PlatformHAL/licenses/sokol-LICENSE",
             "lib/UI.PlatformHAL/native/libJoyeerUI.a",
             "lib/UI/project.toml",

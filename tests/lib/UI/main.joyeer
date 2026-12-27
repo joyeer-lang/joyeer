@@ -1064,6 +1064,214 @@ func testHitTestBubblesActionFromChild(): Result<Void, String> {
     return .Ok(())
 }
 
+func testCustomTitlebarAndToggleIcon(): Result<Void, String> {
+    let defTb = UI.defaultTitlebarInsets()
+    if defTb.height < 0.0 || defTb.left < 0.0 || defTb.right < 0.0 {
+        return .Err("defaultTitlebarInsets returned negative dimensions")
+    }
+
+    var plainWin: UI.Window
+    match UI.openWindow(options: UI.WindowOptions(
+        title: "Plain Titlebar Test",
+        logicalWidth: 320,
+        logicalHeight: 200,
+        resizable: true,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { plainWin = consume w },
+        .Err(_) => { return .Err("failed to open plain hidden window") },
+    }
+    let plainTb = match plainWin.titlebarInsets() {
+        .Ok(tb) => tb,
+        .Err(_) => {
+            consume plainWin.close()
+            return .Err("titlebarInsets failed on plain window")
+        },
+    }
+    consume plainWin.close()
+    if plainTb.height != 0.0 || plainTb.left != 0.0 || plainTb.right != 0.0 {
+        return .Err("expected zero titlebar insets when customTitlebar is false")
+    }
+
+    var customWin: UI.Window
+    match UI.openWindow(options: UI.WindowOptions(
+        title: "Custom Titlebar Test",
+        logicalWidth: 320,
+        logicalHeight: 200,
+        resizable: true,
+        hidden: true,
+        softwareAdapter: true,
+        customTitlebar: true)) {
+        .Ok(w) => { customWin = consume w },
+        .Err(_) => { return .Err("failed to open customTitlebar hidden window") },
+    }
+    let customTb = match customWin.titlebarInsets() {
+        .Ok(tb) => tb,
+        .Err(_) => {
+            consume customWin.close()
+            return .Err("titlebarInsets failed on customTitlebar window")
+        },
+    }
+    let dragOk = match customWin.beginDrag() { .Ok(()) => true, .Err(_) => false }
+    let maxOk = match customWin.toggleMaximize() { .Ok(()) => true, .Err(_) => false }
+    consume customWin.close()
+    if !dragOk || !maxOk {
+        return .Err("beginDrag or toggleMaximize failed on customTitlebar window")
+    }
+    if customTb.height != defTb.height || customTb.left != defTb.left || customTb.right != defTb.right {
+        return .Err("customTitlebar hidden window insets did not match defaultTitlebarInsets")
+    }
+
+    let root: UI.Element<M2TestAction> = UI.HStack(
+        gap: 0.0,
+        styles: [.Width(.Px(200.0)), .Height(.Px(40.0)), .Align(.Center)]) {
+        UI.SidebarToggleButton(expanded: true, onClick: .ItemClick(99), key: "sb-btn")
+        UI.VerticalDivider()
+    }
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    UI.reconcile(tree: &tree, root: root, actions: &actions)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 200.0, availableHeight: 40.0)
+    let btnIdx = tree.findByIdentity(identity: "root/k:sb-btn")
+    if btnIdx < 0 {
+        return .Err("SidebarToggleButton missing")
+    }
+    let r = tree.nodes[btnIdx].paintRect
+    let hit = UI.hitTest(tree: tree, x: r.x + r.width * 0.5, y: r.y + r.height * 0.5)
+    if hit.actionIndex < 0 || actions[hit.actionIndex] != .ItemClick(99) {
+        return .Err("SidebarToggleButton center click did not bubble action")
+    }
+    return .Ok(())
+}
+
+func testCustomFontAndLucideIconFont(): Result<Void, String> {
+    var textSys: UI.TextSystem
+    match UI.createTextSystem() {
+        .Ok(ts) => { textSys = consume ts },
+        .Err(_) => { return .Err("failed to create TextSystem for Font/Lucide test") },
+    }
+
+    // 1. Built-in Lucide font loads via FontAsset and shapes + rasterizes PanelLeft (0xe12a).
+    let lucideFont = match textSys.loadFont(asset: UI.builtinLucideFont()) {
+        .Ok(f) => f,
+        .Err(_) => {
+            consume textSys.close()
+            return .Err("failed to load built-in Lucide font")
+        },
+    }
+    if lucideFont.family != "lucide" || lucideFont.id.raw <= 0 {
+        consume textSys.close()
+        return .Err("unexpected Lucide Font descriptor")
+    }
+    // resolveFont must find custom-loaded families before system fonts.
+    let resolvedLucide = match textSys.resolveFont(family: "lucide") {
+        .Ok(id) => id,
+        .Err(_) => {
+            consume textSys.close()
+            return .Err("resolveFont('lucide') failed after loadFont")
+        },
+    }
+    if resolvedLucide.raw != lucideFont.id.raw {
+        consume textSys.close()
+        return .Err("resolveFont('lucide') did not return custom loaded FontId")
+    }
+
+    let panelGlyph = UI.codepointToUtf8(codepoint: UI.lucideCodepoint(icon: .PanelLeft))
+    let shaped = match &textSys.shapeLine(
+        font: lucideFont.id,
+        fontSizePx: 16.0,
+        dpiScale: 2.0,
+        text: panelGlyph) {
+        .Ok(line) => line,
+        .Err(_) => {
+            consume textSys.close()
+            return .Err("failed to shape Lucide PanelLeft icon")
+        },
+    }
+    if shaped.glyphs.count != 1 || shaped.glyphs[0].glyphId == 0 {
+        consume textSys.close()
+        return .Err("expected 1 non-zero glyph for Lucide PanelLeft")
+    }
+    var iconWin: UI.Window
+    match UI.openWindow(options: UI.WindowOptions(
+        title: "Lucide Icon Raster Test",
+        logicalWidth: 120,
+        logicalHeight: 80,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { iconWin = consume w },
+        .Err(_) => {
+            consume textSys.close()
+            return .Err("failed to open hidden window for Lucide drawLine test")
+        },
+    }
+    var scene = UI.newScene()
+    let drawOk = match &textSys.drawLine(
+        window: iconWin,
+        scene: &scene,
+        font: lucideFont.id,
+        fontSizePx: 16.0,
+        dpiScale: 2.0,
+        x: 8.0,
+        y: 8.0,
+        text: panelGlyph,
+        color: UI.colorRgb8(r: 255, g: 255, b: 255)) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+    consume iconWin.close()
+    if !drawOk || scene.monoSpriteCount() != 1 {
+        consume textSys.close()
+        return .Err("Lucide PanelLeft failed to rasterize into GPU MonochromeSprite")
+    }
+
+    // 2. Reject invalid TTF bytes and missing font paths cleanly.
+    let badBytes: [UInt8] = [1, 2, 3, 4]
+    let badBytesFailed = match textSys.loadFont(asset: UI.fontFromBytes(family: "Broken", bytes: badBytes)) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    if !badBytesFailed {
+        consume textSys.close()
+        return .Err("expected invalid TTF bytes to return error")
+    }
+    let missingFileFailed = match textSys.loadFont(asset: UI.fontFromFile(family: "Missing", path: "/nonexistent/joyeer-missing-font.ttf")) {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+    if !missingFileFailed {
+        consume textSys.close()
+        return .Err("expected missing font file to return error")
+    }
+
+    // 3. FontPalette resolves FontFamily.Custom("lucide") and custom registered Font entries.
+    var palette = match UI.resolveDefaultFontPalette(textSys: textSys) {
+        .Ok(p) => p,
+        .Err(_) => {
+            consume textSys.close()
+            return .Err("resolveDefaultFontPalette failed")
+        },
+    }
+    let paletteLucide = palette.resolve(family: .Custom("lucide"), weight: .Regular)
+    if paletteLucide.raw == palette.regular.raw {
+        consume textSys.close()
+        return .Err("FontPalette did not auto-register built-in lucide font")
+    }
+    let aliasFont = UI.Font(
+        id: lucideFont.id,
+        family: "MyCustomIcons",
+        weight: UI.fontWeightRegular,
+        style: .Normal)
+    &palette.register(font: aliasFont)
+    let resolvedAlias = palette.resolve(family: .Custom("MyCustomIcons"), weight: .Regular)
+    consume textSys.close()
+    if resolvedAlias.raw != lucideFont.id.raw {
+        return .Err("FontPalette.register failed to resolve custom family")
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1076,6 +1284,8 @@ func runAll(): Result<Void, String> {
     testMobileTouchKineticAndSafeArea()?
     testM4TextWrapRichTextAreaAndStream()?
     testHitTestBubblesActionFromChild()?
+    testCustomTitlebarAndToggleIcon()?
+    testCustomFontAndLucideIconFont()?
     return .Ok(())
 }
 

@@ -6,6 +6,7 @@ enum GalleryPage {
     Checkboxes,
     TextInput,
     Typography,
+    FontIcons,
     Surfaces,
     Flexbox,
     ScrollLists,
@@ -75,6 +76,11 @@ struct GalleryState {
     var isStreaming: Bool
     var streamRuns: Int
     var subComponentSaves: Int
+    // FontIcon (Lucide) page
+    let lucideIcons: [LucideIconEntry]
+    var iconQuery: String
+    var iconSize: Float
+    var selectedIconIndex: Int
 }
 
 enum GalleryAction {
@@ -117,6 +123,10 @@ enum GalleryAction {
     StreamFinished,
     SubSave,
     SubReset,
+    // FontIcon (Lucide)
+    IconSearchChanged(String),
+    SetIconSize(Float),
+    SelectLucideIcon(Int),
 }
 
 func makeDraftChanged(value: String): GalleryAction {
@@ -175,6 +185,16 @@ func themeColors(preset: ThemePreset): ThemeColors {
 }
 
 func initialGalleryState(): GalleryState {
+    let icons = allLucideIconEntries()
+    var defaultIconIdx = 0
+    var idx = 0
+    while idx < icons.count {
+        if icons[idx].name == "panel-left" {
+            defaultIconIdx = idx
+            break
+        }
+        idx += 1
+    }
     return GalleryState(
         sidebarVisible: true,
         page: .Home,
@@ -218,7 +238,11 @@ func initialGalleryState(): GalleryState {
         streamOutput: "",
         isStreaming: false,
         streamRuns: 0,
-        subComponentSaves: 0)
+        subComponentSaves: 0,
+        lucideIcons: icons,
+        iconQuery: "",
+        iconSize: 24.0,
+        selectedIconIndex: defaultIconIdx)
 }
 
 // Reusable WinUI-Gallery-style page header.

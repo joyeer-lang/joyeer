@@ -29,6 +29,7 @@ set(ui_module_args
     "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/layout.joyeer;"
     "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/style.joyeer;"
     "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/element.joyeer;"
+    "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/icons.joyeer;"
     "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/retained.joyeer;"
     "--module-source;UI=${JOYEER_SOURCE_DIR}/lib/UI/app.joyeer;"
     "--link-library;$<TARGET_FILE:JoyeerUI>;")

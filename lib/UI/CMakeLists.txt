@@ -9,14 +9,34 @@ FetchContent_Declare(joyeer_sokol
     GIT_REPOSITORY https://github.com/floooh/sokol.git
     GIT_TAG 53d67d8a17025a75110f77acc805bfbba05e8e80
     SOURCE_SUBDIR joyeer-no-automatic-add-subdirectory)
-FetchContent_MakeAvailable(joyeer_sokol)
+FetchContent_Declare(joyeer_lucide_font
+    URL https://github.com/lucide-icons/lucide/releases/download/1.96.0/lucide-font-1.96.0.zip
+    URL_HASH SHA256=7f16fa041cbc36777fdf41b4ccfc2c6b3725d297faf94ebd4c75ec0f365101f4
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR joyeer-no-automatic-add-subdirectory)
+FetchContent_MakeAvailable(joyeer_sokol joyeer_lucide_font)
+
+set(joyeer_embedded_lucide_c "${CMAKE_CURRENT_BINARY_DIR}/ui_embedded_lucide.c")
+add_custom_command(
+    OUTPUT "${joyeer_embedded_lucide_c}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT_FILE=${joyeer_lucide_font_SOURCE_DIR}/lucide.ttf"
+        "-DOUTPUT_FILE=${joyeer_embedded_lucide_c}"
+        "-DSYMBOL_NAME=joyeer_ui_embedded_lucide_ttf"
+        -P "${JOYEER_SOURCE_DIR}/scripts/cmake/embedBinary.cmake"
+    DEPENDS
+        "${joyeer_lucide_font_SOURCE_DIR}/lucide.ttf"
+        "${JOYEER_SOURCE_DIR}/scripts/cmake/embedBinary.cmake"
+    COMMENT "Embedding built-in Lucide icon font"
+    VERBATIM)
 
 # Keep sokol_gfx, OS windowing, and native text private in one optional archive, never JoyeerRuntime.
 if(WIN32)
     add_library(JoyeerUI STATIC
         PlatformHAL/native/ui_win32.c
         PlatformHAL/native/ui_sokol.c
-        PlatformHAL/native/ui_dwrite.cpp)
+        PlatformHAL/native/ui_dwrite.cpp
+        "${joyeer_embedded_lucide_c}")
     target_compile_definitions(JoyeerUI PRIVATE
         WIN32_LEAN_AND_MEAN
         NOMINMAX
@@ -27,7 +47,8 @@ elseif(APPLE)
     add_library(JoyeerUI STATIC
         PlatformHAL/native/ui_macos.m
         PlatformHAL/native/ui_sokol_metal.m
-        PlatformHAL/native/ui_coretext.m)
+        PlatformHAL/native/ui_coretext.m
+        "${joyeer_embedded_lucide_c}")
     # -fmodules emits Mach-O LC_LINKER_OPTION commands for Metal/QuartzCore/CoreText/CoreGraphics/Cocoa
     # so ld64.lld resolves Apple frameworks automatically only for executables that link JoyeerUI.
     target_compile_options(JoyeerUI PRIVATE -fmodules -fno-objc-arc)
@@ -64,6 +85,8 @@ file(GENERATE OUTPUT "${package}/UI.PlatformHAL/text.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/PlatformHAL/text.joyeer")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/sokol-LICENSE"
     INPUT "${joyeer_sokol_SOURCE_DIR}/LICENSE")
+file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/lucide-LICENSE"
+    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/PlatformHAL/licenses/lucide-LICENSE")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/licenses/Joyeer-LICENSE"
     INPUT "${JOYEER_SOURCE_DIR}/LICENSE")
 file(GENERATE OUTPUT "${package}/UI.PlatformHAL/project.toml"
@@ -85,12 +108,14 @@ file(GENERATE OUTPUT "${package}/UI/style.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/style.joyeer")
 file(GENERATE OUTPUT "${package}/UI/element.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/element.joyeer")
+file(GENERATE OUTPUT "${package}/UI/icons.joyeer"
+    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/icons.joyeer")
 file(GENERATE OUTPUT "${package}/UI/retained.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/retained.joyeer")
 file(GENERATE OUTPUT "${package}/UI/app.joyeer"
     INPUT "${CMAKE_CURRENT_SOURCE_DIR}/app.joyeer")
 file(GENERATE OUTPUT "${package}/UI/project.toml"
-    CONTENT "schema-version = 1\n[module]\nname = 'UI'\nkind = 'source'\nsources = ['primitives.joyeer', 'scene.joyeer', 'window.joyeer', 'atlas.joyeer', 'text.joyeer', 'layout.joyeer', 'style.joyeer', 'element.joyeer', 'retained.joyeer', 'app.joyeer']\ndependencies = ['UI.PlatformHAL']\n")
+    CONTENT "schema-version = 1\n[module]\nname = 'UI'\nkind = 'source'\nsources = ['primitives.joyeer', 'scene.joyeer', 'window.joyeer', 'atlas.joyeer', 'text.joyeer', 'layout.joyeer', 'style.joyeer', 'element.joyeer', 'icons.joyeer', 'retained.joyeer', 'app.joyeer']\ndependencies = ['UI.PlatformHAL']\n")
 
 file(GENERATE OUTPUT "${package}/UITests/main.joyeer"
     INPUT "${JOYEER_TESTS_DIR}/lib/UI/main.joyeer")
