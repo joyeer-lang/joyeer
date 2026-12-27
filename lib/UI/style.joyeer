@@ -12,6 +12,7 @@ extension FontWeight: Equatable {}
 public enum FontFamily {
     Sans,
     Mono,
+    Custom(String),
 }
 
 extension FontFamily: Equatable {}

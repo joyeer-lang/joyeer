@@ -14,8 +14,9 @@ func todoPresetTitles(): [String] {
 func update(
     state: inout GalleryState,
     action: GalleryAction,
-    tasks: inout UI.AppTasks<GalleryAction>): UI.Command<GalleryAction> {
+    tasks: inout AppTasks<GalleryAction>): Command<GalleryAction> {
     match action {
+        .ToggleSidebar => { &state.sidebarVisible = !state.sidebarVisible },
         .SelectPage(next) => { &state.page = next },
         .SelectTheme(next) => { &state.theme = next },
         .ButtonClicked(label: lbl, delta: d) => {
@@ -93,8 +94,8 @@ func update(
             &state.fileLoading = true
             &state.fileStatus = "Loading \(path) on background thread..."
             var rx: ChannelReceiver<GalleryAction>
-            var reply: UI.TaskReply<GalleryAction>
-            let taskId = UI.openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+            var reply: TaskReply<GalleryAction>
+            let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
             let handle = spawn(
                 function: readFileWorker,
                 input: consume ReadFileJob(path: path, reply: consume reply))
@@ -120,8 +121,8 @@ func update(
                 &state.streamOutput = ""
                 &state.streamRuns += 1
                 var rx: ChannelReceiver<GalleryAction?>
-                var stream: UI.StreamSender<GalleryAction>
-                let taskId = UI.openTaskStream(tasks: &tasks, capacity: 32, receiver: &rx, stream: &stream)
+                var stream: StreamSender<GalleryAction>
+                let taskId = openTaskStream(tasks: &tasks, capacity: 32, receiver: &rx, stream: &stream)
                 let handle = spawn(function: demoStreamWorker, input: consume stream)
                 &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
             }
@@ -134,33 +135,36 @@ func update(
         },
         .SubSave => { &state.subComponentSaves += 1 },
         .SubReset => { &state.subComponentSaves = 0 },
+        .IconSearchChanged(next) => { &state.iconQuery = next },
+        .SetIconSize(sz) => { &state.iconSize = sz },
+        .SelectLucideIcon(idx) => { &state.selectedIconIndex = idx },
     }
-    return UI.commandNone()
+    return commandNone()
 }
 
-func navItem(label: String, page: GalleryPage, active: GalleryPage, tc: ThemeColors): UI.Element<GalleryAction> {
+func navItem(label: String, page: GalleryPage, active: GalleryPage, tc: ThemeColors): Element<GalleryAction> {
     let isSel = page == active
-    return UI.View(
+    return View(
         styles: [
             .PaddingXY(horizontal: 10.0, vertical: 7.0),
             .CornerRadius(7.0),
-            .Background(if isSel { tc.accent } else { UI.colorTransparent() }),
+            .Background(if isSel { tc.accent } else { colorTransparent() }),
             .Transition(ms: 100),
-            .Hover([.Background(if isSel { tc.accentHover } else { UI.colorRgba8(r: 255, g: 255, b: 255, a: 18) })]),
+            .Hover([.Background(if isSel { tc.accentHover } else { colorRgba8(r: 255, g: 255, b: 255, a: 18) })]),
         ],
         onClick: .Some(.SelectPage(page))) {
-        UI.Text(
+        Text(
             value: label,
             styles: [
                 .FontSize(13.0),
                 .FontWeight(if isSel { .SemiBold } else { .Regular }),
-                .Color(if isSel { UI.colorRgb8(r: 255, g: 255, b: 255) } else { tc.textSecondary }),
+                .Color(if isSel { colorRgb8(r: 255, g: 255, b: 255) } else { tc.textSecondary }),
             ])
     }
 }
 
-func navSectionHeader(title: String, tc: ThemeColors): UI.Element<GalleryAction> {
-    return UI.Text(
+func navSectionHeader(title: String, tc: ThemeColors): Element<GalleryAction> {
+    return Text(
         value: title,
         styles: [
             .FontSize(10.5),
@@ -170,56 +174,97 @@ func navSectionHeader(title: String, tc: ThemeColors): UI.Element<GalleryAction>
         ])
 }
 
-func viewSidebar(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
-    return UI.VStack(
-        gap: 6.0,
+func pageTitle(page: GalleryPage): String {
+    return match page {
+        .Home => "Home",
+        .Buttons => "Buttons & Badges",
+        .Checkboxes => "Checkboxes",
+        .TextInput => "Text & IME Input",
+        .Typography => "Typography & RichText",
+        .FontIcons => "FontIcon — Lucide Icons",
+        .Surfaces => "Surfaces & Shadows",
+        .Flexbox => "Flexbox Layout",
+        .ScrollLists => "ScrollView & Todo",
+        .AsyncFiles => "Async File Viewer",
+        .Streaming => "Streaming & mapAction",
+    }
+}
+
+func viewSidebar(state: GalleryState, tc: ThemeColors, tb: TitlebarInsets): Element<GalleryAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
+    return VStack(
+        gap: 0.0,
         styles: [
-            .Width(.Px(236.0)),
+            .Width(.Px(240.0)),
+            .FlexShrink(0.0),
             .Height(.Percent(100.0)),
-            .Padding(12.0),
             .Background(tc.sidebarBg),
-            .Border(width: 1.0, color: tc.border),
-        ]) {
-        UI.HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 6.0, vertical: 6.0)]) {
-            UI.Text(
+        ],
+        key: "sidebar") {
+        // Unified titlebar strip (traffic lights sit in left inset)
+        HStack(
+            gap: 8.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 0.0, right: 12.0, bottom: 0.0, left: toggleLeftPad)),
+            ]) {
+            SidebarToggleButton(
+                expanded: true,
+                onClick: .ToggleSidebar,
+                iconColor: tc.textSecondary,
+                hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 20),
+                key: "sidebar-toggle")
+            Spacer()
+            Badge(label: "Joyeer", background: tc.accent, color: colorRgb8(r: 255, g: 255, b: 255))
+        }
+        VStack(
+            gap: 6.0,
+            styles: [
+                .FlexGrow(1.0),
+                .PaddingEdges(Edges(top: 4.0, right: 12.0, bottom: 12.0, left: 12.0)),
+            ]) {
+            Text(
                 value: "UI Gallery",
-                styles: [.FontSize(16.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
-            UI.Spacer()
-            UI.Badge(label: "Joyeer", background: tc.accent, color: UI.colorRgb8(r: 255, g: 255, b: 255))
-        }
-        UI.Divider()
-        UI.ScrollView(styles: [.FlexGrow(1.0), .Gap(4.0)], key: "gallery-nav-scroll") {
-            navItem(label: "Home", page: .Home, active: state.page, tc: tc)
-            navSectionHeader(title: "BASIC INPUT", tc: tc)
-            navItem(label: "Buttons & Badges", page: .Buttons, active: state.page, tc: tc)
-            navItem(label: "Checkboxes", page: .Checkboxes, active: state.page, tc: tc)
-            navItem(label: "Text & IME Input", page: .TextInput, active: state.page, tc: tc)
-            navSectionHeader(title: "TYPOGRAPHY & GPU", tc: tc)
-            navItem(label: "Typography & RichText", page: .Typography, active: state.page, tc: tc)
-            navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
-            navSectionHeader(title: "LAYOUT & LISTS", tc: tc)
-            navItem(label: "Flexbox Layout", page: .Flexbox, active: state.page, tc: tc)
-            navItem(label: "ScrollView & Todo", page: .ScrollLists, active: state.page, tc: tc)
-            navSectionHeader(title: "ASYNC & TEA", tc: tc)
-            navItem(label: "Async File Viewer", page: .AsyncFiles, active: state.page, tc: tc)
-            navItem(label: "Streaming & mapAction", page: .Streaming, active: state.page, tc: tc)
-        }
-        UI.Divider()
-        UI.HStack(gap: 6.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
-            UI.Button(label: "Slate", onClick: .SelectTheme(.SlateDark), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .SlateDark { tc.accent } else { tc.surfaceBg })])
-            UI.Button(label: "Indigo", onClick: .SelectTheme(.MidnightIndigo), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .MidnightIndigo { tc.accent } else { tc.surfaceBg })])
-            UI.Button(label: "Warm", onClick: .SelectTheme(.WarmGraphite), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .WarmGraphite { tc.accent } else { tc.surfaceBg })])
+                styles: [.FontSize(15.0), .FontWeight(.Bold), .Color(tc.textPrimary), .PaddingXY(horizontal: 6.0, vertical: 2.0)])
+            Divider()
+            ScrollView(styles: [.FlexGrow(1.0), .Gap(4.0)], key: "gallery-nav-scroll") {
+                navItem(label: "Home", page: .Home, active: state.page, tc: tc)
+                navSectionHeader(title: "BASIC INPUT", tc: tc)
+                navItem(label: "Buttons & Badges", page: .Buttons, active: state.page, tc: tc)
+                navItem(label: "Checkboxes", page: .Checkboxes, active: state.page, tc: tc)
+                navItem(label: "Text & IME Input", page: .TextInput, active: state.page, tc: tc)
+                navSectionHeader(title: "TYPOGRAPHY & GPU", tc: tc)
+                navItem(label: "Typography & RichText", page: .Typography, active: state.page, tc: tc)
+                navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
+                navSectionHeader(title: "FONT ICON", tc: tc)
+                navItem(label: "Lucide Icons (\(state.lucideIcons.count))", page: .FontIcons, active: state.page, tc: tc)
+                navSectionHeader(title: "LAYOUT & LISTS", tc: tc)
+                navItem(label: "Flexbox Layout", page: .Flexbox, active: state.page, tc: tc)
+                navItem(label: "ScrollView & Todo", page: .ScrollLists, active: state.page, tc: tc)
+                navSectionHeader(title: "ASYNC & TEA", tc: tc)
+                navItem(label: "Async File Viewer", page: .AsyncFiles, active: state.page, tc: tc)
+                navItem(label: "Streaming & mapAction", page: .Streaming, active: state.page, tc: tc)
+            }
+            Divider()
+            HStack(gap: 6.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
+                Button(label: "Slate", onClick: .SelectTheme(.SlateDark), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .SlateDark { tc.accent } else { tc.surfaceBg })])
+                Button(label: "Indigo", onClick: .SelectTheme(.MidnightIndigo), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .MidnightIndigo { tc.accent } else { tc.surfaceBg })])
+                Button(label: "Warm", onClick: .SelectTheme(.WarmGraphite), styles: [.FlexGrow(1.0), .PaddingXY(horizontal: 6.0, vertical: 4.0), .FontSize(11.0), .Background(if state.theme == .WarmGraphite { tc.accent } else { tc.surfaceBg })])
+            }
         }
     }
 }
 
-func viewActivePage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAction> {
+func viewActivePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
     return match state.page {
         .Home => viewHomePage(state: state, tc: tc),
         .Buttons => viewButtonsPage(state: state, tc: tc),
         .Checkboxes => viewCheckboxesPage(state: state, tc: tc),
         .TextInput => viewTextInputPage(state: state, tc: tc),
         .Typography => viewTypographyPage(state: state, tc: tc),
+        .FontIcons => viewFontIconsPage(state: state, tc: tc),
         .Surfaces => viewSurfacesPage(state: state, tc: tc),
         .Flexbox => viewFlexboxPage(state: state, tc: tc),
         .ScrollLists => viewScrollListsPage(state: state, tc: tc),
@@ -228,35 +273,167 @@ func viewActivePage(state: GalleryState, tc: ThemeColors): UI.Element<GalleryAct
     }
 }
 
-func view(state: GalleryState): UI.Element<GalleryAction> {
+func view(state: GalleryState): Element<GalleryAction> {
     let tc = themeColors(preset: state.theme)
-    return UI.HStack(
+    let tb = defaultTitlebarInsets()
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
+    let headerLeftPad: Float = if state.sidebarVisible { 20.0 } else { toggleLeftPad }
+    return HStack(
         gap: 0.0,
         styles: [
             .Width(.Percent(100.0)),
             .Height(.Percent(100.0)),
             .Background(tc.windowBg),
         ]) {
-        viewSidebar(state: state, tc: tc)
-        UI.ScrollView(
-            styles: [.FlexGrow(1.0), .Height(.Percent(100.0)), .Padding(24.0)],
-            key: "gallery-content-scroll") {
-            viewActivePage(state: state, tc: tc)
+        if state.sidebarVisible {
+            viewSidebar(state: state, tc: tc, tb: tb)
+            VerticalDivider(color: tc.border)
+        }
+        VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "main-content") {
+            HStack(
+                gap: 10.0,
+                styles: [
+                    .Height(.Px(tbHeight)),
+                    .PaddingEdges(Edges(top: 0.0, right: 20.0 + tb.right, bottom: 0.0, left: headerLeftPad)),
+                    .Align(.Center),
+                    .Background(tc.windowBg),
+                ]) {
+                if !state.sidebarVisible {
+                    SidebarToggleButton(
+                        expanded: false,
+                        onClick: .ToggleSidebar,
+                        iconColor: tc.textSecondary,
+                        hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 20),
+                        key: "sidebar-toggle")
+                }
+                Text(
+                    value: pageTitle(page: state.page),
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                Spacer()
+                Text(
+                    value: "UI Gallery",
+                    styles: [.FontSize(12.0), .Color(tc.textMuted)])
+            }
+            Divider(color: tc.border)
+            ScrollView(
+                styles: [.FlexGrow(1.0), .Padding(24.0)],
+                key: "gallery-content-scroll") {
+                viewActivePage(state: state, tc: tc)
+            }
         }
     }
 }
 
+func testSidebarToggle(tasks: inout AppTasks<GalleryAction>): Bool {
+    var state = initialGalleryState()
+    state.page = .TextInput
+    state.theme = .WarmGraphite
+    state.draftText = "Keep this draft"
+    let todoCount = state.todos.count
+    var tree = newRetainedTree()
+    var actions: [GalleryAction] = []
+    var firstToggleX: Float = -1.0
+    var pass = 0
+    while pass < 3 {
+        let root = view(state: state)
+        let visible = pass != 1
+        if root.children.count != (if visible { 3 } else { 1 }) {
+            print(value: "FAIL: sidebar visibility did not change the layout")
+            return false
+        }
+        reconcile(tree: &tree, root: root, actions: &actions)
+        layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1120.0, availableHeight: 740.0)
+        let contentIdx = tree.findByIdentity(identity: "root/k:main-content")
+        if contentIdx < 0 {
+            print(value: "FAIL: main content is missing")
+            return false
+        }
+        let width = tree.nodes[contentIdx].paintRect.width
+        if width < (if visible { 878.0 } else { 1119.0 }) || width > (if visible { 880.0 } else { 1121.0 }) {
+            print(value: "FAIL: sidebar toggle did not resize content (\(width))")
+            return false
+        }
+        let toggleIdentity = if visible {
+            "root/k:sidebar/0/k:sidebar-toggle"
+        } else {
+            "root/k:main-content/0/k:sidebar-toggle"
+        }
+        let toggleIdx = tree.findByIdentity(identity: toggleIdentity)
+        if toggleIdx < 0 {
+            print(value: "FAIL: sidebar toggle icon button is missing")
+            return false
+        }
+        let tr = tree.nodes[toggleIdx].paintRect
+        if firstToggleX < 0.0 {
+            firstToggleX = tr.x
+        } else if tr.x < firstToggleX - 1.0 || tr.x > firstToggleX + 1.0 {
+            print(value: "FAIL: sidebar toggle button shifted horizontally (\(firstToggleX) -> \(tr.x))")
+            return false
+        }
+        let hit = hitTest(tree: tree, x: tr.x + tr.width * 0.5, y: tr.y + tr.height * 0.5)
+        if hit.actionIndex < 0 || hit.actionIndex >= actions.count {
+            print(value: "FAIL: sidebar toggle button is not clickable")
+            return false
+        }
+        let _command = update(state: &state, action: actions[hit.actionIndex], tasks: &tasks)
+        if state.page != .TextInput || state.theme != .WarmGraphite || state.draftText != "Keep this draft" || state.todos.count != todoCount {
+            print(value: "FAIL: sidebar toggle changed page, theme, or input state")
+            return false
+        }
+        pass += 1
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
-    var driver: UI.AppDriver<GalleryState, GalleryAction>
-    match UI.createAppDriver(
-        options: UI.AppOptions(
+    var window: Window
+    match openWindow(options: WindowOptions(
+        title: "UI Gallery Sidebar Test",
+        logicalWidth: 1120,
+        logicalHeight: 740,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true,
+        customTitlebar: true)) {
+        .Ok(w) => { window = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not create sidebar test window")
+            return 1
+        },
+    }
+    var tasks: AppTasks<GalleryAction> = newAppTasks(wake: window.wakeHandle())
+    let sidebarPassed = testSidebarToggle(tasks: &tasks)
+    consume tasks.shutdown()
+    consume window.close()
+    if !sidebarPassed { return 1 }
+
+    let catalog = allLucideIconEntries()
+    if catalog.count != 2557 {
+        print(value: "FAIL: expected 2557 Lucide icons, got \(catalog.count)")
+        return 1
+    }
+    let panelMatches = filterLucideIndices(entries: catalog, query: "panel-left")
+    if panelMatches.count < 3 {
+        print(value: "FAIL: expected panel-left search matches >= 3, got \(panelMatches.count)")
+        return 1
+    }
+
+    var driver: AppDriver<GalleryState, GalleryAction>
+    match createAppDriver(
+        options: AppOptions(
             title: "Joyeer UI Gallery (Smoke Test)",
             width: 1120,
             height: 740,
             hidden: true,
-            softwareAdapter: true),
+            softwareAdapter: true,
+            customTitlebar: true),
         initialState: initialGalleryState(),
         initialCommand: .Batch([
+            .Emit(.ToggleSidebar),
+            .Emit(.SelectPage(.FontIcons)),
+            .Emit(.IconSearchChanged("panel")),
+            .Emit(.IconSearchChanged("")),
             .Emit(.SelectPage(.Buttons)),
             .Emit(.ButtonClicked(label: "Smoke", delta: 3)),
             .Emit(.SelectPage(.Streaming)),
@@ -273,7 +450,7 @@ func runSmokeTest(): Int {
 
     var steps = 0
     while steps < 25 && driver.isRunning() {
-        let _ok = &driver.step(nowNs: UI.PlatformHAL.monotonicNanoseconds())
+        let _ok = &driver.step(nowNs: monotonicNanoseconds())
         steps += 1
         if !driver.needsAnimationFrame() && steps >= 2 {
             break
@@ -293,12 +470,13 @@ func main(args: [String]): Int {
         }
         i += 1
     }
-    return match UI.runApp(
-        options: UI.AppOptions(
+    return match runApp(
+        options: AppOptions(
             title: "Joyeer UI Gallery",
             width: 1160,
             height: 760,
-            clearColor: UI.colorRgb8(r: 15, g: 19, b: 28)),
+            customTitlebar: true,
+            clearColor: colorRgb8(r: 15, g: 19, b: 28)),
         initialState: initialGalleryState(),
         update: update,
         view: view) {

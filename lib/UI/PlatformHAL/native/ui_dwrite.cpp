@@ -4,12 +4,14 @@
 
 #include <dwrite.h>
 #include <dwrite_2.h>
+#include <dwrite_3.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -236,9 +238,18 @@ struct ResolvedFont {
     uint32_t primary_face_id;
 };
 
+struct CustomFontEntry {
+    std::wstring family;
+    DWRITE_FONT_WEIGHT weight;
+    DWRITE_FONT_STYLE style;
+    int32_t font_id;
+};
+
 struct JoyeerTextEngine {
     IDWriteFactory* factory = nullptr;
     IDWriteFactory2* factory2 = nullptr;
+    IDWriteFactory5* factory5 = nullptr;
+    IDWriteInMemoryFontFileLoader* memory_loader = nullptr;
     IDWriteFontCollection* system_fonts = nullptr;
     IDWriteFontFallback* system_fallback = nullptr;
     IDWriteTextAnalyzer* analyzer = nullptr;
@@ -246,14 +257,21 @@ struct JoyeerTextEngine {
     std::vector<ResolvedFont> resolved_fonts;
     std::vector<IDWriteFontFace*> faces;
     std::unordered_map<std::string, uint32_t> face_key_to_id;
+    std::vector<CustomFontEntry> custom_fonts;
+    std::vector<std::unique_ptr<std::vector<uint8_t>>> owned_font_buffers;
 
     ~JoyeerTextEngine() {
         for (IDWriteFontFace* face : faces) {
             if (face) face->Release();
         }
+        if (memory_loader) {
+            if (factory) factory->UnregisterFontFileLoader(memory_loader);
+            memory_loader->Release();
+        }
         if (analyzer) analyzer->Release();
         if (system_fallback) system_fallback->Release();
         if (system_fonts) system_fonts->Release();
+        if (factory5) factory5->Release();
         if (factory2) factory2->Release();
         if (factory) factory->Release();
     }
@@ -575,6 +593,17 @@ int64_t joyeer_ui_text_create(void) {
         eng->factory2->GetSystemFontFallback(&eng->system_fallback);
     }
 
+    // Query IDWriteFactory5 for in-memory .ttf/.otf font loading (Windows 10 1703+).
+    if (SUCCEEDED(eng->factory->QueryInterface(
+            __uuidof(IDWriteFactory5), reinterpret_cast<void**>(&eng->factory5))) && eng->factory5) {
+        if (SUCCEEDED(eng->factory5->CreateInMemoryFontFileLoader(&eng->memory_loader)) && eng->memory_loader) {
+            if (FAILED(eng->factory->RegisterFontFileLoader(eng->memory_loader))) {
+                eng->memory_loader->Release();
+                eng->memory_loader = nullptr;
+            }
+        }
+    }
+
     hr = eng->factory->GetSystemFontCollection(&eng->system_fonts, FALSE);
     if (FAILED(hr) || !eng->system_fonts) {
         delete eng;
@@ -648,6 +677,28 @@ int32_t joyeer_ui_text_resolve_font(
     DWRITE_FONT_WEIGHT dwrite_weight = clamp_weight(weight);
     DWRITE_FONT_STYLE dwrite_style = map_style(style);
 
+    if (!req_family.empty()) {
+        int32_t best_id = 0;
+        uint32_t best_score = 0xFFFFFFFFu;
+        for (const CustomFontEntry& entry : eng->custom_fonts) {
+            if (entry.family == req_family) {
+                uint32_t ew = static_cast<uint32_t>(entry.weight);
+                uint32_t rw = static_cast<uint32_t>(dwrite_weight);
+                uint32_t wdiff = (ew > rw) ? (ew - rw) : (rw - ew);
+                uint32_t sdiff = (entry.style == dwrite_style) ? 0u : 10000u;
+                uint32_t score = sdiff + wdiff;
+                if (score < best_score) {
+                    best_score = score;
+                    best_id = entry.font_id;
+                }
+            }
+        }
+        if (best_id > 0) {
+            ReleaseSRWLockExclusive(&g_text_lock);
+            return best_id;
+        }
+    }
+
     std::wstring resolved_family;
     IDWriteFontFace* face = eng->find_matching_face(req_family, dwrite_weight, dwrite_style, resolved_family);
     if (!face) {
@@ -680,6 +731,177 @@ int32_t joyeer_ui_text_resolve_font(
     int32_t font_id = static_cast<int32_t>(eng->resolved_fonts.size());
     ReleaseSRWLockExclusive(&g_text_lock);
     return font_id;
+}
+
+static int32_t dwrite_register_custom_font_file_locked(
+    JoyeerTextEngine* eng,
+    IDWriteFontFile* font_file,
+    const std::wstring& family_name,
+    DWRITE_FONT_WEIGHT dwrite_weight,
+    DWRITE_FONT_STYLE dwrite_style) {
+    BOOL is_supported = FALSE;
+    DWRITE_FONT_FILE_TYPE file_type = DWRITE_FONT_FILE_TYPE_UNKNOWN;
+    DWRITE_FONT_FACE_TYPE face_type = DWRITE_FONT_FACE_TYPE_UNKNOWN;
+    UINT32 num_faces = 0;
+    HRESULT hr = font_file->Analyze(&is_supported, &file_type, &face_type, &num_faces);
+    if (FAILED(hr) || !is_supported || num_faces == 0) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    IDWriteFontFace* face = nullptr;
+    hr = eng->factory->CreateFontFace(
+        face_type, 1, &font_file, 0, DWRITE_FONT_SIMULATIONS_NONE, &face);
+    if (FAILED(hr) || !face) {
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    uint32_t face_id = eng->register_face(face);
+    face->Release();
+    if (face_id == 0) {
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    int32_t font_id = 0;
+    for (size_t i = 0; i < eng->resolved_fonts.size(); ++i) {
+        const ResolvedFont& rf = eng->resolved_fonts[i];
+        if (rf.primary_face_id == face_id && rf.weight == dwrite_weight &&
+            rf.style == dwrite_style && rf.family == family_name) {
+            font_id = static_cast<int32_t>(i + 1);
+            break;
+        }
+    }
+    if (font_id == 0) {
+        eng->resolved_fonts.push_back(ResolvedFont{
+            family_name,
+            dwrite_weight,
+            dwrite_style,
+            face_id,
+        });
+        font_id = static_cast<int32_t>(eng->resolved_fonts.size());
+    }
+
+    if (!family_name.empty()) {
+        bool updated = false;
+        for (CustomFontEntry& e : eng->custom_fonts) {
+            if (e.family == family_name && e.weight == dwrite_weight && e.style == dwrite_style) {
+                e.font_id = font_id;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            eng->custom_fonts.push_back(CustomFontEntry{
+                family_name,
+                dwrite_weight,
+                dwrite_style,
+                font_id,
+            });
+        }
+    }
+    return font_id;
+}
+
+int32_t joyeer_ui_text_load_font_bytes(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* font_bytes, int64_t font_len,
+    uint32_t weight, uint32_t style) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8) ||
+        !font_bytes || font_len <= 0 || font_len > (64ll * 1024ll * 1024ll)) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (style != JOYEER_UI_FONT_STYLE_NORMAL && style != JOYEER_UI_FONT_STYLE_ITALIC) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    AcquireSRWLockExclusive(&g_text_lock);
+    JoyeerTextEngine* eng = lookup_engine_locked(engine);
+    if (!eng) {
+        ReleaseSRWLockExclusive(&g_text_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    if (!eng->memory_loader) {
+        ReleaseSRWLockExclusive(&g_text_lock);
+        return JOYEER_UI_ERR_UNSUPPORTED;
+    }
+
+    auto owned = std::make_unique<std::vector<uint8_t>>(
+        font_bytes, font_bytes + static_cast<size_t>(font_len));
+    IDWriteFontFile* font_file = nullptr;
+    HRESULT hr = eng->memory_loader->CreateInMemoryFontFileReference(
+        eng->factory,
+        owned->data(),
+        static_cast<UINT32>(owned->size()),
+        nullptr,
+        &font_file);
+    if (FAILED(hr) || !font_file) {
+        ReleaseSRWLockExclusive(&g_text_lock);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    std::wstring fam = (family_len > 0) ? utf8_to_wstring(family_utf8, family_len) : std::wstring();
+    int32_t res = dwrite_register_custom_font_file_locked(
+        eng, font_file, fam, clamp_weight(weight), map_style(style));
+    font_file->Release();
+    if (res > 0) {
+        eng->owned_font_buffers.push_back(std::move(owned));
+    }
+    ReleaseSRWLockExclusive(&g_text_lock);
+    return res;
+}
+
+int32_t joyeer_ui_text_load_font_file(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len,
+    const uint8_t* path_utf8, int64_t path_len,
+    uint32_t weight, uint32_t style) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8) ||
+        !path_utf8 || path_len <= 0 || path_len > 4096) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (style != JOYEER_UI_FONT_STYLE_NORMAL && style != JOYEER_UI_FONT_STYLE_ITALIC) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+
+    std::wstring wpath = utf8_to_wstring(path_utf8, path_len);
+    if (wpath.empty()) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    AcquireSRWLockExclusive(&g_text_lock);
+    JoyeerTextEngine* eng = lookup_engine_locked(engine);
+    if (!eng) {
+        ReleaseSRWLockExclusive(&g_text_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+
+    IDWriteFontFile* font_file = nullptr;
+    HRESULT hr = eng->factory->CreateFontFileReference(wpath.c_str(), nullptr, &font_file);
+    if (FAILED(hr) || !font_file) {
+        ReleaseSRWLockExclusive(&g_text_lock);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    std::wstring fam = (family_len > 0) ? utf8_to_wstring(family_utf8, family_len) : std::wstring();
+    int32_t res = dwrite_register_custom_font_file_locked(
+        eng, font_file, fam, clamp_weight(weight), map_style(style));
+    font_file->Release();
+    ReleaseSRWLockExclusive(&g_text_lock);
+    return res;
+}
+
+int32_t joyeer_ui_text_load_builtin_lucide(
+    int64_t engine,
+    const uint8_t* family_utf8, int64_t family_len) {
+    if (family_len < 0 || (family_len > 0 && !family_utf8)) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    const uint8_t* fam = (family_len > 0) ? family_utf8 : reinterpret_cast<const uint8_t*>("lucide");
+    int64_t fam_len = (family_len > 0) ? family_len : 6;
+    return joyeer_ui_text_load_font_bytes(
+        engine,
+        fam, fam_len,
+        joyeer_ui_embedded_lucide_ttf,
+        joyeer_ui_embedded_lucide_ttf_len,
+        400u,
+        JOYEER_UI_FONT_STYLE_NORMAL);
 }
 
 int32_t joyeer_ui_text_shape_line(

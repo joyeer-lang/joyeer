@@ -591,6 +591,38 @@ int32_t joyeer_ui_window_safe_area(int64_t window, uint8_t* out_insets_16b) {
     return JOYEER_UI_OK;
 }
 
+int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    memset(out_insets_12b, 0, JOYEER_UI_TITLEBAR_INSETS_BYTES);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b) {
+    if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    pthread_mutex_lock(&g_ios_lock);
+    JoyeerUiAppleWindow* win = ios_lookup_locked(window);
+    pthread_mutex_unlock(&g_ios_lock);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    memset(out_insets_12b, 0, JOYEER_UI_TITLEBAR_INSETS_BYTES);
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_begin_drag(int64_t window) {
+    pthread_mutex_lock(&g_ios_lock);
+    JoyeerUiAppleWindow* win = ios_lookup_locked(window);
+    pthread_mutex_unlock(&g_ios_lock);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_toggle_maximize(int64_t window) {
+    pthread_mutex_lock(&g_ios_lock);
+    JoyeerUiAppleWindow* win = ios_lookup_locked(window);
+    pthread_mutex_unlock(&g_ios_lock);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    return JOYEER_UI_OK;
+}
+
 int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms) {
     pthread_mutex_lock(&g_ios_lock);
     JoyeerUiAppleWindow* win = ios_lookup_locked(window);

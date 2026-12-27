@@ -1,0 +1,136 @@
+// Built-in Lucide icon catalog (lucide-font 1.96.0) and general icon-font primitives.
+
+public enum LucideIcon {
+    PanelLeft,
+    PanelLeftClose,
+    PanelLeftOpen,
+    Search,
+    Plus,
+    Minus,
+    ChevronLeft,
+    ChevronRight,
+    ChevronDown,
+    ChevronUp,
+    Terminal,
+    GitBranch,
+    FileCode,
+    FileText,
+    Folder,
+    Check,
+    X,
+    Copy,
+    Send,
+    Sparkles,
+    Settings,
+    Trash2,
+    RefreshCw,
+    Sun,
+    Moon,
+    Play,
+    Square,
+    SlidersHorizontal,
+    Layers,
+    LayoutGrid,
+    Type,
+    Palette,
+    ListTodo,
+    Radio,
+    Home,
+    ArrowLeft,
+    ArrowRight,
+    Menu,
+    Code,
+    Diff,
+    MessageSquare,
+}
+
+extension LucideIcon: Equatable {}
+
+public func lucideCodepoint(icon: LucideIcon): UInt32 {
+    return match icon {
+        .PanelLeft => 0xe12a,
+        .PanelLeftClose => 0xe21c,
+        .PanelLeftOpen => 0xe21d,
+        .Search => 0xe151,
+        .Plus => 0xe13d,
+        .Minus => 0xe11c,
+        .ChevronLeft => 0xe06e,
+        .ChevronRight => 0xe06f,
+        .ChevronDown => 0xe06d,
+        .ChevronUp => 0xe070,
+        .Terminal => 0xe181,
+        .GitBranch => 0xe0e2,
+        .FileCode => 0xe0c3,
+        .FileText => 0xe0cc,
+        .Folder => 0xe0d7,
+        .Check => 0xe06c,
+        .X => 0xe1b2,
+        .Copy => 0xe09e,
+        .Send => 0xe152,
+        .Sparkles => 0xe412,
+        .Settings => 0xe154,
+        .Trash2 => 0xe18e,
+        .RefreshCw => 0xe145,
+        .Sun => 0xe178,
+        .Moon => 0xe11e,
+        .Play => 0xe13c,
+        .Square => 0xe167,
+        .SlidersHorizontal => 0xe29a,
+        .Layers => 0xe529,
+        .LayoutGrid => 0xe0ff,
+        .Type => 0xe198,
+        .Palette => 0xe1dd,
+        .ListTodo => 0xe4c3,
+        .Radio => 0xe142,
+        .Home => 0xe0f5,
+        .ArrowLeft => 0xe048,
+        .ArrowRight => 0xe049,
+        .Menu => 0xe115,
+        .Code => 0xe093,
+        .Diff => 0xe30c,
+        .MessageSquare => 0xe117,
+    }
+}
+
+// Renders a monochrome glyph from any loaded custom icon `.ttf` font registered under `fontFamily`.
+public func GlyphIcon<A: Copyable>(
+    fontFamily: String,
+    codepoint: UInt32,
+    size: Float = 16.0,
+    color: Color = colorRgb8(r: 203, g: 213, b: 225),
+    styles: [Style] = [],
+    key: String? = nil): Element<A> {
+    var combined: [Style] = [
+        .Width(.Px(size)),
+        .Height(.Px(size)),
+        .FontFamily(.Custom(fontFamily)),
+        .FontSize(size),
+        .Color(color),
+    ]
+    var i = 0
+    while i < styles.count {
+        &combined.append(element: styles[i])
+        i += 1
+    }
+    return Text(
+        value: codepointToUtf8(codepoint: codepoint),
+        styles: combined,
+        selectable: false,
+        key: key)
+}
+
+// Renders a monochrome icon from the built-in Lucide icon font.
+public func Icon<A: Copyable>(
+    name: LucideIcon,
+    size: Float = 16.0,
+    color: Color = colorRgb8(r: 203, g: 213, b: 225),
+    styles: [Style] = [],
+    key: String? = nil): Element<A> {
+    return GlyphIcon(
+        fontFamily: builtinLucideFamily,
+        codepoint: lucideCodepoint(icon: name),
+        size: size,
+        color: color,
+        styles: styles,
+        key: key)
+}

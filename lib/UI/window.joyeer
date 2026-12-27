@@ -25,6 +25,7 @@ public struct WindowOptions {
     public let resizable: Bool
     public let hidden: Bool
     public let softwareAdapter: Bool
+    public let customTitlebar: Bool = false
 }
 
 public func defaultWindowOptions(title: String, width: Int32, height: Int32): WindowOptions {
@@ -34,7 +35,19 @@ public func defaultWindowOptions(title: String, width: Int32, height: Int32): Wi
         logicalHeight: height,
         resizable: true,
         hidden: false,
-        softwareAdapter: false)
+        softwareAdapter: false,
+        customTitlebar: false)
+}
+
+public struct TitlebarInsets {
+    public let height: Float
+    public let left: Float
+    public let right: Float
+}
+
+public func defaultTitlebarInsets(): TitlebarInsets {
+    let insets = UI.PlatformHAL.halDefaultTitlebarInsets()
+    return TitlebarInsets(height: insets.height, left: insets.left, right: insets.right)
 }
 
 public struct WindowMetrics {
@@ -241,6 +254,30 @@ public struct Window {
         }
     }
 
+    public func titlebarInsets(): Result<TitlebarInsets, WindowError> {
+        return match self.native.titlebarInsets() {
+            .Ok(insets) => .Ok(TitlebarInsets(
+                height: insets.height,
+                left: insets.left,
+                right: insets.right)),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func beginDrag(): Result<Void, WindowError> {
+        return match self.native.beginDrag() {
+            .Ok(()) => .Ok(()),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func toggleMaximize(): Result<Void, WindowError> {
+        return match self.native.toggleMaximize() {
+            .Ok(()) => .Ok(()),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
     public func waitEvents(timeoutMs: Int32): Result<Bool, WindowError> {
         return match self.native.waitEvents(timeoutMs: timeoutMs) {
             .Ok(ready) => .Ok(ready),
@@ -308,6 +345,7 @@ public func openWindow(options: WindowOptions): Result<Window, WindowError> {
     if options.resizable { flags = flags | UI.PlatformHAL.windowFlagResizable }
     if options.hidden { flags = flags | UI.PlatformHAL.windowFlagHidden }
     if options.softwareAdapter { flags = flags | UI.PlatformHAL.windowFlagSoftwareAdapter }
+    if options.customTitlebar { flags = flags | UI.PlatformHAL.windowFlagCustomTitlebar }
     return match UI.PlatformHAL.createNativeWindow(
         title: options.title,
         logicalWidth: options.logicalWidth,
