@@ -563,6 +563,16 @@ func testReconcileMemoAndHitTest(): Result<Void, String> {
     }
     checkNear(actual: tree.nodes[hitTop.nodeIndex].hoverProgress, expected: 1.0, label: "hover@170ms")?
 
+    // Reconciling while hovered persists hoverProgress=1.0; after hovering away and fading back
+    // to 0.0, a subsequent reconcile must not resurrect the stale hoverProgress=1.0.
+    UI.reconcile(tree: &tree, root: overlapView, actions: &actions)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 400.0, availableHeight: 300.0)
+    let _leave = UI.updateHover(tree: &tree, x: 350.0, y: 250.0)
+    let _fade = UI.stepTransitions(tree: &tree, dtMs: 200.0)
+    checkNear(actual: tree.nodes[hitTop.nodeIndex].hoverProgress, expected: 0.0, label: "hover@after-leave")?
+    UI.reconcile(tree: &tree, root: overlapView, actions: &actions)
+    checkNear(actual: tree.nodes[hitTop.nodeIndex].hoverProgress, expected: 0.0, label: "hover@after-reconcile")?
+
     // 3. Keyed ScrollView reconciliation preserves scrollOffsetY across sibling reorder, and clips hit tests.
     let scrollList: UI.Element<M2TestAction> = UI.View(
         styles: [.Width(.Px(300.0)), .Height(.Px(120.0))],
