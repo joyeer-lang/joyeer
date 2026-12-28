@@ -1,0 +1,61 @@
+protocol Measurable {
+    func measure(): Int
+}
+
+struct Panel {
+    let title: String
+    let width: Int = 100
+}
+
+extension Panel: Equatable {}
+
+enum Shape {
+    Box(width: Int, height: Int),
+    Line(Int),
+}
+
+extension Shape: Measurable {
+    func measure(): Int {
+        return match self {
+            .Box(width: w, height: h) => w * h,
+            .Line(len) => len,
+        }
+    }
+}
+
+func totalMeasure<T: Measurable>(items: [T]): Int {
+    var sum = 0
+    var i = 0
+    while i < items.count {
+        sum += items[i].measure()
+        i += 1
+    }
+    return sum
+}
+
+func collectTags(prefix: String = "tag", @collect extra: [String] = []): [String] {
+    var out = [prefix]
+    for item in extra {
+        &out.append(element: item)
+    }
+    return out
+}
+
+func main() {
+    let a = Panel(title: "main")
+    let b = Panel(title: "main", width: 100)
+    print(value: a == b)
+
+    let shapes: [Shape] = [.Box(width: 3, height: 4), .Line(5)]
+    print(value: totalMeasure(items: shapes))
+
+    let tags = collectTags(prefix: "ok") {
+        for i in 1...2 {
+            "step-\(i)"
+        }
+    }
+    print(value: "\(tags[0]):\(tags[1]),\(tags[2])")
+
+    let clamped: UInt8 = (300 as? UInt8) ?? 255
+    print(value: clamped as Int)
+}

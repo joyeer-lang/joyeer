@@ -28,6 +28,186 @@ func containsSubstring(haystack: String, needle: String): Bool {
     return false
 }
 
+// Minimal SHA-1 (RFC 3174) for RFC 6455 Sec-WebSocket-Accept handshake verification.
+func sha1RotL(word: UInt32, bits: Int): UInt32 {
+    return (word << bits) | (word >> (32 - bits))
+}
+
+func sha1Bytes(input: [UInt8]): [UInt8] {
+    var msg: [UInt8] = []
+    var i = 0
+    while i < input.count {
+        &msg.append(element: input[i])
+        i += 1
+    }
+    let bitLen: UInt64 = (input.count as UInt64) * 8
+    &msg.append(element: 0x80)
+    while (msg.count % 64) != 56 {
+        &msg.append(element: 0)
+    }
+    var shift = 56
+    while shift >= 0 {
+        &msg.append(element: ((bitLen >> shift) & 0xFF) as UInt8)
+        shift -= 8
+    }
+
+    var h0: UInt32 = 0x67452301
+    var h1: UInt32 = 0xEFCDAB89
+    var h2: UInt32 = 0x98BADCFE
+    var h3: UInt32 = 0x10325476
+    var h4: UInt32 = 0xC3D2E1F0
+
+    var offset = 0
+    while offset < msg.count {
+        var w: [UInt32] = []
+        var j = 0
+        while j < 16 {
+            let at = offset + j * 4
+            let word = ((msg[at] as UInt32) << 24) |
+                       ((msg[at + 1] as UInt32) << 16) |
+                       ((msg[at + 2] as UInt32) << 8) |
+                       (msg[at + 3] as UInt32)
+            &w.append(element: word)
+            j += 1
+        }
+        while j < 80 {
+            let x = w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16]
+            &w.append(element: sha1RotL(word: x, bits: 1))
+            j += 1
+        }
+
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+        var e = h4
+        var t = 0
+        while t < 80 {
+            var f: UInt32 = 0
+            var k: UInt32 = 0
+            if t < 20 {
+                f = (b & c) | ((~b) & d)
+                k = 0x5A827999
+            } else if t < 40 {
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            } else if t < 60 {
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            } else {
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            }
+            let temp = sha1RotL(word: a, bits: 5) + f + e + k + w[t]
+            e = d
+            d = c
+            c = sha1RotL(word: b, bits: 30)
+            b = a
+            a = temp
+            t += 1
+        }
+
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+        h4 = h4 + e
+        offset += 64
+    }
+
+    let words = [h0, h1, h2, h3, h4]
+    var digest: [UInt8] = []
+    var wi = 0
+    while wi < 5 {
+        let word = words[wi]
+        &digest.append(element: ((word >> 24) & 0xFF) as UInt8)
+        &digest.append(element: ((word >> 16) & 0xFF) as UInt8)
+        &digest.append(element: ((word >> 8) & 0xFF) as UInt8)
+        &digest.append(element: (word & 0xFF) as UInt8)
+        wi += 1
+    }
+    return digest
+}
+
+func extractHeaderValue(request: String, headerPrefix: String): String {
+    if headerPrefix.count > request.count { return "" }
+    var i = 0
+    while i <= request.count - headerPrefix.count {
+        var matched = true
+        var j = 0
+        while j < headerPrefix.count {
+            if request[i + j] != headerPrefix[j] {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched {
+            var valStart = i + headerPrefix.count
+            while valStart < request.count && request[valStart] == b' ' {
+                valStart += 1
+            }
+            var valEnd = valStart
+            while valEnd < request.count && request[valEnd] != b'\r' && request[valEnd] != b'\n' {
+                valEnd += 1
+            }
+            return substring(text: request, start: valStart, end: valEnd)
+        }
+        i += 1
+    }
+    return ""
+}
+
+func rawBytesToString(bytes: [UInt8]): String {
+    var out = ""
+    var i = 0
+    while i < bytes.count {
+        out = out + byteToString(value: bytes[i])
+        i += 1
+    }
+    return out
+}
+
+func makeUnmaskedWsFrame(opcode: UInt8, payload: [UInt8]): String {
+    var frame: [UInt8] = [0x80 | (opcode & 0x0F), (payload.count & 0x7F) as UInt8]
+    var i = 0
+    while i < payload.count {
+        &frame.append(element: payload[i])
+        i += 1
+    }
+    return rawBytesToString(bytes: frame)
+}
+
+func readExactBytes(connection: TcpConnection, buffer: inout [UInt8], needed: Int): Bool {
+    var attempts = 0
+    while buffer.count < needed && attempts < 32 {
+        match tcpReceive(connection: connection, maximumBytes: 4096, timeoutMillis: 2000) {
+            .Ok(chunk) => {
+                if chunk.count == 0 { return false }
+                let bytes = chunk.utf8()
+                var i = 0
+                while i < bytes.count {
+                    &buffer.append(element: bytes[i])
+                    i += 1
+                }
+            },
+            .Err(_) => { return false },
+        }
+        attempts += 1
+    }
+    return buffer.count >= needed
+}
+
+func dropFrontBytes(buffer: inout [UInt8], count: Int): Void {
+    var rest: [UInt8] = []
+    var i = count
+    while i < buffer.count {
+        &rest.append(element: buffer[i])
+        i += 1
+    }
+    &buffer = rest
+}
+
 func readRequestHeadAndBody(connection: TcpConnection, expectedBodyFragment: String): String {
     var received = ""
     var attempts = 0
@@ -88,11 +268,100 @@ func handleSecondRequest(listener: TcpListener): Bool {
     }
 }
 
+func handleWsRejectRequest(listener: TcpListener): Bool {
+    return match tcpAccept(listener: listener, timeoutMillis: 5000) {
+        .Ok(conn) => {
+            let req = readRequestHeadAndBody(connection: conn, expectedBodyFragment: "")
+            let reqOk = containsSubstring(haystack: req, needle: "GET /ws-deny HTTP/1.")
+            let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            let sent = match tcpSend(connection: conn, contents: resp) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
+            tcpCloseConnection(connection: consume conn)
+            return reqOk && sent
+        },
+        .Err(_) => false,
+    }
+}
+
+func handleWsEchoSession(listener: TcpListener): Bool {
+    return match tcpAccept(listener: listener, timeoutMillis: 5000) {
+        .Ok(conn) => {
+            let req = readRequestHeadAndBody(connection: conn, expectedBodyFragment: "")
+            let key = extractHeaderValue(request: req, headerPrefix: "Sec-WebSocket-Key:")
+            if key.count == 0 {
+                tcpCloseConnection(connection: consume conn)
+                return false
+            }
+            let accept = encodeBase64(bytes: sha1Bytes(input: (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8()))
+            let upgradeResp = "HTTP/1.1 101 Switching Protocols\r\n" +
+                "Upgrade: websocket\r\n" +
+                "Connection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+            match tcpSend(connection: conn, contents: upgradeResp) {
+                .Ok(_) => {},
+                .Err(_) => {
+                    tcpCloseConnection(connection: consume conn)
+                    return false
+                },
+            }
+
+            var buf: [UInt8] = []
+            var echoed = 0
+            var closedCleanly = false
+            while echoed < 5 {
+                if !readExactBytes(connection: conn, buffer: &buf, needed: 2) {
+                    break
+                }
+                let opcode: UInt8 = buf[0] & 0x0F
+                let masked = (buf[1] & 0x80) != 0
+                let payloadLen = byteToInt(value: buf[1] & 0x7F)
+                let maskOffset = 2
+                let headerLen = if masked { 6 } else { 2 }
+                let totalLen = headerLen + payloadLen
+                if !readExactBytes(connection: conn, buffer: &buf, needed: totalLen) {
+                    break
+                }
+                var payload: [UInt8] = []
+                var pi = 0
+                while pi < payloadLen {
+                    var b = buf[headerLen + pi]
+                    if masked {
+                        b = b ^ buf[maskOffset + (pi % 4)]
+                    }
+                    &payload.append(element: b)
+                    pi += 1
+                }
+                dropFrontBytes(buffer: &buf, count: totalLen)
+
+                if opcode == 8 {
+                    let closeReply = makeUnmaskedWsFrame(opcode: 8, payload: [0x03, 0xE8])
+                    let _s = tcpSend(connection: conn, contents: closeReply)
+                    closedCleanly = true
+                    break
+                }
+                let reply = makeUnmaskedWsFrame(opcode: opcode, payload: payload)
+                match tcpSend(connection: conn, contents: reply) {
+                    .Ok(_) => { echoed += 1 },
+                    .Err(_) => { break },
+                }
+            }
+
+            tcpCloseConnection(connection: consume conn)
+            return echoed == 3 && closedCleanly
+        },
+        .Err(_) => false,
+    }
+}
+
 func serveLoopbackRequests(listener: consuming TcpListener): Bool {
     let ok1 = handleFirstRequest(listener: listener)
     let ok2 = handleSecondRequest(listener: listener)
+    let ok3 = handleWsRejectRequest(listener: listener)
+    let ok4 = handleWsEchoSession(listener: listener)
     tcpCloseListener(listener: consume listener)
-    return ok1 && ok2
+    return ok1 && ok2 && ok3 && ok4
 }
 
 func isErrResponse(r: Result<HttpResponse, String>): Bool {
@@ -103,6 +372,13 @@ func isErrResponse(r: Result<HttpResponse, String>): Bool {
 }
 
 func isErrStream(r: Result<HttpLineStream, String>): Bool {
+    return match r {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+func isErrWebSocket(r: Result<WebSocket, String>): Bool {
     return match r {
         .Ok(_) => false,
         .Err(_) => true,
@@ -182,6 +458,79 @@ func runWindowsLoopbackTests(): Int {
             }
             subFailures = subFailures + check(name: "loopback GET incremental SSE stream", ok: streamOk)
 
+            // WebSocket upgrade rejection reports HTTP status code.
+            let denyRes = openWebSocket(
+                useTls: false,
+                host: "127.0.0.1",
+                port: port,
+                path: "/ws-deny",
+                timeoutMs: 5000
+            )
+            let denyOk = match consume denyRes {
+                .Ok(_) => false,
+                .Err(err) => containsSubstring(haystack: err, needle: "HTTP 403"),
+            }
+            subFailures = subFailures + check(name: "loopback WebSocket upgrade rejection reports HTTP 403", ok: denyOk)
+
+            // Full RFC 6455 loopback WebSocket echo (text, empty text, binary, reason validation, close with empty reason).
+            let wsRes = openWebSocket(
+                useTls: false,
+                host: "127.0.0.1",
+                port: port,
+                path: "/ws-echo",
+                timeoutMs: 5000
+            )
+            let wsOk = match consume wsRes {
+                .Ok(opened) => {
+                    var ws = consume opened
+                    let sender = ws.sender()
+                    let okText = match sender.sendText(text: "hello ws") {
+                        .Ok(()) => match ws.receive() {
+                            .Ok(.Text(s)) => s == "hello ws",
+                            _ => false,
+                        },
+                        .Err(_) => false,
+                    }
+                    let okEmpty = match sender.sendText(text: "") {
+                        .Ok(()) => match ws.receive() {
+                            .Ok(.Text(s)) => s == "",
+                            _ => false,
+                        },
+                        .Err(_) => false,
+                    }
+                    let okBin = match sender.sendBinary(bytes: [0x01, 0x02, 0xFE]) {
+                        .Ok(()) => match ws.receive() {
+                            .Ok(.Binary(b)) => b.count == 3 && b[0] == 0x01 && b[1] == 0x02 && b[2] == 0xFE,
+                            _ => false,
+                        },
+                        .Err(_) => false,
+                    }
+                    var longReason = ""
+                    var ri = 0
+                    while ri < 124 {
+                        longReason = longReason + "a"
+                        ri += 1
+                    }
+                    let okRejectLongReason = match sender.shutdown(status: 1000, reason: longReason) {
+                        .Ok(()) => false,
+                        .Err(_) => true,
+                    }
+                    let okClose = match &ws.close(status: 1000, reason: "") {
+                        .Ok(()) => true,
+                        .Err(err) => {
+                            print(value: "WS close error: " + err)
+                            false
+                        },
+                    }
+                    okText && okEmpty && okBin && okRejectLongReason && okClose
+                },
+                .Err(err) => {
+                    print(value: "WS open error: " + err)
+                    false
+                },
+            }
+            subFailures = subFailures + check(name: "loopback WebSocket text/empty/binary/close", ok: wsOk)
+
             let serverOk = consume server.join()
             subFailures = subFailures + check(name: "loopback server received expected requests", ok: serverOk)
             return subFailures
@@ -196,7 +545,7 @@ func runWindowsLoopbackTests(): Int {
 func main(args: [String]): Int {
     var failures = 0
 
-    // Portable argument validation checks.
+    // Portable HTTP argument validation checks.
     failures = failures + check(name: "rejects empty method",
         ok: isErrResponse(r: httpRequest(method: "", useTls: false, host: "127.0.0.1", port: 80, path: "/")))
     failures = failures + check(name: "rejects empty host",
@@ -210,7 +559,19 @@ func main(args: [String]): Int {
     failures = failures + check(name: "rejects non-positive timeout",
         ok: isErrStream(r: openHttpStream(method: "GET", useTls: false, host: "127.0.0.1", port: 80, path: "/", timeoutMs: 0)))
 
-    // Native loopback HTTP + SSE end-to-end test on Windows (WinHTTP).
+    // Portable WebSocket argument validation checks.
+    failures = failures + check(name: "ws rejects empty host",
+        ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "", port: 80, path: "/ws")))
+    failures = failures + check(name: "ws rejects empty path",
+        ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "127.0.0.1", port: 80, path: "")))
+    failures = failures + check(name: "ws rejects port zero",
+        ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "127.0.0.1", port: 0, path: "/ws")))
+    failures = failures + check(name: "ws rejects port > 65535",
+        ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "127.0.0.1", port: 65536, path: "/ws")))
+    failures = failures + check(name: "ws rejects non-positive timeout",
+        ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "127.0.0.1", port: 80, path: "/ws", timeoutMs: 0)))
+
+    // Native loopback HTTP + SSE + WebSocket end-to-end test on Windows (WinHTTP).
     if isWindows() {
         failures = failures + runWindowsLoopbackTests()
     }

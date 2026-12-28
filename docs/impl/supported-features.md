@@ -85,7 +85,7 @@ paths containing spaces are supported and require appropriate CLI quoting.
 | Compiler output | Frontend validation, textual LLVM IR, native executables, optimization flags, debug information, and native debug artifacts |
 | Internal C bindings | Explicitly authorized scalar and by-value `@c_struct()` imports/exports/callbacks/indirect calls (`@c_extern`, `@c_export`, `@c_data`, `@c_callback()`, `@c_struct()`, `@c_indirect()`), restricted borrowed/initializing buffer imports, bare `[UInt8]` data pointers (`pointer:`, borrowed or `inout`), runtime-only memory intrinsics, scalar/`@c_struct()`/`Void`/`Never` results, runtime-object output, Darwin `--link-framework`, and [native link inputs by file or logical name](c-interop.md#3-static-and-dynamic-providers) |
 | System library (Joyeer) | `import System` provides target-platform detection with `isWindows()` (§18.1), explicit-syntax lexical path helpers, §18.2 filesystem operations, legacy `readFile`, `runProcess` (§18.3), `writeStderr` (§18.4), and `readStdinLine` (§18.5). The platform variants use Win32, Linux system calls, or macOS libSystem. Standard input and error use the runtime's streams; macOS file I/O uses descriptors and awaits native acceptance. See [host-operation validation](#host-operation-validation) |
-| Platform selection | `@platform(windows, linux, macos, posix)` (one or more names) on top-level functions ([§11.5](../../specs/11-annotations.md#115-platform)). The selected variant is kept and the others are removed before name resolution; the target is the host. `CompileOptions.targetPlatform` can name another, but only for `validate` output (`driver.unsupported-target-platform` otherwise); there is no command-line option. Dropped variants must parse and keep valid annotations but are not resolved or type-checked; a failed selection reports only `platform.*` diagnostics |
+| Platform selection | `@platform(windows, linux, macos, ios, darwin, posix)` (one or more names) on top-level functions ([§11.5](../../specs/11-annotations.md#115-platform)). The selected variant is kept and the others are removed before name resolution; the target defaults to the host (or `--target`). Dropped variants must parse and keep valid annotations but are not resolved or type-checked; a failed selection reports only `platform.*` diagnostics |
 | Top-level constants | Top-level `let` with an explicit type and a compile-time initializer: `Bool`, numbers, `String`, and nested arrays of those, up to 1 MiB of data per constant; `public` constants work across modules. Overflow and other evaluation errors are compile-time errors (`ir-lowering.invalid-constant`). Structs, enums, dictionaries and function calls are not supported |
 | Optional Compression library | Separately built miniz-backed classic ZIP creation, listing, and bounded in-memory extraction; see [Compression](compression.md) |
 
@@ -225,10 +225,13 @@ See [fern](fern.md) for current contracts and parser limits.
 
 - Generic methods (method-level type parameters), conditional conformance, `where` clauses, traits/interfaces,
   classes, closures, or asynchronous/concurrent functions.
-- Networking beyond synchronous IPv4 TCP: UDP, IPv6, host names, an exposed
-  nonblocking socket mode, TLS, and dynamic readiness sets. The provisional
+- Networking beyond synchronous IPv4 TCP/UDP: IPv6, multicast/broadcast, DNS
+  host names in `System` sockets, an exposed nonblocking socket mode, raw TLS
+  in `System`, and dynamic readiness sets. The provisional
   [TCP API](../../specs/18-host.md#186-tcp-networking) includes a read queue
-  for a fixed set of owned connections.
+  for a fixed set of owned connections, and the provisional
+  [UDP API](../../specs/18-host.md#1810-udp-networking) provides unconnected
+  IPv4 datagrams.
 - User-defined `init` bodies, `deinit` on an `enum` or extension, explicit copy
   initializers, or user-defined accessors.
 - Implicit-`self` field access (write `self.count`, not `count`), extensions of

@@ -48,6 +48,11 @@ if(BUILD_TESTING)
         "2\n" "${joyeer_skill_examples}")
     joyeer_add_skill_example(ReadFileMissing read-file
         "read failed\n" "${joyeer_skill_output}/missing-input")
+    joyeer_add_skill_example(ModernFeatures modern-features
+        "true\n17\nok:step-1,step-2\n255\n" "${joyeer_skill_examples}")
+    joyeer_add_skill_example(FoundationJson foundation-json
+        "{\"lang\":\"Joyeer\",\"v\":1}\nSm95\n3\nba7816bf8f01cfea\nping\ndone\n"
+        "${joyeer_skill_examples}")
 endif()
 
 if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
@@ -105,6 +110,9 @@ if(BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
     endif()
     if(JOYEER_BUILD_UI)
         add_subdirectory(lib/UI)
+    endif()
+    if(JOYEER_BUILD_AUDIO)
+        add_subdirectory(lib/Audio)
     endif()
 endif()
 

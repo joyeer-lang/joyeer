@@ -3,7 +3,14 @@ schema-version = 1
 [module]
 name = "Http"
 kind = "source"
-sources = ["http.joyeer", "http_windows.joyeer", "http_posix.joyeer"]
+sources = [
+    "http.joyeer",
+    "http_windows.joyeer",
+    "http_posix.joyeer",
+    "websocket.joyeer",
+    "websocket_windows.joyeer",
+    "websocket_posix.joyeer",
+]
 dependencies = ["Foundation"]
 native-bindings = true
 

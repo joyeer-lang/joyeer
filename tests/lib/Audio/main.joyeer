@@ -1,0 +1,94 @@
+import Audio
+
+func check(name: String, ok: Bool): Int {
+    if ok { return 0 }
+    print(value: "FAIL: " + name)
+    return 1
+}
+
+func isErrInput(r: Result<AudioInput, String>): Bool {
+    return match r {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+func isErrOutput(r: Result<AudioOutput, String>): Bool {
+    return match r {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+func makeZeroBytes(count: Int): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < count {
+        &out.append(element: 0)
+        i += 1
+    }
+    return out
+}
+
+func main(args: [String]): Int {
+    let _args = args
+    var failures = 0
+
+    // pcm16Level unit checks
+    failures = failures + check(name: "pcm16Level empty is 0", ok: pcm16Level(bytes: []) == 0.0)
+    failures = failures + check(name: "pcm16Level single odd byte is 0", ok: pcm16Level(bytes: [0xFF]) == 0.0)
+    failures = failures + check(name: "pcm16Level silence is 0", ok: pcm16Level(bytes: [0, 0, 0, 0]) == 0.0)
+    // +4096 (0x1000) and -4096 (0xF000) -> avg abs = 4096 -> 4096 / 8192 = 0.5
+    let mid = pcm16Level(bytes: [0x00, 0x10, 0x00, 0xF0])
+    failures = failures + check(name: "pcm16Level +/-4096 is ~0.5", ok: mid > 0.49 && mid < 0.51)
+    // Full-scale +32767 (0x7FFF) and -32768 (0x8000) clamp to 1.0
+    let loud = pcm16Level(bytes: [0xFF, 0x7F, 0x00, 0x80])
+    failures = failures + check(name: "pcm16Level full-scale clamps to 1.0", ok: loud == 1.0)
+
+    // Argument validation checks
+    failures = failures + check(name: "input rejects sampleRate < 8000", ok: isErrInput(r: openAudioInput(sampleRate: 4000, channels: 1)))
+    failures = failures + check(name: "input rejects sampleRate > 96000", ok: isErrInput(r: openAudioInput(sampleRate: 192000, channels: 1)))
+    failures = failures + check(name: "input rejects channels == 0", ok: isErrInput(r: openAudioInput(sampleRate: 24000, channels: 0)))
+    failures = failures + check(name: "input rejects channels == 3", ok: isErrInput(r: openAudioInput(sampleRate: 24000, channels: 3)))
+
+    failures = failures + check(name: "output rejects sampleRate < 8000", ok: isErrOutput(r: openAudioOutput(sampleRate: 4000, channels: 1)))
+    failures = failures + check(name: "output rejects sampleRate > 96000", ok: isErrOutput(r: openAudioOutput(sampleRate: 192000, channels: 1)))
+    failures = failures + check(name: "output rejects channels == 0", ok: isErrOutput(r: openAudioOutput(sampleRate: 24000, channels: 0)))
+    failures = failures + check(name: "output rejects channels == 3", ok: isErrOutput(r: openAudioOutput(sampleRate: 24000, channels: 3)))
+
+    sleepMillis(ms: 0)
+    sleepMillis(ms: 1)
+
+    // Live WASAPI output handle safety & suppression check (gracefully skipped on headless hosts with no device).
+    match openAudioOutput(sampleRate: 24000, channels: 1) {
+        .Ok(opened) => {
+            var out = consume opened
+            let handle = out.handle()
+            let silence = makeZeroBytes(count: 4800) // 100ms @ 24kHz mono PCM16
+            let wroteOk = match handle.writePcm(bytes: silence) {
+                .Ok(()) => true,
+                .Err(_) => false,
+            }
+            failures = failures + check(name: "output writePcm succeeds", ok: wroteOk)
+
+            // Flush with 80ms suppression should drop immediate follow-up writes.
+            handle.flush(suppressMs: 80)
+            let _suppressed = handle.writePcm(bytes: silence)
+            failures = failures + check(name: "output flush(suppressMs) drops immediate writes", ok: handle.bufferedMillis() == 0)
+
+            // Closing owning AudioOutput must leave AudioOutputHandle safely closed (no UAF).
+            &out.close()
+            let closedWriteErr = match handle.writePcm(bytes: silence) {
+                .Ok(()) => false,
+                .Err(_) => true,
+            }
+            failures = failures + check(name: "AudioOutputHandle rejects writes after owner close", ok: closedWriteErr)
+            failures = failures + check(name: "AudioOutputHandle bufferedMillis is 0 after close", ok: handle.bufferedMillis() == 0)
+            handle.flush()
+        },
+        .Err(_) => {},
+    }
+
+    if failures == 0 { print(value: "Audio tests passed") }
+    return failures
+}

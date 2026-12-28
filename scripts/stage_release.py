@@ -322,6 +322,14 @@ def stage_release(build: Path, destination: Path, notices: Path, source: Path, s
             "lib/UI/scene.joyeer",
             "lib/UI/window.joyeer",
         })
+    if enabled(cache, "JOYEER_BUILD_AUDIO"):
+        audio_archive = "JoyeerAudio.lib" if system == "Windows" else "libJoyeerAudio.a"
+        required.update({
+            "lib/Audio/project.toml",
+            "lib/Audio/audio.joyeer",
+            "lib/Audio/licenses/Joyeer-LICENSE",
+            f"lib/Audio/native/{audio_archive}",
+        })
     if enabled(cache, "JOYEER_BUILD_FERN"):
         components.append("PRODUCT")
         required.update({f"fern{suffix}", f"fern-package-transport{suffix}"})

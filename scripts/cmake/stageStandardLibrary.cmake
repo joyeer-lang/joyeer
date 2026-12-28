@@ -17,7 +17,8 @@ file(REMOVE_RECURSE
     "${DESTINATION}/Benchmark"
     "${DESTINATION}/Compression"
     "${DESTINATION}/UI.PlatformHAL"
-    "${DESTINATION}/UI")
+    "${DESTINATION}/UI"
+    "${DESTINATION}/Audio")
 file(MAKE_DIRECTORY "${DESTINATION}")
 
 set(modules "")
@@ -46,6 +47,11 @@ if(DEFINED UI_PACKAGE AND NOT UI_PACKAGE STREQUAL "")
     file(COPY "${UI_PACKAGE}/UI.PlatformHAL/" DESTINATION "${DESTINATION}/UI.PlatformHAL")
     file(COPY "${UI_PACKAGE}/UI/" DESTINATION "${DESTINATION}/UI")
     list(APPEND modules UI.PlatformHAL UI)
+endif()
+
+if(DEFINED AUDIO_PACKAGE AND NOT AUDIO_PACKAGE STREQUAL "")
+    file(COPY "${AUDIO_PACKAGE}/" DESTINATION "${DESTINATION}/Audio")
+    list(APPEND modules Audio)
 endif()
 
 list(TRANSFORM modules PREPEND "\"")

@@ -673,6 +673,16 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             break;
         case WM_MOUSEWHEEL:
             if (win) {
+                float scale = win->dpi_scale > 0.0f ? win->dpi_scale : 1.0f;
+                POINT pt;
+                pt.x = GET_X_LPARAM(lparam);
+                pt.y = GET_Y_LPARAM(lparam);
+                RECT rc;
+                if (ScreenToClient(hwnd, &pt) && GetClientRect(hwnd, &rc) &&
+                    pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom) {
+                    push_event(win, JOYEER_UI_EVENT_MOUSE_MOVE, current_modifiers(),
+                               (float)pt.x / scale, (float)pt.y / scale, 0, 0);
+                }
                 float dy = (float)GET_WHEEL_DELTA_WPARAM(wparam) / (float)WHEEL_DELTA;
                 push_event(win, JOYEER_UI_EVENT_MOUSE_WHEEL, current_modifiers(), 0.0f, dy, 0, 0);
                 return 0;
