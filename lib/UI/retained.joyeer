@@ -352,7 +352,7 @@ public func reconcileWithInputs<A: Copyable>(
     root: Element<A>,
     actions: inout [A],
     changeHandlers: inout [(String): A]): Void {
-    var previous = tree.ephemeral
+    var previous: [String: EphemeralState] = [:]
     var i = 0
     while i < tree.nodes.count {
         if tree.nodes[i].scrollOffsetY != 0.0 || tree.nodes[i].hoverProgress != 0.0 ||
