@@ -1,0 +1,327 @@
+import Foundation
+
+// Windows WebSocket backend implemented in pure Joyeer over WinHTTP (`winhttp.lib`).
+
+private let wsOptionUpgradeToWebSocket: UInt32 = 114
+private let wsBufferBinaryMessage: UInt32 = 0
+private let wsBufferBinaryFragment: UInt32 = 1
+private let wsBufferUtf8Message: UInt32 = 2
+private let wsBufferUtf8Fragment: UInt32 = 3
+private let wsBufferClose: UInt32 = 4
+
+@platform(windows)
+@c_extern(symbol: "WinHttpSetOption")
+private func winHttpSetOptionNullW(
+    handle: Int,
+    option: UInt32,
+    buffer: Int,
+    bufferLength: UInt32
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpWebSocketCompleteUpgrade")
+private func winHttpWsCompleteUpgradeW(request: Int, context: UInt64): Int
+
+@platform(windows)
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func wsBytesAddress(bytes: inout [UInt8]): Int
+
+@platform(windows)
+@c_extern(symbol: "WinHttpWebSocketSend")
+private func winHttpWsSendW(
+    socket: Int,
+    bufferType: UInt32,
+    buffer: Int,
+    bufferLength: UInt32
+): UInt32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpWebSocketReceive", pointer: "buffer", pointer: "bytesRead", pointer: "bufferType")
+private func winHttpWsReceiveW(
+    socket: Int,
+    buffer: inout [UInt8],
+    bufferLength: UInt32,
+    bytesRead: inout [UInt8],
+    bufferType: inout [UInt8]
+): UInt32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpWebSocketShutdown")
+private func winHttpWsShutdownW(
+    socket: Int,
+    status: UInt16,
+    reason: Int,
+    reasonLength: UInt32
+): UInt32
+
+@platform(windows)
+@c_extern(symbol: "WinHttpWebSocketClose")
+private func winHttpWsCloseW(
+    socket: Int,
+    status: UInt16,
+    reason: Int,
+    reasonLength: UInt32
+): UInt32
+
+@platform(windows)
+@c_extern(symbol: "joyeer_native_string_assign", pointer: "bytes")
+private func assignStringPrefixW(output: initializing String, bytes: [UInt8], count: Int): Void
+
+@platform(windows)
+func nativeOpenWebSocket(
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String,
+    timeoutMs: Int,
+    userAgent: String
+): Result<WebSocket, String> {
+    let agentText = if userAgent.count > 0 { userAgent } else { "JoyeerHttp/1.0" }
+    let agentW = utf8ToUtf16LeZ(text: agentText)
+    let rawSession = winHttpOpenW(
+        agent: agentW,
+        accessType: winHttpAccessTypeAutomaticProxy,
+        proxyName: 0,
+        proxyBypass: 0,
+        flags: 0
+    )
+    if rawSession == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpOpen failed (Win32 error \(err))")
+    }
+    let session = HttpHandle(raw: rawSession)
+    let t = timeoutMs as Int32
+    winHttpSetTimeoutsW(handle: session.raw, resolveMs: t, connectMs: t, sendMs: t, receiveMs: t)
+
+    let hostW = utf8ToUtf16LeZ(text: host)
+    let rawConnect = winHttpConnectW(session: session.raw, serverName: hostW, port: port as UInt16, reserved: 0)
+    if rawConnect == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpConnect(\(host):\(port)) failed (Win32 error \(err))")
+    }
+    let connect = HttpHandle(raw: rawConnect)
+
+    let methodW = utf8ToUtf16LeZ(text: "GET")
+    let pathW = utf8ToUtf16LeZ(text: path)
+    let reqFlags: UInt32 = if useTls { winHttpFlagSecure } else { 0 }
+    let rawRequest = winHttpOpenRequestW(
+        connect: connect.raw,
+        verb: methodW,
+        objectName: pathW,
+        version: 0,
+        referrer: 0,
+        acceptTypes: 0,
+        flags: reqFlags
+    )
+    if rawRequest == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpOpenRequest(\(path)) failed (Win32 error \(err))")
+    }
+    let request = HttpHandle(raw: rawRequest)
+
+    if winHttpSetOptionNullW(
+        handle: request.raw,
+        option: wsOptionUpgradeToWebSocket,
+        buffer: 0,
+        bufferLength: 0
+    ) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpSetOption(UPGRADE_TO_WEB_SOCKET) failed (Win32 error \(err))")
+    }
+
+    if headers.count > 0 {
+        let headersW = utf8ToUtf16LeZ(text: headers)
+        if winHttpAddRequestHeadersW(
+            request: request.raw,
+            headers: headersW,
+            headersLen: winHttpHeaderLenNul,
+            modifiers: winHttpAddReqFlagAdd
+        ) == 0 {
+            let err = getLastErrorW()
+            return .Err("WinHttpAddRequestHeaders failed (Win32 error \(err))")
+        }
+    }
+
+    let emptyBody: [UInt8] = [0]
+    if winHttpSendRequestW(
+        request: request.raw,
+        headers: 0,
+        headersLen: 0,
+        body: emptyBody,
+        optionalLen: 0,
+        totalLen: 0,
+        context: 0
+    ) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpSendRequest(\(host)\(path)) failed (Win32 error \(err))")
+    }
+
+    if winHttpReceiveResponseW(request: request.raw, reserved: 0) == 0 {
+        let err = getLastErrorW()
+        return .Err("WinHttpReceiveResponse failed (Win32 error \(err))")
+    }
+
+    let rawSocket = winHttpWsCompleteUpgradeW(request: request.raw, context: 0)
+    if rawSocket == 0 {
+        let err = getLastErrorW()
+        return match queryStatusCodeW(requestRaw: request.raw) {
+            .Ok(code) => .Err("WinHttpWebSocketCompleteUpgrade failed (HTTP \(code), Win32 error \(err))"),
+            .Err(_) => .Err("WinHttpWebSocketCompleteUpgrade failed (Win32 error \(err))"),
+        }
+    }
+    // Request handle is no longer needed once upgrade succeeds; deinit closes `request`.
+    let socket = HttpHandle(raw: rawSocket)
+    // Disable receive timeout on the upgraded WebSocket so long-lived idle sessions stay open.
+    winHttpSetTimeoutsW(handle: socket.raw, resolveMs: t, connectMs: t, sendMs: t, receiveMs: 0)
+
+    return .Ok(WebSocket(
+        session: consume session,
+        connect: consume connect,
+        socket: consume socket
+    ))
+}
+
+@platform(windows)
+func nativeWsSendText(socketRaw: Int, text: String): Result<Void, String> {
+    var bytes = text.utf8()
+    let ptr = if bytes.count > 0 { wsBytesAddress(bytes: &bytes) } else { 0 }
+    let status = winHttpWsSendW(
+        socket: socketRaw,
+        bufferType: wsBufferUtf8Message,
+        buffer: ptr,
+        bufferLength: bytes.count as UInt32
+    )
+    if status != 0 {
+        return .Err("WinHttpWebSocketSend(text) failed (Win32 error \(status))")
+    }
+    return .Ok(())
+}
+
+@platform(windows)
+func nativeWsSendBinary(socketRaw: Int, bytes: [UInt8]): Result<Void, String> {
+    var copy = bytes
+    let ptr = if copy.count > 0 { wsBytesAddress(bytes: &copy) } else { 0 }
+    let status = winHttpWsSendW(
+        socket: socketRaw,
+        bufferType: wsBufferBinaryMessage,
+        buffer: ptr,
+        bufferLength: copy.count as UInt32
+    )
+    if status != 0 {
+        return .Err("WinHttpWebSocketSend(binary) failed (Win32 error \(status))")
+    }
+    return .Ok(())
+}
+
+@platform(windows)
+func nativeWsReceive(socketRaw: Int, maxBytes: Int): Result<WebSocketMessage, String> {
+    let chunkCap = if maxBytes < 65536 { maxBytes } else { 65536 }
+    var buf = makeZeroBuffer(size: chunkCap)
+    var readBuf: [UInt8] = [0, 0, 0, 0]
+    var typeBuf: [UInt8] = [0, 0, 0, 0]
+
+    var textPieces: [String] = []
+    var binOut: [UInt8] = []
+    var totalBytes = 0
+    var mode = 0 // 0 = unset, 1 = text, 2 = binary
+
+    while true {
+        let status = winHttpWsReceiveW(
+            socket: socketRaw,
+            buffer: &buf,
+            bufferLength: chunkCap as UInt32,
+            bytesRead: &readBuf,
+            bufferType: &typeBuf
+        )
+        if status != 0 {
+            return .Err("WinHttpWebSocketReceive failed (Win32 error \(status))")
+        }
+        let got = readU32LE(buf: readBuf)
+        let bufType = readU32LE(buf: typeBuf) as UInt32
+
+        if bufType == wsBufferClose {
+            return .Ok(.Closed)
+        }
+
+        if totalBytes + got > maxBytes {
+            return .Err("WebSocket message exceeds maxBytes (\(maxBytes))")
+        }
+        totalBytes += got
+
+        if bufType == wsBufferUtf8Message || bufType == wsBufferUtf8Fragment {
+            if mode == 2 {
+                return .Err("WebSocket mixed binary and UTF-8 fragments")
+            }
+            mode = 1
+            if got > 0 {
+                var piece: String
+                assignStringPrefixW(output: &piece, bytes: buf, count: got)
+                if bufType == wsBufferUtf8Message && textPieces.count == 0 {
+                    return .Ok(.Text(piece))
+                }
+                &textPieces.append(element: piece)
+            }
+            if bufType == wsBufferUtf8Message {
+                return .Ok(.Text(joinChunks(pieces: &textPieces)))
+            }
+        } else if bufType == wsBufferBinaryMessage || bufType == wsBufferBinaryFragment {
+            if mode == 1 {
+                return .Err("WebSocket mixed UTF-8 and binary fragments")
+            }
+            mode = 2
+            if got > 0 {
+                if bufType == wsBufferBinaryMessage && binOut.count == 0 {
+                    var single: [UInt8]
+                    assignBytesPrefix(output: &single, bytes: buf, count: got)
+                    return .Ok(.Binary(single))
+                }
+                var i = 0
+                while i < got {
+                    &binOut.append(element: buf[i])
+                    i += 1
+                }
+            }
+            if bufType == wsBufferBinaryMessage {
+                return .Ok(.Binary(binOut))
+            }
+        } else {
+            return .Err("unknown WebSocket buffer type \(bufType)")
+        }
+    }
+    return .Ok(.Closed)
+}
+
+@platform(windows)
+func nativeWsShutdown(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
+    var bytes = reason.utf8()
+    let ptr = if bytes.count > 0 { wsBytesAddress(bytes: &bytes) } else { 0 }
+    let err = winHttpWsShutdownW(
+        socket: socketRaw,
+        status: status,
+        reason: ptr,
+        reasonLength: bytes.count as UInt32
+    )
+    if err != 0 {
+        return .Err("WinHttpWebSocketShutdown failed (Win32 error \(err))")
+    }
+    return .Ok(())
+}
+
+@platform(windows)
+func nativeWsClose(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
+    // Bound the close handshake wait so closing a dead/half-open connection cannot hang forever.
+    winHttpSetTimeoutsW(handle: socketRaw, resolveMs: 2000, connectMs: 2000, sendMs: 2000, receiveMs: 2000)
+    var bytes = reason.utf8()
+    let ptr = if bytes.count > 0 { wsBytesAddress(bytes: &bytes) } else { 0 }
+    let err = winHttpWsCloseW(
+        socket: socketRaw,
+        status: status,
+        reason: ptr,
+        reasonLength: bytes.count as UInt32
+    )
+    if err != 0 {
+        return .Err("WinHttpWebSocketClose failed (Win32 error \(err))")
+    }
+    return .Ok(())
+}

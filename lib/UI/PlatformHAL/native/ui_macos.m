@@ -314,10 +314,16 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
     os_unfair_lock_unlock(&g_mac_lock);
 }
 - (void)scrollWheel:(NSEvent*)event {
+    NSPoint p = [self logicalPoint:event];
+    NSRect b = [self bounds];
     float dx = (float)(event.hasPreciseScrollingDeltas ? event.scrollingDeltaX : event.scrollingDeltaX * 16.0);
     float dy = (float)(event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 16.0);
+    uint32_t mods = mac_modifiers(event.modifierFlags);
     os_unfair_lock_lock(&g_mac_lock);
-    mac_push_event_locked(win, JOYEER_UI_EVENT_MOUSE_WHEEL, mac_modifiers(event.modifierFlags),
+    if (p.x >= 0.0 && p.x < b.size.width && p.y >= 0.0 && p.y < b.size.height) {
+        mac_push_event_locked(win, JOYEER_UI_EVENT_MOUSE_MOVE, mods, (float)p.x, (float)p.y, 0, 0);
+    }
+    mac_push_event_locked(win, JOYEER_UI_EVENT_MOUSE_WHEEL, mods,
         dx, dy, 0, 0);
     os_unfair_lock_unlock(&g_mac_lock);
 }

@@ -99,6 +99,7 @@ function(fern_add_acceptance name script labels timeout)
             "-DJOYEER_BUILD_COMPRESSION=${JOYEER_BUILD_COMPRESSION}"
             "-DJOYEER_BUILD_MOSS=${JOYEER_BUILD_MOSS}"
             "-DJOYEER_BUILD_UI=${JOYEER_BUILD_UI}"
+            "-DJOYEER_BUILD_AUDIO=${JOYEER_BUILD_AUDIO}"
             "-DJOYEER_SOURCE_DIR=${JOYEER_SOURCE_DIR}"
             "-DNAMED_NATIVE_PROVIDER=$<TARGET_FILE:CInteropNamedLibrary>"
             "-DNAMED_NATIVE_FIXTURE=${JOYEER_SOURCE_DIR}/tests/c-interop/named-library.joyeer"

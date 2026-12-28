@@ -17,6 +17,7 @@ class StageReleaseTests(unittest.TestCase):
         "JoyeerRuntime": ("joyeer", "libjoyeer-backend.so", "lib/libJoyeerRuntime.a", "licenses/LICENSE"),
         "StandardLibrary": ("lib/index.toml", "lib/System/project.toml", "lib/System/main.joyeer",
                             "lib/Foundation/project.toml", "lib/Foundation/main.joyeer",
+                            "lib/Http/project.toml", "lib/Http/main.joyeer",
                             "lib/Benchmark/project.toml", "lib/Benchmark/main.joyeer"),
         "PRODUCT": ("fern", "fern-package-transport"),
     }
@@ -31,7 +32,7 @@ class StageReleaseTests(unittest.TestCase):
         self.destination = self.root / "stage"
         self.build.mkdir()
         self.notices.mkdir()
-        for module in ("System", "Foundation"):
+        for module in ("System", "Foundation", "Http"):
             directory = self.source / "lib" / module
             directory.mkdir(parents=True)
             (directory / "main.joyeer").write_bytes(b"func sample() {}\n")
@@ -206,6 +207,31 @@ class StageReleaseTests(unittest.TestCase):
             self.stage()
         inventory = json.loads((self.destination / "release-inventory.json").read_text(encoding="utf-8"))
         for name in ui_files:
+            self.assertIn(name, inventory["files"])
+
+    def test_stages_optional_audio_module_when_enabled(self):
+        self.write_cache(extra="JOYEER_BUILD_AUDIO:BOOL=ON\n")
+        audio_files = (
+            "lib/Audio/project.toml",
+            "lib/Audio/audio.joyeer",
+            "lib/Audio/licenses/Joyeer-LICENSE",
+            "lib/Audio/native/libJoyeerAudio.a",
+        )
+
+        def install(command, **_):
+            component = command[6]
+            self.install_fixture(component)
+            if component == "StandardLibrary":
+                for name in audio_files:
+                    path = self.destination / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(name.encode())
+
+        with patch.object(stage_release.shutil, "which", return_value="cmake"), \
+                patch.object(stage_release.subprocess, "run", side_effect=install):
+            self.stage()
+        inventory = json.loads((self.destination / "release-inventory.json").read_text(encoding="utf-8"))
+        for name in audio_files:
             self.assertIn(name, inventory["files"])
 
 

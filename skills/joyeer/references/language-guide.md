@@ -121,7 +121,9 @@ Visibility is `private` (file), `internal` (default, module), or `public`
 ## Structs, enums, methods, and `deinit`
 
 - Structs are value types with synthesized memberwise initializers (no user
-  `init` bodies): `Point(x: 1, y: 2)`. Mutate fields with `&p.x = 3`.
+  `init` bodies): `Point(x: 1, y: 2)`. Struct fields may declare default values
+  (`var width: Int32 = 960`), allowing callers to omit defaulted fields when
+  constructing (`AppOptions(title: "Demo")`). Mutate fields with `&p.x = 3`.
 - Methods live inside `struct`/`enum` bodies or same-module `extension Type`
   (including generic `extension Box<T>`). Receivers are `borrowing` (default),
   `mutating`, or `consuming`. Always access fields as `self.field`; `Self`
@@ -129,15 +131,25 @@ Visibility is `private` (file), `internal` (default, module), or `public`
 
 ```joyeer
 struct Counter {
-    var value: Int
+    var value: Int = 0
     func read(): Int { return self.value }
     mutating func bump(by delta: Int = 1) { &self.value += delta }
     consuming func finish(): Int { return self.value }
 }
 ```
 
-- Payload enums: `enum Status { Empty, Value(Int), Failure(String) }`.
-  Construct `.Value(42)` from context; match exhaustively with `match x { ... }`
+- Payload enums support both positional and labeled case payloads:
+
+```joyeer
+enum Event {
+    Empty,
+    Value(Int),
+    Resize(width: Int, height: Int),
+}
+```
+
+  Construct `.Value(42)` or `.Resize(width: 800, height: 600)` from context;
+  match exhaustively with `match x { .Resize(width: w, height: h) => ... }`
   using `=>`.
 - A `struct` may declare one `deinit() { ... }` (no parameters, no visibility).
   It runs once on scope exit, overwrite, or consumed drop before fields are
@@ -292,66 +304,50 @@ func main() {
 - A program that calls `spawn` cannot call or reference `System.runProcess` or
   `System.startProcess`.
 
-## Standard modules (`Foundation`, `System`, `Benchmark`, optional `Compression`/`UI`)
+## Platform selection (`@platform`)
 
-Import standard modules directly (no manifest path needed when using the
-toolchain's staged `lib/`):
-
-### `Foundation` (`import Foundation`)
+Top-level functions may select platform-specific implementations with
+`@platform(...)`. Accepted names are `windows`, `linux`, `macos`, `ios`,
+`darwin` (`macos` + `ios`), and `posix` (`linux` + `macos` + `ios`):
 
 ```joyeer
-substring(text: String, start: Int, end: Int): String
-decimalString(value: Int): String
-isValidUtf8(text: String): Bool
-crc32(bytes: [UInt8]): UInt32
-crc32Update(checksum: UInt32, bytes: [UInt8]): UInt32
-sha256(bytes: borrowing [UInt8]): String?
-sha256Start(): Sha256State
-sha256Update(state: inout Sha256State, bytes: borrowing [UInt8]): Bool
-sha256UpdateRange(state: inout Sha256State, bytes: borrowing [UInt8], start: Int, count: Int): Bool
-sha256Digest(state: borrowing Sha256State): String
+@platform(windows)
+func pathSeparator(): String { return "\\" }
+
+@platform(posix)
+func pathSeparator(): String { return "/" }
 ```
 
-### `System` (`import System`)
+Variants of the same function must cover disjoint platforms and share matching
+signatures. Non-selected variants are parsed but not resolved or type-checked.
 
-- **Platform & paths:** `isWindows(): Bool`, `joinPath(base:path:)`,
-  `pathDirectory(path:windows:)`, `normalizedAbsolutePath(path:)`.
-- **Whole/bounded files & directories:**
-  `readFile(path:): Result<String, IOError>` (legacy),
-  `readFileUtf8(path:)`, `readFilePrefix(path:maximumBytes:)`,
-  `writeFileNew(path:contents:)`, `replaceFile(source:destination:)`,
-  `createDirectory(path:)`, `listDirectory(path:)`, `fileKind(path:)`
-  (`.File`, `.Directory`, `.Symlink`, `.Other`), `isExecutableFile(path:)`,
-  `removeFile(path:)`, `removeDirectory(path:)`.
-- **Owned sequential I/O (noncopyable, deterministic `deinit`):**
-  `openFileRead(path:)` -> `FileReader`, `readFileChunk(file:maximumBytes:)`,
-  `closeFileReader(file:)`; `openFileNew(path:)` -> `FileWriter`,
-  `writeFileChunk(file:contents:)`, `closeFileWriter(file:)`;
-  `openDirectory(path:)` -> `DirectoryReader`, `nextDirectoryEntry(directory:)`,
-  `closeDirectory(directory:)`.
-- **Standard streams:** `writeStderr(contents:): Result<Void, StderrError>`,
-  `readStdinLine(maximumBytes:): Result<String, StdinError>`.
-- **Host queries & clocks:** `environmentVariable(name:): Result<String?, HostQueryError>`,
-  `currentDirectory()`, `executablePath()`, `monotonicMilliseconds()`,
-  `monotonicNanoseconds()`, `wallClockMilliseconds()`.
-- **Processes (cannot combine with `spawn`):**
-  `runProcess(executable:arguments:workingDirectory:): Result<ProcessStatus, ProcessError>`,
-  `startProcess(executable:arguments:workingDirectory:): Result<ChildProcess, ProcessError>`,
-  `waitProcess(child: consuming ChildProcess): Result<ProcessStatus, ProcessError>`.
-  No `PATH` search or shell; `ProcessStatus` is `.Exited(code)` or `.Signaled(signal)`.
-- **Error formatting:** `fileSystemMessage(error:)`, `hostQueryMessage(error:)`,
-  `processMessage(error:)`, `processStatusMessage(status:)`.
-- **IPv4 TCP (provisional):** `tcpListen(address:port:backlog:)`,
-  `tcpLocalPort(listener:)`, `tcpAccept(listener:timeoutMillis:)`,
-  `tcpConnect(address:port:)`, `tcpConnectWithin(address:port:timeoutMillis:)`,
-  `tcpReceive(connection:maximumBytes:timeoutMillis:)`,
-  `tcpSend(connection:contents:)`, `tcpSendWithin(connection:contents:timeoutMillis:)`,
-  `tcpPoll(connections:listeners:timeoutMillis:)`,
-  `tcpCloseConnection(connection:)`, `tcpCloseListener(listener:)`, and
-  `TcpReadQueue` (`tcpOpenReadQueue`, `tcpReadQueueWait`, `tcpReadQueueReceive`,
-  `tcpReadQueueSendWithin`, `tcpReadQueueCloseCurrent`).
+## Standard modules
 
-See [read-file.joyeer](../examples/read-file.joyeer).
+Import standard modules directly (the compiler resolves `<toolchain>/lib/index.toml`
+automatically):
+
+- **`Foundation`** — text (`substring`, `decimalString`, `isValidUtf8`), CRC-32,
+  SHA-256, Base64, UTF-16LE, JSON (`parseJson`, `stringifyJson`, `JsonValue`),
+  and SSE line framing (`parseSseLine`).
+- **`System`** — platform queries, lexical paths, filesystem, owned sequential
+  `FileReader`/`FileWriter`/`DirectoryReader`, anchored `DirectoryAnchor`
+  transactions, `writeStderr`/`readStdinLine`, clocks & environment, processes,
+  IPv4 TCP + `TcpReadQueue`, and IPv4 UDP (`UdpSocket`, `UdpDatagram`).
+- **`Http`** — HTTP/HTTPS client (`httpRequest`) and incremental UTF-8 line
+  streaming (`openHttpStream`, `HttpLineStream`) over WinHTTP on Windows
+  (POSIX placeholder).
+- **`Benchmark`** — nanosecond in-process benchmarking harness (`BenchmarkCase`,
+  `runBenchmarks`).
+- **`Compression`** (optional) — classic ZIP/JAR creation, listing, and bounded
+  extraction.
+- **`UI` / `UI.PlatformHAL`** (optional) — native GPU UI apps on Windows,
+  macOS, and iOS/iPadOS (`runApp`, `@collect` `Element<A>`, Flexbox, custom
+  fonts, Lucide icons, `TaskReply`/`StreamSender`).
+
+See the full signatures in [standard-library.md](standard-library.md), the
+UI API in [ui-guide.md](ui-guide.md), and the runnable examples
+[read-file.joyeer](../examples/read-file.joyeer) and
+[foundation-json.joyeer](../examples/foundation-json.joyeer).
 
 ## Common authoring pitfalls
 
@@ -359,6 +355,9 @@ See [read-file.joyeer](../examples/read-file.joyeer).
   fields, and statements with newlines (`;` is rejected by the lexer), and name
   intentionally unused locals with a leading underscore (`let _ignored = ...`)
   instead of bare `_` (bare `_` is valid in `match` arms and `for _ in`).
+- **`main(args: [String])` excludes the executable name:** `args[0]` is the
+  first user argument, not the binary path (use `System.executablePath()` for
+  the executable path).
 - **Reserved words:** do not use `result`, `class`, `trait`, `async`, `await`,
   `actor`, `throws`, `try`, `catch`, `defer`, `is`, `macro`, `invariant`,
   `unsafe`, `package`, or `Any` as identifiers.
@@ -375,5 +374,8 @@ See [read-file.joyeer](../examples/read-file.joyeer).
   enclosing expected type.
 - **String bytes are `UInt8`, read-only:** `text[i]` is `UInt8`; interpolating
   `"\(text[i])"` prints a number, not a character (use `byteToString(value: text[i])`).
+- **`Foundation.jsonEscapeString` includes surrounding quotes:** it returns
+  `"\"hello\""`, so concatenate it directly as a JSON string value rather than
+  wrapping it in extra quotes.
 - **Avoid quadratic `s = s + chunk` loops on large text:** accumulate chunks in
   `[String]` and join pairwise when building large outputs.
