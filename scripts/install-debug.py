@@ -157,6 +157,8 @@ def inspect_debug_build(build_dir: Path, source_dir: Path, system: str) -> Debug
         modules.append("Compression")
     if cache.get("JOYEER_BUILD_UI", "").upper() in {"1", "ON", "YES", "TRUE", "Y"}:
         modules.extend(["UI.PlatformHAL", "UI"])
+    if cache.get("JOYEER_BUILD_AUDIO", "").upper() in {"1", "ON", "YES", "TRUE", "Y"}:
+        modules.append("Audio")
     for module in modules:
         manifest = f"{module}/project.toml"
         artifacts[f"lib/{manifest}"] = stdlib_dir / manifest

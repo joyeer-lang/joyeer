@@ -10,6 +10,8 @@ compiled and their exact output checked rather than maintained as pseudocode.
 | [collections.joyeer](collections.joyeer) | `2`, `42`, `Joy`, `66`, `7` |
 | [ownership-and-errors.joyeer](ownership-and-errors.joyeer) | `42`, `hello!`, `reinitialized`, `7`, `absent`, `8`, `expected non-negative` |
 | [read-file.joyeer](read-file.joyeer) | `2` when run from this directory with the bundled [input.txt](input.txt) |
+| [modern-features.joyeer](modern-features.joyeer) | `true`, `17`, `ok:step-1,step-2`, `255` |
+| [foundation-json.joyeer](foundation-json.joyeer) | `{"lang":"Joyeer","v":1}`, `Sm95`, `3`, `ba7816bf8f01cfea`, `ping`, `done` |
 
 Each successful output ends with a newline. The file-input example counts LF
 bytes, so it works with either LF or CRLF line endings in the bundled input.

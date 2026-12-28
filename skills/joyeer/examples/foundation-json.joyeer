@@ -1,0 +1,43 @@
+import Foundation
+
+func describeJson(raw: String): Result<String, String> {
+    let root = parseJson(input: raw)?
+    let nameVal = jsonObjectGet(value: root, key: "name") ?? return .Err("missing name")
+    let name = jsonAsString(value: nameVal) ?? return .Err("bad name")
+    let verVal = jsonObjectGet(value: root, key: "version") ?? return .Err("missing version")
+    let ver = jsonAsInt(value: verVal) ?? return .Err("bad version")
+    let summary = stringifyJson(value: .ObjectVal([
+        JsonField(key: "lang", value: .StringVal(name)),
+        JsonField(key: "v", value: .IntVal(ver)),
+    ]))
+    return .Ok(summary)
+}
+
+func main() {
+    let json = "{\"name\":\"Joyeer\",\"version\":1}"
+    match describeJson(raw: json) {
+        .Ok(text) => print(value: text),
+        .Err(msg) => print(value: "err: \(msg)"),
+    }
+
+    let encoded = encodeBase64(bytes: "Joy".utf8())
+    print(value: encoded)
+    match decodeBase64(text: encoded) {
+        .Ok(bytes) => print(value: bytes.count),
+        .Err(msg) => print(value: "decode failed: \(msg)"),
+    }
+
+    let digest = sha256(bytes: "abc".utf8()) ?? "none"
+    print(value: substring(text: digest, start: 0, end: 16))
+
+    match parseSseLine(line: "data: ping\r") {
+        .Data(payload) => print(value: payload),
+        .Done => print(value: "done"),
+        .Ignore => print(value: "ignore"),
+    }
+    match parseSseLine(line: "data: [DONE]") {
+        .Data(payload) => print(value: payload),
+        .Done => print(value: "done"),
+        .Ignore => print(value: "ignore"),
+    }
+}

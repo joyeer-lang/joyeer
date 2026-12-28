@@ -1,0 +1,142 @@
+import Foundation
+
+// Portable WebSocket client (ws:// and wss://) with full-duplex send/receive support.
+// Windows backend lives in websocket_windows.joyeer (WinHTTP WebSocket API);
+// POSIX backend lives in websocket_posix.joyeer.
+
+public enum WebSocketMessage {
+    Text(String),
+    Binary([UInt8]),
+    Closed,
+}
+
+extension WebSocketMessage: Equatable {}
+
+// Lightweight copyable sender handle for concurrent full-duplex sends while the
+// owning WebSocket remains alive on the receiver thread.
+// Callers must ensure any worker holding a WebSocketSender finishes and is joined
+// before the owning WebSocket is closed or dropped.
+public struct WebSocketSender {
+    let rawSocket: Int
+
+    public func sendText(text: String): Result<Void, String> {
+        if self.rawSocket == 0 {
+            return .Err("WebSocket is closed")
+        }
+        return nativeWsSendText(socketRaw: self.rawSocket, text: text)
+    }
+
+    public func sendBinary(bytes: [UInt8]): Result<Void, String> {
+        if self.rawSocket == 0 {
+            return .Err("WebSocket is closed")
+        }
+        return nativeWsSendBinary(socketRaw: self.rawSocket, bytes: bytes)
+    }
+
+    public func shutdown(status: UInt16 = 1000, reason: String = ""): Result<Void, String> {
+        if self.rawSocket == 0 {
+            return .Ok(())
+        }
+        if reason.utf8().count > 123 {
+            return .Err("WebSocket close reason must not exceed 123 UTF-8 bytes")
+        }
+        return nativeWsShutdown(socketRaw: self.rawSocket, status: status, reason: reason)
+    }
+}
+
+// Noncopyable RAII WebSocket handle.
+// Field order ensures reverse-order deinit closes socket -> connect -> session.
+public struct WebSocket {
+    var session: HttpHandle
+    var connect: HttpHandle
+    var socket: HttpHandle
+
+    public func sender(): WebSocketSender {
+        return WebSocketSender(rawSocket: self.socket.raw)
+    }
+
+    public func sendText(text: String): Result<Void, String> {
+        if self.socket.raw == 0 {
+            return .Err("WebSocket is closed")
+        }
+        return nativeWsSendText(socketRaw: self.socket.raw, text: text)
+    }
+
+    public func sendBinary(bytes: [UInt8]): Result<Void, String> {
+        if self.socket.raw == 0 {
+            return .Err("WebSocket is closed")
+        }
+        return nativeWsSendBinary(socketRaw: self.socket.raw, bytes: bytes)
+    }
+
+    public func receive(maxBytes: Int = 1048576): Result<WebSocketMessage, String> {
+        if self.socket.raw == 0 {
+            return .Err("WebSocket is closed")
+        }
+        if maxBytes <= 0 {
+            return .Err("WebSocket maxBytes must be positive")
+        }
+        return nativeWsReceive(socketRaw: self.socket.raw, maxBytes: maxBytes)
+    }
+
+    public mutating func close(status: UInt16 = 1000, reason: String = ""): Result<Void, String> {
+        if self.socket.raw == 0 {
+            return .Ok(())
+        }
+        if reason.utf8().count > 123 {
+            return .Err("WebSocket close reason must not exceed 123 UTF-8 bytes")
+        }
+        let res = nativeWsClose(socketRaw: self.socket.raw, status: status, reason: reason)
+        &self.forceClose()
+        return res
+    }
+
+    // Immediately releases underlying native handles without waiting for a peer close frame.
+    // Useful after `receive()` has already observed `.Closed` or a transport error.
+    public mutating func forceClose(): Void {
+        if self.socket.raw != 0 {
+            nativeCloseHttpHandle(handle: self.socket.raw)
+            &self.socket.raw = 0
+        }
+        if self.connect.raw != 0 {
+            nativeCloseHttpHandle(handle: self.connect.raw)
+            &self.connect.raw = 0
+        }
+        if self.session.raw != 0 {
+            nativeCloseHttpHandle(handle: self.session.raw)
+            &self.session.raw = 0
+        }
+    }
+}
+
+public func openWebSocket(
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String = "",
+    timeoutMs: Int = 30000,
+    userAgent: String = "JoyeerHttp/1.0"
+): Result<WebSocket, String> {
+    if host.count == 0 {
+        return .Err("WebSocket host must not be empty")
+    }
+    if path.count == 0 {
+        return .Err("WebSocket path must not be empty")
+    }
+    if port <= 0 || port > 65535 {
+        return .Err("invalid WebSocket port \(port)")
+    }
+    if timeoutMs <= 0 || timeoutMs > 2147483647 {
+        return .Err("invalid WebSocket timeout \(timeoutMs)")
+    }
+    return nativeOpenWebSocket(
+        useTls: useTls,
+        host: host,
+        port: port,
+        path: path,
+        headers: headers,
+        timeoutMs: timeoutMs,
+        userAgent: userAgent
+    )
+}

@@ -2,19 +2,19 @@ import Foundation
 
 // Windows HTTP/HTTPS backend implemented in pure Joyeer over WinHTTP (`winhttp.lib`).
 
-private let winHttpAccessTypeAutomaticProxy: UInt32 = 4
-private let winHttpFlagSecure: UInt32 = 0x00800000
-private let winHttpAddReqFlagAdd: UInt32 = 0x20000000
+let winHttpAccessTypeAutomaticProxy: UInt32 = 4
+let winHttpFlagSecure: UInt32 = 0x00800000
+let winHttpAddReqFlagAdd: UInt32 = 0x20000000
 private let winHttpQueryStatusCodeNumber: UInt32 = 0x20000013 // WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER
-private let winHttpHeaderLenNul: UInt32 = 0xFFFFFFFF
+let winHttpHeaderLenNul: UInt32 = 0xFFFFFFFF
 
 @platform(windows)
 @c_extern(symbol: "GetLastError")
-private func getLastErrorW(): UInt32
+func getLastErrorW(): UInt32
 
 @platform(windows)
 @c_extern(symbol: "WinHttpOpen", pointer: "agent")
-private func winHttpOpenW(
+func winHttpOpenW(
     agent: [UInt8],
     accessType: UInt32,
     proxyName: Int,
@@ -24,7 +24,7 @@ private func winHttpOpenW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpConnect", pointer: "serverName")
-private func winHttpConnectW(
+func winHttpConnectW(
     session: Int,
     serverName: [UInt8],
     port: UInt16,
@@ -33,7 +33,7 @@ private func winHttpConnectW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpOpenRequest", pointer: "verb", pointer: "objectName")
-private func winHttpOpenRequestW(
+func winHttpOpenRequestW(
     connect: Int,
     verb: [UInt8],
     objectName: [UInt8],
@@ -45,7 +45,7 @@ private func winHttpOpenRequestW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpSetTimeouts")
-private func winHttpSetTimeoutsW(
+func winHttpSetTimeoutsW(
     handle: Int,
     resolveMs: Int32,
     connectMs: Int32,
@@ -55,7 +55,7 @@ private func winHttpSetTimeoutsW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpAddRequestHeaders", pointer: "headers")
-private func winHttpAddRequestHeadersW(
+func winHttpAddRequestHeadersW(
     request: Int,
     headers: [UInt8],
     headersLen: UInt32,
@@ -64,7 +64,7 @@ private func winHttpAddRequestHeadersW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpSendRequest", pointer: "body")
-private func winHttpSendRequestW(
+func winHttpSendRequestW(
     request: Int,
     headers: Int,
     headersLen: UInt32,
@@ -76,7 +76,7 @@ private func winHttpSendRequestW(
 
 @platform(windows)
 @c_extern(symbol: "WinHttpReceiveResponse")
-private func winHttpReceiveResponseW(request: Int, reserved: Int): Int32
+func winHttpReceiveResponseW(request: Int, reserved: Int): Int32
 
 @platform(windows)
 @c_extern(symbol: "WinHttpQueryHeaders", pointer: "buffer", pointer: "bufferLen")
@@ -108,10 +108,10 @@ private func winHttpCloseHandleW(handle: Int): Int32
 
 @platform(windows)
 @c_extern(symbol: "joyeer_native_bytes_assign", pointer: "bytes")
-private func assignBytesPrefix(output: initializing [UInt8], bytes: [UInt8], count: Int): Void
+func assignBytesPrefix(output: initializing [UInt8], bytes: [UInt8], count: Int): Void
 
 @platform(windows)
-private func readU32LE(buf: [UInt8]): Int {
+func readU32LE(buf: [UInt8]): Int {
     let b0 = byteToInt(value: buf[0])
     let b1 = byteToInt(value: buf[1])
     let b2 = byteToInt(value: buf[2])
@@ -120,7 +120,7 @@ private func readU32LE(buf: [UInt8]): Int {
 }
 
 @platform(windows)
-private func makeZeroBuffer(size: Int): [UInt8] {
+func makeZeroBuffer(size: Int): [UInt8] {
     var out: [UInt8] = []
     var i = 0
     while i < size {
@@ -131,7 +131,7 @@ private func makeZeroBuffer(size: Int): [UInt8] {
 }
 
 @platform(windows)
-private func queryStatusCodeW(requestRaw: Int): Result<Int, String> {
+func queryStatusCodeW(requestRaw: Int): Result<Int, String> {
     var codeBuf: [UInt8] = [0, 0, 0, 0]
     var lenBuf: [UInt8] = [4, 0, 0, 0]
     if winHttpQueryHeadersW(

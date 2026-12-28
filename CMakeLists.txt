@@ -62,6 +62,7 @@ option(JOYEER_BUILD_FERN "Bootstrap the Joyeer-written fern project tool" ON)
 option(JOYEER_BUILD_COMPRESSION "Build the miniz-backed Compression standard module (needed by the root workspace for moss)" ON)
 option(JOYEER_BUILD_MOSS "Build the Joyeer-written moss JVM inspection tool (needs fern and Compression)" ON)
 option(JOYEER_BUILD_UI "Build the optional GPU desktop UI standard modules (Windows and macOS)" OFF)
+option(JOYEER_BUILD_AUDIO "Build the optional native Audio standard module (Windows WASAPI)" OFF)
 option(JOYEER_BUILD_IOS_RUNTIME
     "Build iOS and iOS Simulator ARM64 static JoyeerRuntime archives (macOS ARM64 host)" OFF)
 option(JOYEER_BACKEND_TEST_HOOKS
@@ -396,6 +397,7 @@ set(JOYEER_STDLIB_MODULE_DIRECTORIES
 set(JOYEER_STDLIB_STAMP "${CMAKE_CURRENT_BINARY_DIR}/stdlib.stamp")
 set(JOYEER_STDLIB_COMPRESSION "")
 set(JOYEER_STDLIB_UI_PACKAGE "")
+set(JOYEER_STDLIB_AUDIO_PACKAGE "")
 set(JOYEER_STDLIB_EXTRA_DEPENDS "")
 set(JOYEER_STDLIB_DEPENDS joyeer)
 if(JOYEER_BUILD_COMPRESSION)
@@ -430,6 +432,14 @@ if(JOYEER_BUILD_UI)
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/retained.joyeer"
         "${CMAKE_CURRENT_SOURCE_DIR}/lib/UI/app.joyeer")
 endif()
+if(JOYEER_BUILD_AUDIO)
+    set(JOYEER_STDLIB_AUDIO_PACKAGE
+        "${CMAKE_BINARY_DIR}/lib/Audio/package/$<CONFIG>/Audio")
+    list(APPEND JOYEER_STDLIB_MODULE_DIRECTORIES "${JOYEER_TOOLCHAIN_LIB_DIRECTORY}/Audio")
+    list(APPEND JOYEER_STDLIB_DEPENDS JoyeerAudio)
+    list(APPEND JOYEER_STDLIB_EXTRA_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/lib/Audio/audio.joyeer")
+endif()
 add_custom_command(
     OUTPUT "${JOYEER_STDLIB_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
@@ -438,6 +448,7 @@ add_custom_command(
         "-DBENCHMARK_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/benchmark/Benchmark"
         "-DCOMPRESSION_PACKAGE=${JOYEER_STDLIB_COMPRESSION}"
         "-DUI_PACKAGE=${JOYEER_STDLIB_UI_PACKAGE}"
+        "-DAUDIO_PACKAGE=${JOYEER_STDLIB_AUDIO_PACKAGE}"
         "-DVERSION=${JOYEER_TOOLCHAIN_VERSION}"
         "-DTARGET=${JOYEER_TOOLCHAIN_TARGET}"
         "-DCONFIG=$<CONFIG>"

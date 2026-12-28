@@ -20,9 +20,12 @@ Choose a new output path and create its parent directory first.
 |---|---|
 | Check and lower, without execution | `joyeer source.joyeer` |
 | Write textual LLVM IR | `joyeer --emit-llvm output.ll source.joyeer` |
+| Write a relocatable native object file | `joyeer --emit-object output.o source.joyeer` |
+| Cross-compile an iOS object file (on macOS) | `joyeer --target arm64-apple-ios17.0-simulator --emit-object app.o source.joyeer` |
 | Build a Windows executable | `joyeer -o output.exe source.joyeer` |
 | Build a Linux/macOS executable | `joyeer -o output source.joyeer` |
 | Native debugging | `joyeer -O0 -gfull -o output.exe source.joyeer` |
+| Print toolchain sysroot directory | `joyeer --print-sysroot` |
 | Report monomorphized generic instances | `joyeer --report-instantiations source.joyeer` |
 
 Run the built executable separately (`.\output.exe` on Windows, `./output` on
@@ -40,9 +43,10 @@ Native output requires one root `func main()` (returning `Void`) or
 ## Named compilation units
 
 A module is a named explicit set of source files, not a directory. Standard
-modules staged beside the compiler (`Foundation`, `System`, `Benchmark`, and
-optional `Compression`/`UI`) resolve automatically on `import` without needing
-`--module-source`. For your own multi-file or multi-module programs:
+modules staged beside the compiler (`Foundation`, `System`, `Http`, `Benchmark`,
+and optional `Compression` / `UI` / `UI.PlatformHAL`) resolve automatically on
+`import` without needing `--module-source`. For your own multi-file or
+multi-module programs:
 
 ```text
 joyeer --module-name acme.app root1.joyeer nested\root2.joyeer \
@@ -70,9 +74,21 @@ joyeer --module-name acme.app root1.joyeer nested\root2.joyeer \
 | `-gfull` | Add source variables and physical type metadata |
 | `-gauto` | Enable full debug info where supported on the host |
 | `-gdwarf` | Select DWARF line tables |
-| `-gcodeview` | Select Windows CodeView; Windows only |
+| `-gcodeview` | Select Windows CodeView; Windows targets only |
+| `-o <file>` | Link a native executable for the host target |
 | `--emit-llvm <file>` | Write pre-optimization textual LLVM IR |
-| `--report-instantiations` | Print monomorphized generic instances and IR instruction counts |
+| `--emit-object <file>` | Write a relocatable native `.o`/`.obj` file without linking |
+| `--target <triple>` | Select target triple (e.g. `arm64-apple-ios17.0`, `arm64-apple-ios17.0-simulator`); non-host targets require `--emit-object` |
+| `--link-library <file>` | Link an explicit native library file in supplied order (repeatable; not with `--emit-object`) |
+| `--link-lib <name>` | Link a native library by logical name (repeatable; requires `-o`) |
+| `--link-path <dir>` | Add a native library search directory (repeatable; requires `-o`) |
+| `--link-framework <name>` | Link a Darwin framework without `.framework` suffix (repeatable; macOS `-o` only) |
+| `--sysroot <dir>` | Override toolchain root whose `lib/` holds standard modules (does not change `JoyeerRuntime`) |
+| `--print-sysroot` | Print the resolved toolchain root and exit |
+| `--no-stdlib` | Disable automatic resolution of toolchain standard modules |
+| `--report-instantiations` | Print monomorphized generic instances and pre-opt IR instruction counts |
+| `--report-source-inputs` | Print canonical on-disk source paths and byte counts read by the compile |
+| `--source-receipt <file>` | Exclusively write the source-input report to a new file |
 
 Prefer `-O0 -gfull` when investigating source behavior.
 
@@ -93,7 +109,19 @@ sources = ["src/main.joyeer"]
 dependencies = ["Foundation", "System"]
 # Optional local source module directories:
 # path-dependencies = ["../shared"]
+# Optional locked remote source packages (run `fern lock` after editing):
+# git-dependencies = [...]
+# registry-dependencies = [...]
 ```
+
+Optional additive platform native tables (`[native.windows]`, `[native.linux]`,
+`[native.macos]`, `[native.ios]`) support `search` and `libs` on `bin`/`test`
+modules, plus `static-libs` and `packages` (and Darwin `frameworks` on
+`macos`/`ios`) on `bin`/`test` modules and local `source` modules with
+`native-bindings = true`. `static-libs` resolves static archives via repeatable
+`--native-lib-dir <dir>`, `FERN_NATIVE_LIB_DIRS` (`;` on Windows, `:` on POSIX),
+relative `search` dirs, package prefixes (e.g. Homebrew), and standard system
+library directories (`VCPKG_ROOT` / `LIB` on Windows).
 
 A workspace uses schema 1 (`workspace.toml`) with explicit member directories
 (nested workspaces up to depth 8, total 256 modules):
@@ -115,7 +143,7 @@ members = [".", "core", "tests"]
 | `fern build` | Build selected `bin` modules (`--release` for `-O2 -g0`; default Debug) |
 | `fern run [-- args...]` | Build and run one selected `bin` module |
 | `fern test [-- args...]` | Build and run selected `test` modules serially |
-| `fern clean` | Remove recognized `bin`/`test` build generations (supported Linux/APFS) |
+| `fern clean` | Remove recognized `bin`/`test` build generations (supported Linux/APFS/Windows NTFS) |
 | `fern lock` | Resolve remote `git-dependencies` / `registry-dependencies` into `fern.lock` |
 
 Common project flags:
@@ -123,6 +151,7 @@ Common project flags:
   `--workspace <file>` (mutually exclusive).
 - `--compiler <path>` (overrides `JOYEER_COMPILER`, beside-fern, and `PATH`).
 - `--module <logical-name>` selects a single workspace member.
+- `--native-lib-dir <dir>` adds a static native library search directory (repeatable).
 - `--release`, `--verbose`, `--offline`, `--frozen`.
 
 Debug builds use `-O0 -gfull` (`-gauto` on macOS when `dsymutil` is absent);

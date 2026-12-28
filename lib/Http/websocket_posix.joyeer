@@ -1,0 +1,39 @@
+// POSIX placeholder backend for WebSocket in Http.
+
+@platform(posix)
+func nativeOpenWebSocket(
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String,
+    timeoutMs: Int,
+    userAgent: String
+): Result<WebSocket, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeWsSendText(socketRaw: Int, text: String): Result<Void, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeWsSendBinary(socketRaw: Int, bytes: [UInt8]): Result<Void, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeWsReceive(socketRaw: Int, maxBytes: Int): Result<WebSocketMessage, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeWsShutdown(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}
+
+@platform(posix)
+func nativeWsClose(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
+    return .Err("WebSocket client backend is not yet implemented on POSIX")
+}

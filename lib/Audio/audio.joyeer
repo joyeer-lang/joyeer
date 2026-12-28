@@ -1,0 +1,257 @@
+// Full-duplex low-latency PCM16 audio capture and playback standard module.
+// Windows backend uses native WASAPI with AudioCategory_Communications for OS-level AEC.
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_input_open")
+private func nativeAudioInputOpen(sampleRate: Int32, channels: Int32): Int
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_input_read")
+private func nativeAudioInputRead(
+    handle: Int,
+    outBytes: initializing [UInt8],
+    maxBytes: Int32,
+    timeoutMs: Int32
+): Int32
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_input_close")
+private func nativeAudioInputClose(handle: Int): Void
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_open")
+private func nativeAudioOutputOpen(sampleRate: Int32, channels: Int32): Int
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_write", pointer: "data")
+private func nativeAudioOutputWrite(handle: Int, data: [UInt8], count: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_flush")
+private func nativeAudioOutputFlush(handle: Int, suppressMs: Int32): Void
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_buffered_ms")
+private func nativeAudioOutputBufferedMs(handle: Int): Int
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_played_ms")
+private func nativeAudioOutputPlayedMs(handle: Int): Int
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_output_close")
+private func nativeAudioOutputClose(handle: Int): Void
+
+@platform(windows)
+@c_extern(symbol: "joyeer_audio_sleep_ms")
+private func nativeAudioSleepMs(ms: Int32): Void
+
+private func audioErrorMessage(code: Int32): String {
+    if code == -1 { return "invalid audio argument" }
+    if code == -2 { return "audio COM initialization failed" }
+    if code == -3 { return "no default audio device found" }
+    if code == -4 { return "audio client initialization failed" }
+    if code == -5 { return "audio device was disconnected or invalidated" }
+    if code == -6 { return "audio stream is closed" }
+    return "audio error (\(code))"
+}
+
+private func clampInt32(value: Int, minVal: Int, maxVal: Int): Int32 {
+    if value < minVal { return minVal as Int32 }
+    if value > maxVal { return maxVal as Int32 }
+    return value as Int32
+}
+
+// Noncopyable RAII microphone capture stream producing signed 16-bit LE PCM bytes.
+public struct AudioInput {
+    var raw: Int
+    public let sampleRate: Int
+    public let channels: Int
+
+    deinit() {
+        if self.raw != 0 {
+            nativeAudioInputClose(handle: self.raw)
+        }
+    }
+
+    public func readChunk(maxBytes: Int = 4800, timeoutMs: Int = 40): Result<[UInt8], String> {
+        if self.raw == 0 {
+            return .Err("audio input is closed")
+        }
+        if maxBytes <= 0 || maxBytes > 2147483647 {
+            return .Err("invalid audio read maxBytes \(maxBytes)")
+        }
+        let clampedTimeout = clampInt32(value: timeoutMs, minVal: 0, maxVal: 2147483647)
+        var out: [UInt8]
+        let status = nativeAudioInputRead(
+            handle: self.raw,
+            outBytes: &out,
+            maxBytes: maxBytes as Int32,
+            timeoutMs: clampedTimeout
+        )
+        if status != 0 {
+            return .Err(audioErrorMessage(code: status))
+        }
+        return .Ok(out)
+    }
+
+    public mutating func close(): Void {
+        if self.raw != 0 {
+            nativeAudioInputClose(handle: self.raw)
+            &self.raw = 0
+        }
+    }
+}
+
+// Lightweight thread-safe handle to an open AudioOutput for cross-thread writes and flushes.
+// Backed by an internal handle table so operations after the owning AudioOutput closes fail safely.
+public struct AudioOutputHandle {
+    let raw: Int
+
+    public func writePcm(bytes: [UInt8]): Result<Void, String> {
+        if self.raw == 0 {
+            return .Err("audio output is closed")
+        }
+        if bytes.count == 0 {
+            return .Ok(())
+        }
+        let status = nativeAudioOutputWrite(handle: self.raw, data: bytes, count: bytes.count)
+        if status != 0 {
+            return .Err(audioErrorMessage(code: status))
+        }
+        return .Ok(())
+    }
+
+    public func flush(suppressMs: Int = 0): Void {
+        if self.raw != 0 {
+            let clamped = clampInt32(value: suppressMs, minVal: 0, maxVal: 60000)
+            nativeAudioOutputFlush(handle: self.raw, suppressMs: clamped)
+        }
+    }
+
+    public func bufferedMillis(): Int {
+        if self.raw == 0 { return 0 }
+        return nativeAudioOutputBufferedMs(handle: self.raw)
+    }
+
+    public func playedMillis(): Int {
+        if self.raw == 0 { return 0 }
+        return nativeAudioOutputPlayedMs(handle: self.raw)
+    }
+}
+
+// Noncopyable RAII speaker playback stream with non-blocking ring buffer and instant click-free flush.
+public struct AudioOutput {
+    var raw: Int
+    public let sampleRate: Int
+    public let channels: Int
+
+    deinit() {
+        if self.raw != 0 {
+            nativeAudioOutputClose(handle: self.raw)
+        }
+    }
+
+    public func handle(): AudioOutputHandle {
+        return AudioOutputHandle(raw: self.raw)
+    }
+
+    public func writePcm(bytes: [UInt8]): Result<Void, String> {
+        if self.raw == 0 {
+            return .Err("audio output is closed")
+        }
+        if bytes.count == 0 {
+            return .Ok(())
+        }
+        let status = nativeAudioOutputWrite(handle: self.raw, data: bytes, count: bytes.count)
+        if status != 0 {
+            return .Err(audioErrorMessage(code: status))
+        }
+        return .Ok(())
+    }
+
+    public func flush(suppressMs: Int = 0): Void {
+        if self.raw != 0 {
+            let clamped = clampInt32(value: suppressMs, minVal: 0, maxVal: 60000)
+            nativeAudioOutputFlush(handle: self.raw, suppressMs: clamped)
+        }
+    }
+
+    public func bufferedMillis(): Int {
+        if self.raw == 0 { return 0 }
+        return nativeAudioOutputBufferedMs(handle: self.raw)
+    }
+
+    public func playedMillis(): Int {
+        if self.raw == 0 { return 0 }
+        return nativeAudioOutputPlayedMs(handle: self.raw)
+    }
+
+    public mutating func close(): Void {
+        if self.raw != 0 {
+            nativeAudioOutputClose(handle: self.raw)
+            &self.raw = 0
+        }
+    }
+}
+
+public func openAudioInput(sampleRate: Int = 24000, channels: Int = 1): Result<AudioInput, String> {
+    if sampleRate < 8000 || sampleRate > 96000 {
+        return .Err("unsupported audio input sampleRate \(sampleRate)")
+    }
+    if channels < 1 || channels > 2 {
+        return .Err("unsupported audio input channels \(channels)")
+    }
+    let raw = nativeAudioInputOpen(sampleRate: sampleRate as Int32, channels: channels as Int32)
+    if raw == 0 {
+        return .Err("failed to open default audio input device (WASAPI)")
+    }
+    return .Ok(AudioInput(raw: raw, sampleRate: sampleRate, channels: channels))
+}
+
+public func openAudioOutput(sampleRate: Int = 24000, channels: Int = 1): Result<AudioOutput, String> {
+    if sampleRate < 8000 || sampleRate > 96000 {
+        return .Err("unsupported audio output sampleRate \(sampleRate)")
+    }
+    if channels < 1 || channels > 2 {
+        return .Err("unsupported audio output channels \(channels)")
+    }
+    let raw = nativeAudioOutputOpen(sampleRate: sampleRate as Int32, channels: channels as Int32)
+    if raw == 0 {
+        return .Err("failed to open default audio output device (WASAPI)")
+    }
+    return .Ok(AudioOutput(raw: raw, sampleRate: sampleRate, channels: channels))
+}
+
+public func sleepMillis(ms: Int): Void {
+    if ms > 0 {
+        nativeAudioSleepMs(ms: clampInt32(value: ms, minVal: 1, maxVal: 2147483647))
+    }
+}
+
+// Compute peak-normalized average amplitude (0.0 .. 1.0) for signed 16-bit LE PCM bytes.
+// Useful for voice-orb visualization and local speech activity metering without float sqrt.
+public func pcm16Level(bytes: [UInt8]): Float {
+    let sampleCount = bytes.count / 2
+    if sampleCount <= 0 {
+        return 0.0
+    }
+    var sumAbs: Int = 0
+    var i = 0
+    while i + 1 < bytes.count {
+        let lo = byteToInt(value: bytes[i])
+        let hi = byteToInt(value: bytes[i + 1])
+        let raw = lo | (hi << 8)
+        let signed = if raw >= 32768 { raw - 65536 } else { raw }
+        let mag = if signed < 0 { 0 - signed } else { signed }
+        sumAbs += mag
+        i += 2
+    }
+    // Scale mean absolute amplitude so normal conversational speech sits around 0.25..0.85.
+    let avg = (sumAbs as Double) / (sampleCount as Double)
+    let normalized = avg / 8192.0
+    if normalized >= 1.0 {
+        return 1.0
+    }
+    return normalized as Float
+}

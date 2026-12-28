@@ -21,7 +21,7 @@ public struct HttpResponse {
 
 extension HttpResponse: Equatable {}
 
-private func joinChunks(pieces: inout [String]): String {
+func joinChunks(pieces: inout [String]): String {
     if pieces.count == 0 { return "" }
     var active = pieces.count
     while active > 1 {

@@ -204,15 +204,17 @@ public struct AppTasks<A> {
         return delivered
     }
 
-    // Joins every still-running background task and frees storage cleanly on app shutdown.
+    // Closes every task receiver first so interdependent workers can wake and exit
+    // regardless of registration order, then joins all handles cleanly on app shutdown.
     public consuming func shutdown(): Void {
+        var handles: [JoinHandle<Void>] = []
         var draining = true
         while draining {
             let popped = &self.pending.removeLast()
             match consume popped {
                 .Some(task) => {
                     consume task.receiver.close()
-                    consume task.handle.join()
+                    &handles.append(element: consume task.handle)
                 },
                 .None => { draining = false },
             }
@@ -224,12 +226,21 @@ public struct AppTasks<A> {
             match consume popped {
                 .Some(stream) => {
                     consume stream.receiver.close()
-                    consume stream.handle.join()
+                    &handles.append(element: consume stream.handle)
                 },
                 .None => { drainingStreams = false },
             }
         }
         consume self.streams.consumeEmpty()
+        var joining = true
+        while joining {
+            let popped = &handles.removeLast()
+            match consume popped {
+                .Some(handle) => { consume handle.join() },
+                .None => { joining = false },
+            }
+        }
+        consume handles.consumeEmpty()
     }
 }
 
@@ -314,6 +325,8 @@ public struct AppDriver<S, A: Copyable> {
     var lastTitlebarClickNs: UInt64
     var lastTitlebarClickX: Float
     var lastTitlebarClickY: Float
+    var lastMouseX: Float
+    var lastMouseY: Float
     var keyboardBottomInset: Float
     var draggingTextNode: Int
     var lastCursor: CursorKind
@@ -530,6 +543,8 @@ public struct AppDriver<S, A: Copyable> {
                             &self.needsPaint = true
                         },
                         .MouseMove(x: mx, y: my, modifiers: _, timestampNs: _) => {
+                            &self.lastMouseX = mx
+                            &self.lastMouseY = my
                             if self.draggingTextNode >= 0 && self.draggingTextNode < self.retained.nodes.count {
                                 let byteIdx = hitTestTextByte(
                                     tree: self.retained,
@@ -553,6 +568,8 @@ public struct AppDriver<S, A: Copyable> {
                             }
                         },
                         .MouseDown(x: mx, y: my, button: btn, modifiers: mods, timestampNs: ts) => {
+                            &self.lastMouseX = mx
+                            &self.lastMouseY = my
                             match btn {
                                 .Left => {
                                     let hit = hitTest(tree: self.retained, x: mx, y: my)
@@ -633,23 +650,48 @@ public struct AppDriver<S, A: Copyable> {
                             }
                         },
                         .MouseWheel(deltaX: _, deltaY: dy, modifiers: _, timestampNs: _) => {
-                            var scrollIdx = -1
-                            if self.retained.hoveredNode >= 0 && self.retained.hoveredNode < self.retained.nodes.count {
-                                var cur = self.retained.hoveredNode
-                                while cur >= 0 {
-                                    if self.retained.nodes[cur].isScrollView {
-                                        scrollIdx = cur
-                                        break
+                            let effSafe = self.effectiveSafeArea()
+                            var scrolled = false
+                            if self.lastMouseX >= 0.0 && self.lastMouseY >= 0.0 {
+                                scrolled = scrollAt(
+                                    tree: &self.retained,
+                                    x: self.lastMouseX,
+                                    y: self.lastMouseY,
+                                    deltaY: dy,
+                                    safeArea: effSafe)
+                            }
+                            if !scrolled {
+                                var scrollIdx = -1
+                                if self.retained.hoveredNode >= 0 && self.retained.hoveredNode < self.retained.nodes.count {
+                                    var cur = self.retained.hoveredNode
+                                    while cur >= 0 {
+                                        if self.retained.nodes[cur].isScrollView {
+                                            scrollIdx = cur
+                                            break
+                                        }
+                                        cur = self.retained.nodes[cur].parentIdx
                                     }
-                                    cur = self.retained.nodes[cur].parentIdx
+                                }
+                                if scrollIdx < 0 && self.lastMouseX < 0.0 {
+                                    var ni = 0
+                                    while ni < self.retained.nodes.count {
+                                        if self.retained.nodes[ni].isScrollView {
+                                            scrollIdx = ni
+                                            break
+                                        }
+                                        ni += 1
+                                    }
+                                }
+                                if scrollIdx >= 0 {
+                                    scrolled = scrollNodeByPx(
+                                        tree: &self.retained,
+                                        scrollIdx: scrollIdx,
+                                        deltaPx: 0.0 - dy * 40.0,
+                                        safeArea: effSafe)
                                 }
                             }
-                            if scrollIdx >= 0 {
-                                let effSafe = self.effectiveSafeArea()
-                                let r = self.retained.nodes[scrollIdx].paintRect
-                                if scrollAt(tree: &self.retained, x: r.x + 1.0, y: r.y + 1.0, deltaY: dy, safeArea: effSafe) {
-                                    &self.needsPaint = true
-                                }
+                            if scrolled {
+                                &self.needsPaint = true
                             }
                         },
                         .TouchBegan(touchId: tid, x: tx, y: ty, timestampNs: ts) => {
@@ -890,6 +932,15 @@ public struct AppDriver<S, A: Copyable> {
                             dpiScale: dpi,
                             safeArea: effSafe)
                         &self.needsLayout = false
+                        if self.lastMouseX >= 0.0 && self.lastMouseY >= 0.0 {
+                            if updateHover(tree: &self.retained, x: self.lastMouseX, y: self.lastMouseY) {
+                                let still = stepTransitions(tree: &self.retained, dtMs: 0.0)
+                                if still {
+                                    &self.animating = true
+                                }
+                                &self.updateCursorForHover()
+                            }
+                        }
                         &self.syncImeRect()
                     }
                     &self.scene.clear()
@@ -1012,6 +1063,8 @@ public func createAppDriver<S, A: Copyable>(
         lastTitlebarClickNs: 0,
         lastTitlebarClickX: 0.0,
         lastTitlebarClickY: 0.0,
+        lastMouseX: -1.0,
+        lastMouseY: -1.0,
         keyboardBottomInset: 0.0,
         draggingTextNode: -1,
         lastCursor: .Default,
