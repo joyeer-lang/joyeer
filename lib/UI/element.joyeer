@@ -9,6 +9,7 @@ public enum ElementKind<A: Copyable> {
     Checkbox(label: String, checked: Bool, onToggle: A?),
     ScrollView,
     ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color, fromEnd: Bool),
+    Modal(onDismiss: A?),
 }
 
 public struct Element<A: Copyable> {
@@ -378,6 +379,177 @@ public func Badge<A: Copyable>(
     }
 }
 
+// Pill toggle switch with animated background hover transition and circular thumb.
+public func ToggleSwitch<A: Copyable>(
+    checked: Bool,
+    onToggle: A,
+    activeColor: Color = colorRgb8(r: 37, g: 99, b: 235),
+    inactiveColor: Color = colorRgb8(r: 71, g: 85, b: 105),
+    thumbColor: Color = colorRgb8(r: 255, g: 255, b: 255),
+    key: String? = nil): Element<A> {
+    return View(
+        styles: [
+            .Width(.Px(42.0)),
+            .Height(.Px(24.0)),
+            .CornerRadius(12.0),
+            .Padding(2.0),
+            .FlexDirection(.Row),
+            .Align(.Center),
+            .Justify(if checked { .End } else { .Start }),
+            .FlexShrink(0.0),
+            .Background(if checked { activeColor } else { inactiveColor }),
+            .Transition(ms: 120),
+        ],
+        key: key,
+        onClick: .Some(onToggle)) {
+        View(styles: [
+            .Width(.Px(20.0)),
+            .Height(.Px(20.0)),
+            .CornerRadius(10.0),
+            .Background(thumbColor),
+            .Shadow(blur: 4.0, offsetY: 1.0, color: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.25)),
+        ])
+    }
+}
+
+// Full-window modal backdrop isolating pointer, scroll, and Escape handling from background content.
+// Clicking the dimmed backdrop outside children invokes `onDismiss`; clicks inside children do not bubble to it.
+public func Modal<A: Copyable>(
+    onDismiss: A? = nil,
+    backdropColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.45),
+    styles: [Style] = [],
+    key: String? = nil,
+    @collect children: consuming [Element<A>] = []): Element<A> {
+    var combined: [Style] = [
+        .Position(.Absolute),
+        .Inset(Inset(top: 0.0, right: 0.0, bottom: 0.0, left: 0.0)),
+        .FlexDirection(.Column),
+        .Justify(.Center),
+        .Align(.Center),
+        .PaddingEdges(Edges(top: 44.0, right: 28.0, bottom: 28.0, left: 28.0)),
+        .Background(backdropColor),
+    ]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .Modal(onDismiss: onDismiss),
+        styles: consume combined,
+        onClick: nil,
+        children: consume children)
+}
+
+// Centered elevated modal dialog panel rendered inside a dimmed Modal backdrop.
+public func Dialog<A: Copyable>(
+    onDismiss: A? = nil,
+    width: Length = .Percent(60.0),
+    maxWidth: Length = .Px(560.0),
+    height: Length = .Auto,
+    maxHeight: Length = .Percent(86.0),
+    cornerRadius: Float = 16.0,
+    backdropColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.45),
+    background: Color = colorRgb8(r: 22, g: 28, b: 40),
+    borderColor: Color = colorRgba8(r: 255, g: 255, b: 255, a: 26),
+    shadowColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.48),
+    styles: [Style] = [],
+    key: String? = nil,
+    @collect children: consuming [Element<A>] = []): Element<A> {
+    var boxStyles: [Style] = [
+        .FlexDirection(.Column),
+        .Width(width),
+        .MaxWidth(maxWidth),
+        .Height(height),
+        .MaxHeight(maxHeight),
+        .CornerRadius(cornerRadius),
+        .Background(background),
+        .Border(width: 1.0, color: borderColor),
+        .Shadow(blur: 32.0, offsetY: 16.0, color: shadowColor),
+    ]
+    for style in styles {
+        &boxStyles.append(element: style)
+    }
+    return Modal(onDismiss: onDismiss, backdropColor: backdropColor, key: key) {
+        Element(
+            key: .Some("dialog-surface"),
+            kind: .Box,
+            styles: consume boxStyles,
+            onClick: nil,
+            children: consume children)
+    }
+}
+
+// Centered left/right split-pane modal dialog (e.g., Settings dialog with navigation sidebar and detail pane).
+public func SplitDialog<A: Copyable>(
+    sidebar: consuming Element<A>,
+    content: consuming Element<A>,
+    onDismiss: A? = nil,
+    sidebarWidth: Float = 224.0,
+    width: Length = .Percent(82.0),
+    maxWidth: Length = .Px(920.0),
+    height: Length = .Percent(84.0),
+    maxHeight: Length = .Px(680.0),
+    cornerRadius: Float = 16.0,
+    backdropColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.45),
+    sidebarBackground: Color = colorRgb8(r: 22, g: 27, b: 38),
+    contentBackground: Color = colorRgb8(r: 17, g: 22, b: 32),
+    borderColor: Color = colorRgba8(r: 255, g: 255, b: 255, a: 26),
+    dividerColor: Color = colorRgba8(r: 255, g: 255, b: 255, a: 18),
+    shadowColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.50),
+    key: String? = nil): Element<A> {
+    let innerRadius: Float = if cornerRadius > 1.0 { cornerRadius - 1.0 } else { 0.0 }
+    return Modal(onDismiss: onDismiss, backdropColor: backdropColor, key: key) {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Width(width),
+                .MaxWidth(maxWidth),
+                .Height(height),
+                .MaxHeight(maxHeight),
+                .Padding(1.0),
+                .CornerRadius(cornerRadius),
+                .Background(contentBackground),
+                .Border(width: 1.0, color: borderColor),
+                .Shadow(blur: 32.0, offsetY: 16.0, color: shadowColor),
+            ],
+            key: "split-dialog-surface") {
+            View(
+                styles: [
+                    .FlexDirection(.Column),
+                    .Width(.Px(sidebarWidth)),
+                    .FlexShrink(0.0),
+                    .Height(.Percent(100.0)),
+                    .Background(sidebarBackground),
+                    .CornerRadii(Corners(
+                        topLeft: innerRadius,
+                        topRight: 0.0,
+                        bottomRight: 0.0,
+                        bottomLeft: innerRadius)),
+                ],
+                key: "split-dialog-sidebar") {
+                consume sidebar
+            }
+            VerticalDivider(color: dividerColor)
+            View(
+                styles: [
+                    .FlexDirection(.Column),
+                    .FlexGrow(1.0),
+                    .MinWidth(.Px(0.0)),
+                    .Height(.Percent(100.0)),
+                    .Background(contentBackground),
+                    .CornerRadii(Corners(
+                        topLeft: 0.0,
+                        topRight: innerRadius,
+                        bottomRight: innerRadius,
+                        bottomLeft: 0.0)),
+                ],
+                key: "split-dialog-content") {
+                consume content
+            }
+        }
+    }
+}
+
 // Recursively transforms actions carried by an Element<A> subtree into Element<B> for TEA composition.
 public func mapAction<A: Copyable, B: Copyable>(
     element: Element<A>,
@@ -416,6 +588,11 @@ public func mapAction<A: Copyable, B: Copyable>(
             },
             activeColor: ac,
             fromEnd: fe),
+        .Modal(onDismiss: opt) => .Modal(
+            onDismiss: match opt {
+                .Some(a) => .Some(transform(a)),
+                .None => nil,
+            }),
     }
     let mappedClick: B? = match element.onClick {
         .Some(a) => .Some(transform(a)),

@@ -1418,6 +1418,138 @@ func testOverflowingScrollViewDoesNotShrinkSiblings(): Result<Void, String> {
     return .Ok(())
 }
 
+func testModalSplitDialogIsolation(): Result<Void, String> {
+    let sidebar: UI.Element<M2TestAction> = UI.VStack(gap: 6.0, styles: [.Padding(12.0)], key: "dlg-nav") {
+        UI.Button(label: "General", onClick: .ItemClick(10), key: "dlg-nav-general")
+    }
+    let content: UI.Element<M2TestAction> = UI.VStack(gap: 12.0, styles: [.Padding(20.0), .FlexGrow(1.0)], key: "dlg-body") {
+        UI.Text(value: "Settings Title", key: "dlg-title")
+        UI.ToggleSwitch(checked: true, onToggle: .ItemClick(20), key: "dlg-toggle")
+    }
+    let root: UI.Element<M2TestAction> = UI.HStack(
+        gap: 0.0,
+        styles: [.Width(.Px(1000.0)), .Height(.Px(700.0))]) {
+        UI.View(styles: [.Width(.Px(200.0)), .Height(.Percent(100.0))], key: "bg-sidebar") {
+            UI.Button(label: "Background Btn", onClick: .UnderClick, key: "bg-btn")
+        }
+        UI.ResizeHandle(
+            onDrag: makeResizeTestAction,
+            onReset: .Some(.ItemClick(999)),
+            key: "bg-splitter")
+        UI.View(styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "bg-main")
+        UI.SplitDialog(
+            sidebar: consume sidebar,
+            content: consume content,
+            onDismiss: .Some(.ItemClick(404)),
+            sidebarWidth: 220.0,
+            width: .Px(700.0),
+            maxWidth: .Px(700.0),
+            height: .Px(500.0),
+            maxHeight: .Px(500.0),
+            key: "settings-modal")
+    }
+
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    var changeHandlers: [(String): M2TestAction] = []
+    var dragHandlers: [(Float): M2TestAction] = []
+    UI.reconcileFull(
+        tree: &tree,
+        root: root,
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1000.0, availableHeight: 700.0)
+
+    if tree.topmostModalNode < 0 {
+        return .Err("expected topmostModalNode >= 0 when SplitDialog is mounted")
+    }
+
+    let leftIdx = tree.findByIdentity(identity: "root/k:settings-modal/k:split-dialog-surface/k:split-dialog-sidebar")
+    let rightIdx = tree.findByIdentity(identity: "root/k:settings-modal/k:split-dialog-surface/k:split-dialog-content")
+    if leftIdx < 0 || rightIdx < 0 {
+        return .Err("SplitDialog sidebar or content pane missing")
+    }
+    let lr = tree.nodes[leftIdx].paintRect
+    let rr = tree.nodes[rightIdx].paintRect
+    if lr.width < 219.0 || lr.width > 221.0 {
+        return .Err("unexpected SplitDialog sidebar width \(lr.width)")
+    }
+    if rr.x < lr.x + lr.width {
+        return .Err("SplitDialog content pane overlapped sidebar pane")
+    }
+
+    // 1. Clicking outside the dialog card on the dimmed backdrop triggers onDismiss (404).
+    let hitBackdrop = UI.hitTest(tree: tree, x: 10.0, y: 10.0)
+    if hitBackdrop.actionIndex < 0 || actions[hitBackdrop.actionIndex] != .ItemClick(404) {
+        return .Err("expected backdrop click to trigger modal onDismiss")
+    }
+
+    // 2. Clicking on empty space inside the dialog content pane must NOT bubble to onDismiss.
+    let hitEmptyInside = UI.hitTest(tree: tree, x: rr.x + rr.width - 20.0, y: rr.y + rr.height - 20.0)
+    if hitEmptyInside.actionIndex >= 0 {
+        return .Err("click inside SplitDialog body unexpectedly bubbled to backdrop onDismiss")
+    }
+
+    // 3. Clicking the background ResizeHandle coordinates (x=200, y=350 — inside the dialog sidebar)
+    //    must NOT hit the background ResizeHandle!
+    let hitOverBgSplitter = UI.hitTest(tree: tree, x: 200.0, y: 350.0)
+    if hitOverBgSplitter.nodeIndex >= 0 && tree.nodes[hitOverBgSplitter.nodeIndex].isResizeHandle {
+        return .Err("background ResizeHandle stole pointer hit through SplitDialog")
+    }
+
+    // 4. Clicking the ToggleSwitch inside the dialog triggers its own action (20).
+    let toggleIdx = tree.findByIdentity(identity: "root/k:settings-modal/k:split-dialog-surface/k:split-dialog-content/k:dlg-body/k:dlg-toggle")
+    if toggleIdx < 0 {
+        return .Err("ToggleSwitch inside SplitDialog missing")
+    }
+    let tr = tree.nodes[toggleIdx].paintRect
+    let hitToggle = UI.hitTest(tree: tree, x: tr.x + tr.width * 0.5, y: tr.y + tr.height * 0.5)
+    if hitToggle.actionIndex < 0 || actions[hitToggle.actionIndex] != .ItemClick(20) {
+        return .Err("ToggleSwitch inside SplitDialog did not fire its toggle action")
+    }
+
+    // 5. Verify painter's-order draw batching: background text followed by modal backdrop quad
+    //    followed by modal shadow & quad must create distinct ordered GPU batches (never letting
+    //    background text render on top of the modal dialog).
+    var scene = UI.newScene()
+    let bgSprite = UI.MonochromeSprite(
+        bounds: UI.Rect(x: 10.0, y: 10.0, width: 8.0, height: 12.0),
+        clip: UI.unclippedRect(),
+        uv: UI.UvRect(u0: 0.0, v0: 0.0, u1: 0.1, v1: 0.1),
+        color: UI.colorRgb8(r: 255, g: 255, b: 255))
+    &scene.pushMonochromeSprite(sprite: bgSprite)
+    &scene.pushMonochromeSprite(sprite: bgSprite)
+    &scene.pushQuad(quad: UI.Quad(
+        bounds: UI.Rect(x: 0.0, y: 0.0, width: 400.0, height: 300.0),
+        clip: UI.unclippedRect(),
+        background: UI.colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.5),
+        borderColor: UI.colorTransparent(),
+        cornerRadii: UI.zeroCorners(),
+        borderWidths: UI.zeroEdges()))
+    &scene.pushShadow(shadow: UI.Shadow(
+        bounds: UI.Rect(x: 50.0, y: 50.0, width: 300.0, height: 200.0),
+        clip: UI.unclippedRect(),
+        color: UI.colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.4),
+        cornerRadius: 12.0,
+        blurRadius: 20.0,
+        offsetX: 0.0,
+        offsetY: 8.0))
+    &scene.pushQuad(quad: UI.Quad(
+        bounds: UI.Rect(x: 50.0, y: 50.0, width: 300.0, height: 200.0),
+        clip: UI.unclippedRect(),
+        background: UI.colorRgb8(r: 30, g: 40, b: 56),
+        borderColor: UI.colorTransparent(),
+        cornerRadii: UI.uniformCorners(radius: 12.0),
+        borderWidths: UI.zeroEdges()))
+    &scene.pushMonochromeSprite(sprite: bgSprite)
+    if scene.batchCount() != 5 {
+        return .Err("expected 5 coalesced painter-order draw batches (mono, quad, shadow, quad, mono), got \(scene.batchCount())")
+    }
+
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1434,6 +1566,7 @@ func runAll(): Result<Void, String> {
     testCustomFontAndLucideIconFont()?
     testResizeHandleHitTestAndOverlay()?
     testOverflowingScrollViewDoesNotShrinkSiblings()?
+    testModalSplitDialogIsolation()?
     return .Ok(())
 }
 

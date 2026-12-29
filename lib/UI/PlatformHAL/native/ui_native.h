@@ -81,6 +81,11 @@ extern "C" {
 #define JOYEER_UI_SHADOW_BYTES       64
 #define JOYEER_UI_MONO_SPRITE_BYTES  64
 #define JOYEER_UI_POLY_SPRITE_BYTES  64
+#define JOYEER_UI_DRAW_BATCH_BYTES   12
+#define JOYEER_UI_BATCH_SHADOW       0u
+#define JOYEER_UI_BATCH_QUAD         1u
+#define JOYEER_UI_BATCH_MONO         2u
+#define JOYEER_UI_BATCH_POLY         3u
 #define JOYEER_UI_TEXT_METRICS_BYTES 16
 #define JOYEER_UI_SHAPED_GLYPH_BYTES 24
 #define JOYEER_UI_GLYPH_INFO_BYTES   16
@@ -172,6 +177,15 @@ int32_t joyeer_ui_frame_submit(
     const uint8_t* shadows, int64_t shadow_count,
     const uint8_t* mono_sprites, int64_t mono_count,
     const uint8_t* poly_sprites, int64_t poly_count);
+
+int32_t joyeer_ui_frame_submit_batched(
+    int64_t window,
+    float clear_r, float clear_g, float clear_b, float clear_a,
+    const uint8_t* quads, int64_t quad_count,
+    const uint8_t* shadows, int64_t shadow_count,
+    const uint8_t* mono_sprites, int64_t mono_count,
+    const uint8_t* poly_sprites, int64_t poly_count,
+    const uint8_t* batches, int64_t batch_count);
 
 float joyeer_ui_bits_to_f32(uint32_t bits);
 
@@ -285,7 +299,8 @@ int32_t joyeer_ui_internal_renderer_submit(
     const uint8_t* quads, int64_t quad_count,
     const uint8_t* shadows, int64_t shadow_count,
     const uint8_t* mono_sprites, int64_t mono_count,
-    const uint8_t* poly_sprites, int64_t poly_count);
+    const uint8_t* poly_sprites, int64_t poly_count,
+    const uint8_t* batches, int64_t batch_count);
 
 #endif /* _WIN32 */
 
@@ -365,7 +380,8 @@ int32_t joyeer_ui_internal_metal_submit(
     const uint8_t* quads, int64_t quad_count,
     const uint8_t* shadows, int64_t shadow_count,
     const uint8_t* mono_sprites, int64_t mono_count,
-    const uint8_t* poly_sprites, int64_t poly_count);
+    const uint8_t* poly_sprites, int64_t poly_count,
+    const uint8_t* batches, int64_t batch_count);
 
 #endif /* __APPLE__ */
 

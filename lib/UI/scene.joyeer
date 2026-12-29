@@ -1,6 +1,6 @@
 import UI.PlatformHAL
 
-// Flat byte-packed scene batch submitted to the GPU renderer.
+// Flat byte-packed scene batch submitted to the GPU renderer in exact painter's order.
 public struct Scene {
     var quadData: [UInt8]
     var quadTotal: Int
@@ -10,6 +10,9 @@ public struct Scene {
     var monoTotal: Int
     var polyData: [UInt8]
     var polyTotal: Int
+    var batchKinds: [UInt32]
+    var batchStarts: [UInt32]
+    var batchCounts: [UInt32]
 
     public mutating func clear(): Void {
         &self.quadData = []
@@ -20,6 +23,25 @@ public struct Scene {
         &self.monoTotal = 0
         &self.polyData = []
         &self.polyTotal = 0
+        &self.batchKinds = []
+        &self.batchStarts = []
+        &self.batchCounts = []
+    }
+
+    mutating func recordBatch(kind: UInt32, index: Int): Void {
+        let idxU32 = index as UInt32
+        let n = self.batchKinds.count
+        if n > 0 {
+            let last = n - 1
+            if self.batchKinds[last] == kind &&
+                self.batchStarts[last] + self.batchCounts[last] == idxU32 {
+                &self.batchCounts[last] = self.batchCounts[last] + 1
+                return
+            }
+        }
+        &self.batchKinds.append(element: kind)
+        &self.batchStarts.append(element: idxU32)
+        &self.batchCounts.append(element: 1)
     }
 
     public func quadCount(): Int {
@@ -36,6 +58,10 @@ public struct Scene {
 
     public func polySpriteCount(): Int {
         return self.polyTotal
+    }
+
+    public func batchCount(): Int {
+        return self.batchKinds.count
     }
 
     public func quadBytes(): [UInt8] {
@@ -73,6 +99,8 @@ public struct Scene {
             borderRight: quad.borderWidths.right,
             borderBottom: quad.borderWidths.bottom,
             borderLeft: quad.borderWidths.left)
+        let idx = self.quadTotal
+        &self.recordBatch(kind: UI.PlatformHAL.drawBatchKindQuad, index: idx)
         &self.quadTotal += 1
     }
 
@@ -101,6 +129,8 @@ public struct Scene {
             blurRadius: shadow.blurRadius,
             offsetX: shadow.offsetX,
             offsetY: shadow.offsetY)
+        let idx = self.shadowTotal
+        &self.recordBatch(kind: UI.PlatformHAL.drawBatchKindShadow, index: idx)
         &self.shadowTotal += 1
     }
 
@@ -127,6 +157,8 @@ public struct Scene {
             u1: sprite.uv.u1, v1: sprite.uv.v1,
             r: sprite.color.r, g: sprite.color.g,
             b: sprite.color.b, a: sprite.color.a)
+        let idx = self.monoTotal
+        &self.recordBatch(kind: UI.PlatformHAL.drawBatchKindMono, index: idx)
         &self.monoTotal += 1
     }
 
@@ -150,18 +182,31 @@ public struct Scene {
             u1: sprite.uv.u1, v1: sprite.uv.v1,
             r: sprite.tint.r, g: sprite.tint.g,
             b: sprite.tint.b, a: sprite.tint.a)
+        let idx = self.polyTotal
+        &self.recordBatch(kind: UI.PlatformHAL.drawBatchKindPoly, index: idx)
         &self.polyTotal += 1
     }
 
     public func submit(window: borrowing Window, clearColor: Color): Result<Void, WindowError> {
-        return match UI.PlatformHAL.submitHalFrame(
+        var batchBytes: [UInt8] = []
+        var i = 0
+        while i < self.batchKinds.count {
+            UI.PlatformHAL.packDrawBatchBytes(
+                buffer: &batchBytes,
+                kind: self.batchKinds[i],
+                start: self.batchStarts[i],
+                count: self.batchCounts[i])
+            i += 1
+        }
+        return match UI.PlatformHAL.submitHalFrameBatched(
             window: window.native,
             clearR: clearColor.r, clearG: clearColor.g,
             clearB: clearColor.b, clearA: clearColor.a,
             quads: self.quadData, quadCount: self.quadTotal,
             shadows: self.shadowData, shadowCount: self.shadowTotal,
             monoSprites: self.monoData, monoCount: self.monoTotal,
-            polySprites: self.polyData, polyCount: self.polyTotal) {
+            polySprites: self.polyData, polyCount: self.polyTotal,
+            batches: batchBytes, batchCount: self.batchKinds.count) {
             .Ok(()) => .Ok(()),
             .Err(err) => .Err(mapHalError(error: err)),
         }
@@ -173,5 +218,6 @@ public func newScene(): Scene {
         quadData: [], quadTotal: 0,
         shadowData: [], shadowTotal: 0,
         monoData: [], monoTotal: 0,
-        polyData: [], polyTotal: 0)
+        polyData: [], polyTotal: 0,
+        batchKinds: [], batchStarts: [], batchCounts: [])
 }

@@ -22,6 +22,19 @@ private func nativeFrameSubmit(
     monoSprites: [UInt8], monoCount: Int,
     polySprites: [UInt8], polyCount: Int): Int32
 
+@c_extern(symbol: "joyeer_ui_frame_submit_batched",
+    pointer: "quads", pointer: "shadows",
+    pointer: "monoSprites", pointer: "polySprites",
+    pointer: "batches")
+private func nativeFrameSubmitBatched(
+    window: Int,
+    clearR: Float, clearG: Float, clearB: Float, clearA: Float,
+    quads: [UInt8], quadCount: Int,
+    shadows: [UInt8], shadowCount: Int,
+    monoSprites: [UInt8], monoCount: Int,
+    polySprites: [UInt8], polyCount: Int,
+    batches: [UInt8], batchCount: Int): Int32
+
 public let atlasFormatR8: UInt32 = 1
 public let atlasFormatBgra8: UInt32 = 2
 public let monoAtlasId: UInt32 = 1
@@ -31,6 +44,11 @@ public let quadWireBytes: Int = 96
 public let shadowWireBytes: Int = 64
 public let monoSpriteWireBytes: Int = 64
 public let polySpriteWireBytes: Int = 64
+public let drawBatchWireBytes: Int = 12
+public let drawBatchKindShadow: UInt32 = 0
+public let drawBatchKindQuad: UInt32 = 1
+public let drawBatchKindMono: UInt32 = 2
+public let drawBatchKindPoly: UInt32 = 3
 
 // Appends one 96-byte little-endian Quad record matching Decision 0043 §5.
 public func packQuadBytes(
@@ -162,6 +180,48 @@ public func uploadHalAtlas(
         atlasId: atlasId,
         x: x, y: y, width: width, height: height,
         pixels: pixels, pixelsLen: pixels.count)
+    if status != 0 {
+        return .Err(halErrorFromStatus(status: status))
+    }
+    return .Ok(())
+}
+
+// Appends one 12-byte little-endian DrawBatch record (kind, start, count).
+public func packDrawBatchBytes(
+    buffer: inout [UInt8],
+    kind: UInt32,
+    start: UInt32,
+    count: UInt32): Void {
+    appendU32LE(buffer: &buffer, value: kind)
+    appendU32LE(buffer: &buffer, value: start)
+    appendU32LE(buffer: &buffer, value: count)
+}
+
+public func submitHalFrameBatched(
+    window: borrowing NativeWindow,
+    clearR: Float, clearG: Float, clearB: Float, clearA: Float,
+    quads: [UInt8], quadCount: Int,
+    shadows: [UInt8], shadowCount: Int,
+    monoSprites: [UInt8] = [], monoCount: Int = 0,
+    polySprites: [UInt8] = [], polyCount: Int = 0,
+    batches: [UInt8] = [], batchCount: Int = 0): Result<Void, HalError> {
+    if !window.isOpen() { return .Err(.InvalidHandle) }
+    if quadCount < 0 || shadowCount < 0 || monoCount < 0 || polyCount < 0 || batchCount < 0 {
+        return .Err(.InvalidArgument)
+    }
+    if quads.count < quadCount * quadWireBytes { return .Err(.InvalidArgument) }
+    if shadows.count < shadowCount * shadowWireBytes { return .Err(.InvalidArgument) }
+    if monoSprites.count < monoCount * monoSpriteWireBytes { return .Err(.InvalidArgument) }
+    if polySprites.count < polyCount * polySpriteWireBytes { return .Err(.InvalidArgument) }
+    if batches.count < batchCount * drawBatchWireBytes { return .Err(.InvalidArgument) }
+    let status = nativeFrameSubmitBatched(
+        window: window.rawHandle(),
+        clearR: clearR, clearG: clearG, clearB: clearB, clearA: clearA,
+        quads: quads, quadCount: quadCount,
+        shadows: shadows, shadowCount: shadowCount,
+        monoSprites: monoSprites, monoCount: monoCount,
+        polySprites: polySprites, polyCount: polyCount,
+        batches: batches, batchCount: batchCount)
     if status != 0 {
         return .Err(halErrorFromStatus(status: status))
     }
