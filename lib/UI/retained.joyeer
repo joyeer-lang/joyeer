@@ -42,14 +42,19 @@ public struct RetainedNode {
     public let isCheckbox: Bool
     public let isChecked: Bool
     public let isScrollView: Bool
+    public let isResizeHandle: Bool
+    public let resizeFromEnd: Bool
     public let actionIndex: Int
     public let changeHandlerIndex: Int
     public let submitActionIndex: Int
+    public let dragHandlerIndex: Int
+    public let activeColor: Color
     public var wrappedLines: [WrappedLine]
     public var scrollOffsetY: Float
     public var contentHeight: Float
     public var hoverProgress: Float
     public var hovered: Bool
+    public var isDragActive: Bool
     public var focused: Bool
     public var caretByte: Int
     public var selectionAnchor: Int
@@ -134,10 +139,40 @@ func reconcileElement<A: Copyable>(
     nextEphemeral: inout [String: EphemeralState],
     actions: inout [A],
     changeHandlers: inout [(String): A],
+    dragHandlers: inout [(Float): A],
     element: Element<A>,
     identity: String,
     parentIdx: Int): Int {
     var resolved = resolveStyles(styles: element.styles)
+    // A flex-growing ScrollView with auto height/basis should absorb remaining viewport space
+    // rather than inflating its parent's base size with its unclipped scrollable content height.
+    let isScrollElem = match element.kind {
+        .ScrollView => true,
+        _ => false,
+    }
+    if isScrollElem && resolved.flex.flexGrow > 0.0 &&
+        isAutoLength(len: resolved.flex.flexBasis) &&
+        isAutoLength(len: resolved.flex.height) {
+        resolved.flex = FlexStyle(
+            direction: resolved.flex.direction,
+            position: resolved.flex.position,
+            width: resolved.flex.width,
+            height: resolved.flex.height,
+            minWidth: resolved.flex.minWidth,
+            minHeight: resolved.flex.minHeight,
+            maxWidth: resolved.flex.maxWidth,
+            maxHeight: resolved.flex.maxHeight,
+            flexGrow: resolved.flex.flexGrow,
+            flexShrink: resolved.flex.flexShrink,
+            flexBasis: .Px(0.0),
+            gap: resolved.flex.gap,
+            padding: resolved.flex.padding,
+            margin: resolved.flex.margin,
+            inset: resolved.flex.inset,
+            justify: resolved.flex.justify,
+            alignItems: resolved.flex.alignItems,
+            alignSelf: resolved.flex.alignSelf)
+    }
     // Direct children of a ScrollView should not shrink to fit the viewport along the scroll axis.
     if parentIdx >= 0 && tree.nodes[parentIdx].isScrollView {
         resolved.flex = FlexStyle(
@@ -177,9 +212,13 @@ func reconcileElement<A: Copyable>(
     var isCheckbox = false
     var isChecked = false
     var isScrollView = false
+    var isResizeHandle = false
+    var resizeFromEnd = false
     var actionIdx: Int = -1
     var changeIdx: Int = -1
     var submitIdx: Int = -1
+    var dragIdx: Int = -1
+    var activeColor = colorTransparent()
 
     match element.kind {
         .Box => {},
@@ -245,6 +284,25 @@ func reconcileElement<A: Copyable>(
         .ScrollView => {
             isScrollView = true
         },
+        .ResizeHandle(onDrag: dragOpt, onReset: resetOpt, activeColor: ac, fromEnd: fe) => {
+            isResizeHandle = true
+            resizeFromEnd = fe
+            activeColor = ac
+            match dragOpt {
+                .Some(fn) => {
+                    dragIdx = dragHandlers.count
+                    &dragHandlers.append(element: fn)
+                },
+                .None => {},
+            }
+            match resetOpt {
+                .Some(act) => {
+                    actionIdx = actions.count
+                    &actions.append(element: act)
+                },
+                .None => {},
+            }
+        },
     }
 
     if actionIdx < 0 {
@@ -297,14 +355,19 @@ func reconcileElement<A: Copyable>(
         isCheckbox: isCheckbox,
         isChecked: isChecked,
         isScrollView: isScrollView,
+        isResizeHandle: isResizeHandle,
+        resizeFromEnd: resizeFromEnd,
         actionIndex: actionIdx,
         changeHandlerIndex: changeIdx,
         submitActionIndex: submitIdx,
+        dragHandlerIndex: dragIdx,
+        activeColor: activeColor,
         wrappedLines: [],
         scrollOffsetY: nextEph.scrollOffsetY,
         contentHeight: 0.0,
         hoverProgress: nextEph.hoverProgress,
         hovered: false,
+        isDragActive: false,
         focused: nextEph.focused,
         caretByte: nextEph.caretByte,
         selectionAnchor: nextEph.selectionAnchor,
@@ -338,6 +401,7 @@ func reconcileElement<A: Copyable>(
             nextEphemeral: &nextEphemeral,
             actions: &actions,
             changeHandlers: &changeHandlers,
+            dragHandlers: &dragHandlers,
             element: element.children[i],
             identity: cId,
             parentIdx: nodeIdx)
@@ -347,11 +411,12 @@ func reconcileElement<A: Copyable>(
     return nodeIdx
 }
 
-public func reconcileWithInputs<A: Copyable>(
+public func reconcileFull<A: Copyable>(
     tree: inout RetainedTree,
     root: Element<A>,
     actions: inout [A],
-    changeHandlers: inout [(String): A]): Void {
+    changeHandlers: inout [(String): A],
+    dragHandlers: inout [(Float): A]): Void {
     var previous: [String: EphemeralState] = [:]
     var i = 0
     while i < tree.nodes.count {
@@ -377,6 +442,7 @@ public func reconcileWithInputs<A: Copyable>(
     &tree.focusedNode = -1
     &actions = []
     &changeHandlers = []
+    &dragHandlers = []
 
     var nextEphemeral: [String: EphemeralState] = [:]
     let rootId = match root.key {
@@ -389,11 +455,26 @@ public func reconcileWithInputs<A: Copyable>(
         nextEphemeral: &nextEphemeral,
         actions: &actions,
         changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers,
         element: root,
         identity: rootId,
         parentIdx: -1)
     &tree.rootIdx = rootIdx
     &tree.ephemeral = nextEphemeral
+}
+
+public func reconcileWithInputs<A: Copyable>(
+    tree: inout RetainedTree,
+    root: Element<A>,
+    actions: inout [A],
+    changeHandlers: inout [(String): A]): Void {
+    var unusedDragHandlers: [(Float): A] = []
+    reconcileFull(
+        tree: &tree,
+        root: root,
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &unusedDragHandlers)
 }
 
 // Reconciles a new declarative `Element<A>` tree against `tree`, preserving ephemeral widget
@@ -952,6 +1033,26 @@ func hitTestNode(
 // Performs reverse-paint-order clipped hit testing against `tree`.
 public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
     if tree.rootIdx < 0 { return emptyHitResult() }
+    // Give ResizeHandle splitters a generous ±4px grab zone centered on the 1px line
+    // so adjacent pane boxes never steal pointer hits from the splitter.
+    var i = tree.nodes.count - 1
+    while i >= 0 {
+        if tree.nodes[i].isResizeHandle {
+            let clip = tree.nodes[i].clipRect
+            if pointInClip(clip: clip, x: x, y: y) {
+                let r = tree.nodes[i].paintRect
+                let slop: Float = 4.0
+                if x >= r.x - slop && x < r.x + r.width + slop &&
+                   y >= r.y && y < r.y + r.height {
+                    return HitResult(
+                        nodeIndex: i,
+                        actionIndex: tree.nodes[i].actionIndex,
+                        scrollNodeIndex: -1)
+                }
+            }
+        }
+        i -= 1
+    }
     return hitTestNode(tree: tree, nodeIdx: tree.rootIdx, x: x, y: y, ancestorScroll: -1)
 }
 
@@ -1843,4 +1944,44 @@ public func paintRetainedTree(
         fonts: fonts,
         scene: &scene,
         dpiScale: dpiScale)
+
+    // Paint active/hovered ResizeHandle highlight bars on top of adjacent panes so
+    // neither side's background occludes the centered 3px resize indicator.
+    var i = 0
+    while i < tree.nodes.count {
+        let n = tree.nodes[i]
+        if n.isResizeHandle && (n.isDragActive || n.hovered || n.hoverProgress > 0.0) {
+            let rect = n.paintRect
+            if rect.height > 0.0 {
+                let t: Float = if n.isDragActive {
+                    1.0
+                } else if n.hoverProgress > 0.0 {
+                    n.hoverProgress
+                } else {
+                    1.0
+                }
+                let highlightW: Float = 3.0
+                let cx = rect.x + rect.width * 0.5
+                let col = Color(
+                    r: n.activeColor.r,
+                    g: n.activeColor.g,
+                    b: n.activeColor.b,
+                    a: n.activeColor.a * t)
+                &scene.pushLogicalQuad(
+                    quad: Quad(
+                        bounds: Rect(
+                            x: cx - highlightW * 0.5,
+                            y: rect.y,
+                            width: highlightW,
+                            height: rect.height),
+                        clip: n.clipRect,
+                        background: col,
+                        borderColor: colorTransparent(),
+                        cornerRadii: zeroCorners(),
+                        borderWidths: zeroEdges()),
+                    dpiScale: dpiScale)
+            }
+        }
+        i += 1
+    }
 }

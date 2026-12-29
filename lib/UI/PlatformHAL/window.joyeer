@@ -25,6 +25,12 @@ private func nativeWindowBeginDrag(window: Int): Int32
 @c_extern(symbol: "joyeer_ui_window_toggle_maximize")
 private func nativeWindowToggleMaximize(window: Int): Int32
 
+@c_extern(symbol: "joyeer_ui_window_minimize")
+private func nativeWindowMinimize(window: Int): Int32
+
+@c_extern(symbol: "joyeer_ui_window_is_maximized")
+private func nativeWindowIsMaximized(window: Int): Int32
+
 @c_extern(symbol: "joyeer_ui_window_wait_events")
 private func nativeWindowWaitEvents(window: Int, timeoutMs: Int32): Int32
 
@@ -113,6 +119,7 @@ public let imeTextCommit: UInt32 = 1
 public let cursorDefault: UInt32 = 0
 public let cursorPointer: UInt32 = 1
 public let cursorIBeam: UInt32 = 2
+public let cursorColResize: UInt32 = 3
 
 public func clipboardRead(): Result<String, HalError> {
     var probe = zeroBuffer(length: 1)
@@ -336,6 +343,20 @@ public struct NativeWindow {
         let status = nativeWindowToggleMaximize(window: self.handle)
         if status != 0 { return .Err(halErrorFromStatus(status: status)) }
         return .Ok(())
+    }
+
+    public func minimize(): Result<Void, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowMinimize(window: self.handle)
+        if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(())
+    }
+
+    public func isMaximized(): Result<Bool, HalError> {
+        if self.handle == 0 { return .Err(.InvalidHandle) }
+        let status = nativeWindowIsMaximized(window: self.handle)
+        if status < 0 { return .Err(halErrorFromStatus(status: status)) }
+        return .Ok(status != 0)
     }
 
     public func waitEvents(timeoutMs: Int32): Result<Bool, HalError> {

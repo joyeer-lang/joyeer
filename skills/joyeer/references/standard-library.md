@@ -10,6 +10,7 @@ Imports are file-local and precede all declarations:
 import Foundation
 import System
 import Http
+import Audio
 import Benchmark
 import Compression
 ```
@@ -302,12 +303,14 @@ For atomic directory-relative operations and locking (used by `fern` caches):
 
 ## `Http` (provisional)
 
-Pure-Joyeer HTTP/HTTPS client and incremental UTF-8 line streaming (e.g., SSE
-and JSONL).
+Pure-Joyeer HTTP/HTTPS client, incremental UTF-8 line streaming (e.g., SSE
+and JSONL), and full-duplex WebSocket client (`ws://` and `wss://`).
 
 - **Platform status:** Windows is implemented over WinHTTP (links `winhttp`
   automatically only when `Http` is imported). POSIX currently returns an
   unimplemented error placeholder.
+
+### HTTP / SSE streaming
 
 ```joyeer
 public struct HttpResponse {
@@ -352,6 +355,98 @@ Pass HTTP headers as `\r\n`-delimited lines, e.g.
 `"Content-Type: application/json\r\nAuthorization: Bearer ..."`. For SSE
 streaming, read lines in a loop with `&stream.readNextLine()` and feed each
 line to `Foundation.parseSseLine(line:)`.
+
+### WebSocket client
+
+```joyeer
+public enum WebSocketMessage {
+    Text(String),
+    Binary([UInt8]),
+    Closed,
+}
+// Conforms to Equatable.
+
+// Copyable handle for concurrent full-duplex sends while the owning WebSocket stays alive.
+// Join any worker holding a WebSocketSender before closing or dropping the owning WebSocket.
+public struct WebSocketSender {
+    public func sendText(text: String): Result<Void, String>
+    public func sendBinary(bytes: [UInt8]): Result<Void, String>
+    public func shutdown(status: UInt16 = 1000, reason: String = ""): Result<Void, String>
+}
+
+// Noncopyable RAII WebSocket handle (deinit closes socket -> connect -> session).
+public struct WebSocket {
+    public func sender(): WebSocketSender
+    public func sendText(text: String): Result<Void, String>
+    public func sendBinary(bytes: [UInt8]): Result<Void, String>
+    public func receive(maxBytes: Int = 1048576): Result<WebSocketMessage, String>
+    public mutating func close(status: UInt16 = 1000, reason: String = ""): Result<Void, String>
+    public mutating func forceClose(): Void
+}
+
+public func openWebSocket(
+    useTls: Bool,
+    host: String,
+    port: Int,
+    path: String,
+    headers: String = "",
+    timeoutMs: Int = 30000,
+    userAgent: String = "JoyeerHttp/1.0"
+): Result<WebSocket, String>
+```
+
+`reason` on `close`/`shutdown` must not exceed 123 UTF-8 bytes. Use
+`&ws.forceClose()` after `receive()` has already observed `.Closed` or a
+transport error to release handles immediately without waiting for a peer close
+frame.
+
+---
+
+## `Audio` (provisional)
+
+Full-duplex low-latency signed 16-bit LE PCM audio capture and playback.
+
+- **Platform status:** Windows is implemented over native WASAPI using
+  `AudioCategory_Communications` for OS-level echo cancellation (AEC).
+
+```joyeer
+// Noncopyable RAII microphone capture stream producing signed 16-bit LE PCM bytes.
+public struct AudioInput {
+    public let sampleRate: Int
+    public let channels: Int
+    public func readChunk(maxBytes: Int = 4800, timeoutMs: Int = 40): Result<[UInt8], String>
+    public mutating func close(): Void
+}
+
+// Copyable thread-safe handle for cross-thread playback writes and flushes.
+public struct AudioOutputHandle {
+    public func writePcm(bytes: [UInt8]): Result<Void, String>
+    public func flush(suppressMs: Int = 0): Void
+    public func bufferedMillis(): Int
+    public func playedMillis(): Int
+}
+
+// Noncopyable RAII speaker playback stream with non-blocking ring buffer and click-free flush.
+public struct AudioOutput {
+    public let sampleRate: Int
+    public let channels: Int
+    public func handle(): AudioOutputHandle
+    public func writePcm(bytes: [UInt8]): Result<Void, String>
+    public func flush(suppressMs: Int = 0): Void
+    public func bufferedMillis(): Int
+    public func playedMillis(): Int
+    public mutating func close(): Void
+}
+
+public func openAudioInput(sampleRate: Int = 24000, channels: Int = 1): Result<AudioInput, String>
+public func openAudioOutput(sampleRate: Int = 24000, channels: Int = 1): Result<AudioOutput, String>
+public func sleepMillis(ms: Int): Void
+public func pcm16Level(bytes: [UInt8]): Float   // peak-normalized mean amplitude in 0.0 .. 1.0
+```
+
+Supported `sampleRate` range is `8000..96000` and `channels` is `1` (mono) or
+`2` (stereo). `flush(suppressMs:)` drops queued audio cleanly (optionally
+suppressing brief tail playback for barge-in).
 
 ---
 

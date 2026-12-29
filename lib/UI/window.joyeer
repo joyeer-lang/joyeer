@@ -89,6 +89,7 @@ public enum CursorKind {
     Default,
     Pointer,
     IBeam,
+    ColResize,
 }
 
 extension CursorKind: Equatable {}
@@ -278,6 +279,20 @@ public struct Window {
         }
     }
 
+    public func minimize(): Result<Void, WindowError> {
+        return match self.native.minimize() {
+            .Ok(()) => .Ok(()),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
+    public func isMaximized(): Result<Bool, WindowError> {
+        return match self.native.isMaximized() {
+            .Ok(v) => .Ok(v),
+            .Err(err) => .Err(mapHalError(error: err)),
+        }
+    }
+
     public func waitEvents(timeoutMs: Int32): Result<Bool, WindowError> {
         return match self.native.waitEvents(timeoutMs: timeoutMs) {
             .Ok(ready) => .Ok(ready),
@@ -328,6 +343,7 @@ public struct Window {
             .Default => UI.PlatformHAL.cursorDefault,
             .Pointer => UI.PlatformHAL.cursorPointer,
             .IBeam => UI.PlatformHAL.cursorIBeam,
+            .ColResize => UI.PlatformHAL.cursorColResize,
         }
         return match self.native.setCursor(kind: code) {
             .Ok(()) => .Ok(()),

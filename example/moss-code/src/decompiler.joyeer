@@ -1,0 +1,557 @@
+import Foundation
+import System
+import moss.analysis
+import moss.archive
+import moss.binary
+import moss.cli
+import moss.jvm
+import moss.model
+import moss.output
+
+func splitTextLines(text: borrowing String): [String] {
+    var lines: [String] = []
+    var start = 0
+    var i = 0
+    while i <= text.count {
+        if i == text.count || text[i] == 10 {
+            let end = if i > start && text[i - 1] == 13 { i - 1 } else { i }
+            &lines.append(element: substring(text: text, start: start, end: end))
+            start = i + 1
+        }
+        i += 1
+    }
+    return lines
+}
+
+func containsAsciiCaseInsensitive(haystack: borrowing String, needle: borrowing String): Bool {
+    if needle.count == 0 { return true }
+    if needle.count > haystack.count { return false }
+    var i = 0
+    while i + needle.count <= haystack.count {
+        var j = 0
+        var matched = true
+        while j < needle.count {
+            var a = byteToInt(value: haystack[i + j])
+            var b = byteToInt(value: needle[j])
+            if a >= 65 && a <= 90 { a = a + 32 }
+            if b >= 65 && b <= 90 { b = b + 32 }
+            if a != b {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched { return true }
+        i += 1
+    }
+    return false
+}
+
+func isZipArchiveBytes(data: borrowing String): Bool {
+    return data.count >= 4 &&
+        byteToInt(value: data[0]) == 80 &&
+        byteToInt(value: data[1]) == 75 &&
+        byteToInt(value: data[2]) == 3 &&
+        byteToInt(value: data[3]) == 4
+}
+
+func quoteServeArg(arg: borrowing String): String {
+    var out = "\""
+    var i = 0
+    while i < arg.count {
+        let b = arg[i]
+        if b == 34 || b == 92 {
+            out = out + "\\" + byteToString(value: b)
+        } else {
+            out = out + byteToString(value: b)
+        }
+        i += 1
+    }
+    return out + "\""
+}
+
+func runMossCommand(session: inout Session, commandLine: borrowing String): Reply {
+    return respond(session: &session, line: commandLine)
+}
+
+func displayClassNameFromEntry(entry: borrowing String): String {
+    var trimmed = entry
+    if hasSuffix(text: trimmed, suffix: ".class") {
+        trimmed = substring(text: trimmed, start: 0, end: trimmed.count - 6)
+    }
+    var out = ""
+    var i = 0
+    while i < trimmed.count {
+        if trimmed[i] == 47 {
+            out = out + "."
+        } else {
+            out = out + byteToString(value: trimmed[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+func baseFileName(path: borrowing String): String {
+    var lastSep = -1
+    var i = 0
+    while i < path.count {
+        if path[i] == 47 || path[i] == 92 {
+            lastSep = i
+        }
+        i += 1
+    }
+    if lastSep >= 0 && lastSep + 1 < path.count {
+        return substring(text: path, start: lastSep + 1, end: path.count)
+    }
+    return path
+}
+
+func findSubstring(text: borrowing String, needle: borrowing String, startFrom: Int): Int {
+    if needle.count == 0 { return startFrom }
+    var i = startFrom
+    while i + needle.count <= text.count {
+        if substring(text: text, start: i, end: i + needle.count) == needle {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func unitsToDisplayString(units: borrowing [Int]): String {
+    var out = ""
+    var i = 0
+    while i < units.count {
+        let u = units[i]
+        if u >= 32 && u <= 126 {
+            out = out + byteToString(value: u as UInt8)
+        } else {
+            out = out + "\\u" + hex(value: u, digits: 4)
+        }
+        i += 1
+    }
+    return out
+}
+
+// Extracts method inventory directly from Moss's parsed ClassFile (no fragile text scraping).
+func extractMethodsFromClass(classBytes: borrowing String): Result<[MethodItem], String> {
+    let parsed = match parseClass(input: classBytes, allowPreview: true) {
+        .Ok(cf) => cf,
+        .Err(err) => { return .Err(diagnosticText(error: err)) },
+    }
+    var items: [MethodItem] = []
+    var idx = 0
+    while idx < parsed.methods.count {
+        let m = parsed.methods[idx]
+        let name = unitsToDisplayString(units: parsed.pool[m.nameIndex].text)
+        let desc = unitsToDisplayString(units: parsed.pool[m.descriptorIndex].text)
+        let decl = "\(name)\(desc)"
+        &items.append(element: MethodItem(
+            index: idx,
+            name: name,
+            descriptor: desc,
+            declaration: decl))
+        idx += 1
+    }
+    return .Ok(items)
+}
+
+func loadMethodDetails(
+    ws: inout TargetWorkspace,
+    methodIndex: Int): Void {
+    if ws.targetPath.count == 0 { return }
+    var session = newSession()
+    let entryPart = if ws.isArchive && ws.selectedEntry.count > 0 {
+        " --entry " + quoteServeArg(arg: ws.selectedEntry)
+    } else {
+        ""
+    }
+    if methodIndex < 0 {
+        let disasmCmd = "disasm " + quoteServeArg(arg: ws.targetPath) + entryPart + " --allow-preview --limit 100"
+        let disasmReply = runMossCommand(session: &session, commandLine: disasmCmd)
+        if disasmReply.ok {
+            &ws.bytecodeText = disasmReply.text
+            &ws.errorMessage = ""
+        } else {
+            &ws.errorMessage = disasmReply.text
+        }
+        &ws.selectedMethodIndex = -1
+        &ws.cfgText = "Select a specific method in Explorer to inspect its control-flow graph (basic blocks, dominators, loops)."
+        return
+    }
+
+    let disasmCmd = "disasm " + quoteServeArg(arg: ws.targetPath) + entryPart +
+        " --method-index \(methodIndex) --allow-preview --limit 1000"
+    let disasmReply = runMossCommand(session: &session, commandLine: disasmCmd)
+    if disasmReply.ok {
+        &ws.bytecodeText = disasmReply.text
+        &ws.errorMessage = ""
+    } else {
+        &ws.bytecodeText = ""
+        &ws.errorMessage = disasmReply.text
+    }
+
+    let cfgCmd = "cfg " + quoteServeArg(arg: ws.targetPath) + entryPart +
+        " --method-index \(methodIndex) --allow-preview --limit 1000"
+    let cfgReply = runMossCommand(session: &session, commandLine: cfgCmd)
+    if cfgReply.ok {
+        &ws.cfgText = cfgReply.text
+    } else {
+        &ws.cfgText = "CFG unavailable: " + cfgReply.text
+    }
+    &ws.selectedMethodIndex = methodIndex
+    &ws.statusMessage = "Loaded method #\(methodIndex) in \(ws.classDisplayName)"
+}
+
+func archiveEntryKind(entry: borrowing String): String {
+    if hasSuffix(text: entry, suffix: "/") { return "DIR" }
+    if hasSuffix(text: entry, suffix: ".class") { return "CLASS" }
+    if hasSuffix(text: entry, suffix: ".dex") { return "DEX" }
+    if hasSuffix(text: entry, suffix: ".xml") { return "XML" }
+    if hasSuffix(text: entry, suffix: ".so") { return "LIB" }
+    if hasSuffix(text: entry, suffix: ".arsc") { return "RES" }
+    if hasPrefix(text: entry, prefix: "META-INF/") { return "META" }
+    return "FILE"
+}
+
+func isClassArchiveEntry(entry: borrowing String): Bool {
+    return hasSuffix(text: entry, suffix: ".class")
+}
+
+func countClassEntries(entries: borrowing [String]): Int {
+    var n = 0
+    var i = 0
+    while i < entries.count {
+        if isClassArchiveEntry(entry: entries[i]) { n += 1 }
+        i += 1
+    }
+    return n
+}
+
+func countDexEntries(entries: borrowing [String]): Int {
+    var n = 0
+    var i = 0
+    while i < entries.count {
+        if hasSuffix(text: entries[i], suffix: ".dex") { n += 1 }
+        i += 1
+    }
+    return n
+}
+
+func loadSelectedClass(ws: inout TargetWorkspace, entryName: borrowing String): Void {
+    if ws.targetPath.count == 0 { return }
+    if ws.isArchive && !isClassArchiveEntry(entry: entryName) {
+        &ws.selectedEntry = entryName
+        &ws.classDisplayName = entryName
+        &ws.methods = []
+        &ws.selectedMethodIndex = -1
+        &ws.decompiledText = ""
+        if hasSuffix(text: entryName, suffix: ".dex") {
+            &ws.bytecodeText = "// " + entryName + "\n// APK/DEX structural browsing is visible in Files.\n// In-process DEX instruction decoding is planned in tools/moss/docs/plan.md."
+            &ws.cfgText = "CFG is currently available for JVM .class methods."
+        } else {
+            &ws.bytecodeText = "// Archive entry: " + entryName + "\n// Select a .class entry in Files to disassemble JVM bytecode."
+            &ws.cfgText = "Select a .class method to inspect its control-flow graph."
+        }
+        &ws.errorMessage = ""
+        &ws.statusMessage = "Selected entry " + entryName
+        return
+    }
+    let rawBytes = match readInput(path: ws.targetPath) {
+        .Ok(b) => b,
+        .Err(err) => {
+            &ws.errorMessage = diagnosticText(error: inputDiagnostic(path: ws.targetPath, error: err))
+            return
+        },
+    }
+    var classBytes = rawBytes
+    if ws.isArchive {
+        match extractEntry(archive: rawBytes.utf8(), name: entryName) {
+            .Ok(extracted) => { classBytes = extracted },
+            .Err(err) => {
+                &ws.errorMessage = diagnosticText(error: err)
+                return
+            },
+        }
+        &ws.selectedEntry = entryName
+        &ws.classDisplayName = displayClassNameFromEntry(entry: entryName)
+    } else {
+        &ws.selectedEntry = ""
+        &ws.classDisplayName = displayClassNameFromEntry(entry: baseFileName(path: ws.targetPath))
+    }
+
+    match extractMethodsFromClass(classBytes: classBytes) {
+        .Ok(methods) => { &ws.methods = methods },
+        .Err(err) => {
+            &ws.methods = []
+            &ws.errorMessage = err
+            return
+        },
+    }
+
+    &ws.decompiledText = ""
+    if ws.methods.count > 0 {
+        var preferred = 0
+        var i = 0
+        while i < ws.methods.count {
+            if ws.methods[i].name != "<init>" && ws.methods[i].name != "<clinit>" {
+                preferred = i
+                break
+            }
+            i += 1
+        }
+        loadMethodDetails(ws: &ws, methodIndex: preferred)
+    } else {
+        loadMethodDetails(ws: &ws, methodIndex: -1)
+    }
+}
+
+func emptyWorkspace(): TargetWorkspace {
+    return TargetWorkspace(
+        targetPath: "",
+        isArchive: false,
+        entries: [],
+        entryFilter: "",
+        selectedEntry: "",
+        classDisplayName: "",
+        methods: [],
+        selectedMethodIndex: -1,
+        bytecodeText: "",
+        cfgText: "",
+        decompiledText: "",
+        statusMessage: "Open a .jar, .apk, or .class file in the Files tab to inspect its structure.",
+        errorMessage: "")
+}
+
+func openTargetWorkspace(path: borrowing String): TargetWorkspace {
+    var ws = emptyWorkspace()
+    let trimmed = trimAsciiSpaces(text: path)
+    if trimmed.count == 0 {
+        ws.errorMessage = "Please enter a .jar, .apk, .zip, or .class file path."
+        return ws
+    }
+    let rawBytes = match readInput(path: trimmed) {
+        .Ok(b) => b,
+        .Err(err) => {
+            ws.targetPath = trimmed
+            ws.errorMessage = diagnosticText(error: inputDiagnostic(path: trimmed, error: err))
+            return ws
+        },
+    }
+    ws.targetPath = trimmed
+    if isZipArchiveBytes(data: rawBytes) {
+        ws.isArchive = true
+        var session = newSession()
+        let cmd = "entries " + quoteServeArg(arg: trimmed) + " --limit 1000"
+        let reply = runMossCommand(session: &session, commandLine: cmd)
+        if !reply.ok {
+            ws.errorMessage = reply.text
+            return ws
+        }
+        let lines = splitTextLines(text: reply.text)
+        var allEntries: [String] = []
+        var firstClass = ""
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            if line.count > 0 && !hasPrefix(text: line, prefix: "// more:") {
+                &allEntries.append(element: line)
+                if firstClass.count == 0 && isClassArchiveEntry(entry: line) {
+                    firstClass = line
+                }
+            }
+            i += 1
+        }
+        ws.entries = allEntries
+        let classCount = countClassEntries(entries: allEntries)
+        let dexCount = countDexEntries(entries: allEntries)
+        ws.statusMessage = "\(baseFileName(path: trimmed)) · \(allEntries.count) entries (\(classCount) .class, \(dexCount) .dex)"
+        if firstClass.count > 0 {
+            loadSelectedClass(ws: &ws, entryName: firstClass)
+        } else if allEntries.count > 0 {
+            loadSelectedClass(ws: &ws, entryName: allEntries[0])
+        }
+    } else {
+        ws.isArchive = false
+        ws.entries = [baseFileName(path: trimmed)]
+        ws.statusMessage = "Loaded class \(baseFileName(path: trimmed))"
+        loadSelectedClass(ws: &ws, entryName: "")
+    }
+    return ws
+}
+
+func filteredArchiveEntries(ws: borrowing TargetWorkspace): [String] {
+    if ws.entryFilter.count == 0 { return ws.entries }
+    var out: [String] = []
+    var i = 0
+    while i < ws.entries.count {
+        if containsAsciiCaseInsensitive(haystack: ws.entries[i], needle: ws.entryFilter) {
+            &out.append(element: ws.entries[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+func activeContextSummary(ws: borrowing TargetWorkspace): String {
+    if ws.targetPath.count == 0 { return "No binary loaded" }
+    let file = baseFileName(path: ws.targetPath)
+    if ws.classDisplayName.count == 0 { return file }
+    if ws.selectedMethodIndex >= 0 && ws.selectedMethodIndex < ws.methods.count {
+        let m = ws.methods[ws.selectedMethodIndex]
+        return "\(ws.classDisplayName)#\(m.name)"
+    }
+    return ws.classDisplayName
+}
+
+func truncateText(text: borrowing String, maxBytes: Int): String {
+    if text.count <= maxBytes { return text }
+    return substring(text: text, start: 0, end: maxBytes) + "\n... [truncated to \(maxBytes) bytes]"
+}
+
+// Executes one Moss tool call (shared by both the built-in LLM Agent Loop and the MCP Server!).
+struct MossToolResult {
+    let ok: Bool
+    let output: String
+    let proposedRename: Bool
+    let renameClass: String
+    let renameSymbol: String
+    let renameNewName: String
+    let renameReason: String
+}
+
+func simpleToolResult(ok: Bool, output: String): MossToolResult {
+    return MossToolResult(
+        ok: ok,
+        output: output,
+        proposedRename: false,
+        renameClass: "",
+        renameSymbol: "",
+        renameNewName: "",
+        renameReason: "")
+}
+
+func executeMossTool(
+    session: inout Session,
+    defaultTargetPath: borrowing String,
+    defaultClassEntry: borrowing String,
+    toolName: borrowing String,
+    argsJson: borrowing JsonValue,
+    readOnly: Bool): MossToolResult {
+    let pathArg = jsonStringOrDefault(obj: argsJson, key: "path", fallback: defaultTargetPath)
+    let classArg = jsonStringOrDefault(obj: argsJson, key: "class_name", fallback: defaultClassEntry)
+
+    if toolName == "moss_list_entries" {
+        if pathArg.count == 0 {
+            return simpleToolResult(ok: false, output: "No target archive path provided or open.")
+        }
+        let prefix = jsonStringOrDefault(obj: argsJson, key: "prefix", fallback: "")
+        let offset = jsonIntOrDefault(obj: argsJson, key: "offset", fallback: 0)
+        let limit = jsonIntOrDefault(obj: argsJson, key: "limit", fallback: 100)
+        var cmd = "entries " + quoteServeArg(arg: pathArg) + " --offset \(offset) --limit \(limit)"
+        if prefix.count > 0 {
+            cmd = cmd + " --prefix " + quoteServeArg(arg: prefix)
+        }
+        let r = runMossCommand(session: &session, commandLine: cmd)
+        return simpleToolResult(ok: r.ok, output: truncateText(text: r.text, maxBytes: 24000))
+    }
+
+    if toolName == "moss_inspect_class" {
+        if pathArg.count == 0 {
+            return simpleToolResult(ok: false, output: "No target path provided or open.")
+        }
+        var cmd = "inspect " + quoteServeArg(arg: pathArg) + " --allow-preview"
+        if classArg.count > 0 {
+            cmd = cmd + " --class " + quoteServeArg(arg: classArg)
+        }
+        let r = runMossCommand(session: &session, commandLine: cmd)
+        return simpleToolResult(ok: r.ok, output: truncateText(text: r.text, maxBytes: 24000))
+    }
+
+    if toolName == "moss_methods" {
+        if pathArg.count == 0 {
+            return simpleToolResult(ok: false, output: "No target path provided or open.")
+        }
+        let offset = jsonIntOrDefault(obj: argsJson, key: "offset", fallback: 0)
+        let limit = jsonIntOrDefault(obj: argsJson, key: "limit", fallback: 100)
+        var cmd = "methods " + quoteServeArg(arg: pathArg) + " --allow-preview --offset \(offset) --limit \(limit)"
+        if classArg.count > 0 {
+            cmd = cmd + " --class " + quoteServeArg(arg: classArg)
+        }
+        let r = runMossCommand(session: &session, commandLine: cmd)
+        return simpleToolResult(ok: r.ok, output: truncateText(text: r.text, maxBytes: 24000))
+    }
+
+    if toolName == "moss_disasm" {
+        if pathArg.count == 0 {
+            return simpleToolResult(ok: false, output: "No target path provided or open.")
+        }
+        let method = jsonStringOrDefault(obj: argsJson, key: "method", fallback: "")
+        let descriptor = jsonStringOrDefault(obj: argsJson, key: "descriptor", fallback: "")
+        let methodIndex = jsonIntOrDefault(obj: argsJson, key: "method_index", fallback: -1)
+        let offset = jsonIntOrDefault(obj: argsJson, key: "offset", fallback: 0)
+        let limit = jsonIntOrDefault(obj: argsJson, key: "limit", fallback: 250)
+        var cmd = "disasm " + quoteServeArg(arg: pathArg) + " --allow-preview --offset \(offset) --limit \(limit)"
+        if classArg.count > 0 {
+            cmd = cmd + " --class " + quoteServeArg(arg: classArg)
+        }
+        if methodIndex >= 0 {
+            cmd = cmd + " --method-index \(methodIndex)"
+        } else if method.count > 0 {
+            cmd = cmd + " --method " + quoteServeArg(arg: method)
+            if descriptor.count > 0 {
+                cmd = cmd + " --descriptor " + quoteServeArg(arg: descriptor)
+            }
+        }
+        let r = runMossCommand(session: &session, commandLine: cmd)
+        return simpleToolResult(ok: r.ok, output: truncateText(text: r.text, maxBytes: 28000))
+    }
+
+    if toolName == "moss_cfg" {
+        if pathArg.count == 0 {
+            return simpleToolResult(ok: false, output: "No target path provided or open.")
+        }
+        let method = jsonStringOrDefault(obj: argsJson, key: "method", fallback: "")
+        let descriptor = jsonStringOrDefault(obj: argsJson, key: "descriptor", fallback: "")
+        let methodIndex = jsonIntOrDefault(obj: argsJson, key: "method_index", fallback: -1)
+        var cmd = "cfg " + quoteServeArg(arg: pathArg) + " --allow-preview --limit 250"
+        if classArg.count > 0 {
+            cmd = cmd + " --class " + quoteServeArg(arg: classArg)
+        }
+        if methodIndex >= 0 {
+            cmd = cmd + " --method-index \(methodIndex)"
+        } else if method.count > 0 {
+            cmd = cmd + " --method " + quoteServeArg(arg: method)
+            if descriptor.count > 0 {
+                cmd = cmd + " --descriptor " + quoteServeArg(arg: descriptor)
+            }
+        } else {
+            return simpleToolResult(ok: false, output: "moss_cfg requires either 'method' or 'method_index'.")
+        }
+        let r = runMossCommand(session: &session, commandLine: cmd)
+        return simpleToolResult(ok: r.ok, output: truncateText(text: r.text, maxBytes: 24000))
+    }
+
+    if toolName == "moss_propose_rename" {
+        if readOnly {
+            return simpleToolResult(ok: false, output: "MCP server is in read-only mode; overlay mutations are disabled.")
+        }
+        let symbol = jsonStringOrDefault(obj: argsJson, key: "symbol", fallback: "")
+        let newName = jsonStringOrDefault(obj: argsJson, key: "new_name", fallback: "")
+        let reason = jsonStringOrDefault(obj: argsJson, key: "reason", fallback: "AI semantic recovery")
+        if symbol.count == 0 || newName.count == 0 {
+            return simpleToolResult(ok: false, output: "moss_propose_rename requires non-empty 'symbol' and 'new_name'.")
+        }
+        return MossToolResult(
+            ok: true,
+            output: "Recorded rename proposal in Overlay: \(symbol) -> \(newName) (\(reason))",
+            proposedRename: true,
+            renameClass: classArg,
+            renameSymbol: symbol,
+            renameNewName: newName,
+            renameReason: reason)
+    }
+
+    return simpleToolResult(ok: false, output: "Unknown Moss tool: " + toolName)
+}

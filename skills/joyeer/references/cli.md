@@ -43,10 +43,10 @@ Native output requires one root `func main()` (returning `Void`) or
 ## Named compilation units
 
 A module is a named explicit set of source files, not a directory. Standard
-modules staged beside the compiler (`Foundation`, `System`, `Http`, `Benchmark`,
-and optional `Compression` / `UI` / `UI.PlatformHAL`) resolve automatically on
-`import` without needing `--module-source`. For your own multi-file or
-multi-module programs:
+modules staged beside the compiler (`Foundation`, `System`, `Http`, `Audio`,
+`Benchmark`, and optional `Compression` / `UI` / `UI.PlatformHAL`) resolve
+automatically on `import` without needing `--module-source`. For your own
+multi-file or multi-module programs:
 
 ```text
 joyeer --module-name acme.app root1.joyeer nested\root2.joyeer \

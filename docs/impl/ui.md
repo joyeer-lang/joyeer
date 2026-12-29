@@ -120,9 +120,11 @@ int32_t joyeer_ui_window_safe_area(int64_t window, uint8_t* out_insets_16b);
 int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b);
 int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b);
 
-// Begin an OS-managed window drag or toggle zoom/maximize (for custom titlebars).
+// Begin an OS-managed window drag, minimize, or toggle/query maximize (for custom titlebars).
 int32_t joyeer_ui_window_begin_drag(int64_t window);
 int32_t joyeer_ui_window_toggle_maximize(int64_t window);
+int32_t joyeer_ui_window_minimize(int64_t window);
+int32_t joyeer_ui_window_is_maximized(int64_t window);
 
 // Block until at least one OS event or wake-up arrives, or timeout_ms elapses.
 // timeout_ms < 0 waits indefinitely; timeout_ms == 0 pumps without blocking.
@@ -149,7 +151,7 @@ int32_t joyeer_ui_window_ime_text(
 int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap);
 int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
 
-// Switch the active pointer cursor (0 = Default, 1 = Pointer, 2 = IBeam).
+// Switch the active pointer cursor (0 = Default, 1 = Pointer, 2 = IBeam, 3 = ColResize).
 int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind);
 
 // Reinterpret IEEE 754 binary32 bits as Float for little-endian wire decoding.

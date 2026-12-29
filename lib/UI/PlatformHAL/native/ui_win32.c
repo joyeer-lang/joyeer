@@ -22,6 +22,8 @@ static const GUID JOYEER_IID_ID3D11Texture2D =
 #define JOYEER_UI_MAX_WINDOWS    64u
 #define JOYEER_UI_TASK_QUEUE_CAP 256u
 #define JOYEER_WM_WAKE_UP        (WM_APP + 1)
+#define JOYEER_UI_WIN32_TITLEBAR_HEIGHT     40.0f
+#define JOYEER_UI_WIN32_CAPTION_RIGHT_INSET 138.0f
 
 typedef BOOL(WINAPI* JoyeerSetProcessDpiAwarenessContextFn)(DPI_AWARENESS_CONTEXT);
 typedef UINT(WINAPI* JoyeerGetDpiForWindowFn)(HWND);
@@ -501,6 +503,13 @@ static void apply_win32_live_resize(JoyeerUiWindow* win, HWND hwnd) {
     g_win32_resized_this_pump = true;
 }
 
+static LPCWSTR win32_cursor_id(uint32_t cursor_kind) {
+    if (cursor_kind == JOYEER_UI_CURSOR_POINTER) return IDC_HAND;
+    if (cursor_kind == JOYEER_UI_CURSOR_IBEAM) return IDC_IBEAM;
+    if (cursor_kind == JOYEER_UI_CURSOR_COL_RESIZE) return IDC_SIZEWE;
+    return IDC_ARROW;
+}
+
 static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     JoyeerUiWindow* win = (JoyeerUiWindow*)(LONG_PTR)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
 
@@ -551,6 +560,12 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             }
             break;
         }
+        case WM_SETCURSOR:
+            if (win && LOWORD(lparam) == HTCLIENT) {
+                SetCursor(LoadCursorW(NULL, win32_cursor_id(win->cursor_kind)));
+                return TRUE;
+            }
+            break;
         case WM_CLOSE:
             if (win) {
                 push_event(win, JOYEER_UI_EVENT_CLOSE_REQUESTED, 0, 0.0f, 0.0f, 0, 0);
@@ -628,10 +643,27 @@ static LRESULT CALLBACK joyeer_wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
                 return 0;
             }
             if (win) {
+                if (!win->mouse_tracked) {
+                    TRACKMOUSEEVENT tme;
+                    memset(&tme, 0, sizeof(tme));
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (TrackMouseEvent(&tme)) {
+                        win->mouse_tracked = true;
+                    }
+                }
                 float scale = win->dpi_scale > 0.0f ? win->dpi_scale : 1.0f;
                 float x = (float)GET_X_LPARAM(lparam) / scale;
                 float y = (float)GET_Y_LPARAM(lparam) / scale;
                 push_event(win, JOYEER_UI_EVENT_MOUSE_MOVE, current_modifiers(), x, y, 0, 0);
+                return 0;
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (win) {
+                win->mouse_tracked = false;
+                push_event(win, JOYEER_UI_EVENT_MOUSE_MOVE, current_modifiers(), -1.0f, -1.0f, 0, 0);
                 return 0;
             }
             break;
@@ -882,9 +914,9 @@ int64_t joyeer_ui_window_create(
     win->flags = flags;
     win->dpi_scale = 1.0f;
     if ((flags & JOYEER_UI_WINDOW_CUSTOM_TITLEBAR) != 0) {
-        win->titlebar_height = 40.0f;
+        win->titlebar_height = JOYEER_UI_WIN32_TITLEBAR_HEIGHT;
         win->titlebar_left_inset = 0.0f;
-        win->titlebar_right_inset = 0.0f;
+        win->titlebar_right_inset = JOYEER_UI_WIN32_CAPTION_RIGHT_INSET;
     }
     win->logical_width = (uint32_t)logical_width;
     win->logical_height = (uint32_t)logical_height;
@@ -1059,9 +1091,9 @@ int32_t joyeer_ui_window_safe_area(int64_t handle, uint8_t* out_insets_16b) {
 
 int32_t joyeer_ui_default_titlebar_insets(uint8_t* out_insets_12b) {
     if (!out_insets_12b) return JOYEER_UI_ERR_INVALID_ARGUMENT;
-    write_f32_le(out_insets_12b + 0, 40.0f);
+    write_f32_le(out_insets_12b + 0, JOYEER_UI_WIN32_TITLEBAR_HEIGHT);
     write_f32_le(out_insets_12b + 4, 0.0f);
-    write_f32_le(out_insets_12b + 8, 0.0f);
+    write_f32_le(out_insets_12b + 8, JOYEER_UI_WIN32_CAPTION_RIGHT_INSET);
     return JOYEER_UI_OK;
 }
 
@@ -1093,6 +1125,21 @@ int32_t joyeer_ui_window_toggle_maximize(int64_t handle) {
         ShowWindow(win->hwnd, IsZoomed(win->hwnd) ? SW_RESTORE : SW_MAXIMIZE);
     }
     return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_minimize(int64_t handle) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    if (win->hwnd && (win->flags & JOYEER_UI_WINDOW_HIDDEN) == 0) {
+        ShowWindow(win->hwnd, SW_MINIMIZE);
+    }
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_is_maximized(int64_t handle) {
+    JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
+    if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
+    return (win->hwnd && IsZoomed(win->hwnd)) ? 1 : 0;
 }
 
 static void pump_messages(void) {
@@ -1255,10 +1302,8 @@ int32_t joyeer_ui_window_ime_text(
 int32_t joyeer_ui_window_set_cursor(int64_t handle, uint32_t cursor_kind) {
     JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
     if (!win) return JOYEER_UI_ERR_INVALID_HANDLE;
-    LPCWSTR id = IDC_ARROW;
-    if (cursor_kind == JOYEER_UI_CURSOR_POINTER) id = IDC_HAND;
-    else if (cursor_kind == JOYEER_UI_CURSOR_IBEAM) id = IDC_IBEAM;
-    SetCursor(LoadCursorW(NULL, id));
+    win->cursor_kind = cursor_kind;
+    SetCursor(LoadCursorW(NULL, win32_cursor_id(cursor_kind)));
     return JOYEER_UI_OK;
 }
 

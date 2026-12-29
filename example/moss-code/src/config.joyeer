@@ -1,0 +1,391 @@
+import Foundation
+import System
+
+let defaultCopilotClientId: String = "Iv1.b507a08c87ecfe98"
+let defaultOllamaUrl: String = "http://127.0.0.1:11434"
+let defaultOllamaModel: String = "qwen2.5-coder:7b"
+let defaultCopilotModel: String = "gpt-4o"
+let defaultMcpPort: Int = 9741
+
+struct ParsedEndpoint {
+    let useTls: Bool
+    let host: String
+    let port: Int
+    let basePath: String
+}
+
+struct PersistedConfig {
+    let provider: ProviderKind
+    let attachActiveContext: Bool
+    let ollamaBaseUrl: String
+    let ollamaModel: String
+    let copilotOAuthToken: String
+    let copilotClientId: String
+    let copilotModel: String
+    let mcpPort: Int
+    let mcpReadOnly: Bool
+    let lastTargetPath: String
+}
+
+func trimAsciiSpaces(text: borrowing String): String {
+    var start = 0
+    while start < text.count && (text[start] == 32 || text[start] == 9 || text[start] == 10 || text[start] == 13) {
+        start += 1
+    }
+    var end = text.count
+    while end > start && (text[end - 1] == 32 || text[end - 1] == 9 || text[end - 1] == 10 || text[end - 1] == 13) {
+        end -= 1
+    }
+    return substring(text: text, start: start, end: end)
+}
+
+func parsePositiveInt(text: borrowing String): Int? {
+    if text.count == 0 { return .None }
+    var value = 0
+    var i = 0
+    while i < text.count {
+        let digit = byteToInt(value: text[i]) - 48
+        if digit < 0 || digit > 9 { return .None }
+        if value > (65535 - digit) / 10 { return .None }
+        value = value * 10 + digit
+        i += 1
+    }
+    return .Some(value)
+}
+
+func hasPrefix(text: borrowing String, prefix: borrowing String): Bool {
+    if text.count < prefix.count { return false }
+    return substring(text: text, start: 0, end: prefix.count) == prefix
+}
+
+func hasSuffix(text: borrowing String, suffix: borrowing String): Bool {
+    if text.count < suffix.count { return false }
+    return substring(text: text, start: text.count - suffix.count, end: text.count) == suffix
+}
+
+func parseEndpointUrl(rawUrl: borrowing String): Result<ParsedEndpoint, String> {
+    let trimmed = trimAsciiSpaces(text: rawUrl)
+    if trimmed.count == 0 {
+        return .Err("Endpoint URL must not be empty")
+    }
+    var useTls = false
+    var rest = trimmed
+    if hasPrefix(text: trimmed, prefix: "https://") {
+        useTls = true
+        rest = substring(text: trimmed, start: 8, end: trimmed.count)
+    } else if hasPrefix(text: trimmed, prefix: "http://") {
+        useTls = false
+        rest = substring(text: trimmed, start: 7, end: trimmed.count)
+    }
+    var slashPos = -1
+    var i = 0
+    while i < rest.count {
+        if rest[i] == 47 {
+            slashPos = i
+            break
+        }
+        i += 1
+    }
+    var authority = rest
+    var basePath = ""
+    if slashPos >= 0 {
+        authority = substring(text: rest, start: 0, end: slashPos)
+        basePath = substring(text: rest, start: slashPos, end: rest.count)
+    }
+    while basePath.count > 0 && basePath[basePath.count - 1] == 47 {
+        basePath = substring(text: basePath, start: 0, end: basePath.count - 1)
+    }
+    if authority.count == 0 {
+        return .Err("Missing host in URL: " + rawUrl)
+    }
+    var colonPos = -1
+    var j = 0
+    while j < authority.count {
+        if authority[j] == 58 {
+            colonPos = j
+        }
+        j += 1
+    }
+    var host = authority
+    var port = if useTls { 443 } else { 80 }
+    if colonPos >= 0 {
+        host = substring(text: authority, start: 0, end: colonPos)
+        let portText = substring(text: authority, start: colonPos + 1, end: authority.count)
+        match parsePositiveInt(text: portText) {
+            .Some(p) => {
+                if p <= 0 || p > 65535 {
+                    return .Err("Port out of range in URL: " + rawUrl)
+                }
+                port = p
+            },
+            .None => {
+                return .Err("Invalid port in URL: " + rawUrl)
+            },
+        }
+    }
+    if host.count == 0 {
+        return .Err("Empty host in URL: " + rawUrl)
+    }
+    return .Ok(ParsedEndpoint(useTls: useTls, host: host, port: port, basePath: basePath))
+}
+
+func envOrEmpty(name: String): String {
+    return match environmentVariable(name: name) {
+        .Ok(.Some(v)) => trimAsciiSpaces(text: v),
+        _ => "",
+    }
+}
+
+func configFilePath(): String {
+    let overridePath = envOrEmpty(name: "MOSS_CODE_CONFIG")
+    if overridePath.count > 0 { return overridePath }
+    if isWindows() {
+        let localAppData = envOrEmpty(name: "LOCALAPPDATA")
+        if localAppData.count > 0 {
+            return localAppData + "\\moss-code\\config.json"
+        }
+    } else {
+        let home = envOrEmpty(name: "HOME")
+        if home.count > 0 {
+            return home + "/.config/moss-code/config.json"
+        }
+    }
+    return "moss-code-config.json"
+}
+
+func ensureParentDirExists(filePath: borrowing String): Void {
+    let dir = pathDirectory(path: filePath, windows: isWindows())
+    if dir.count > 0 {
+        let _r = createDirectory(path: dir)
+    }
+}
+
+// Recursively scans a parsed GitHub Copilot hosts.json / apps.json object for an "oauth_token" string.
+func extractOAuthTokenFromJson(value: borrowing JsonValue): String {
+    return match value {
+        .ObjectVal(fields) => {
+            var i = 0
+            while i < fields.count {
+                if fields[i].key == "oauth_token" {
+                    match jsonAsString(value: fields[i].value) {
+                        .Some(tok) => {
+                            if tok.count > 0 { return tok }
+                        },
+                        .None => {},
+                    }
+                }
+                i += 1
+            }
+            var j = 0
+            while j < fields.count {
+                let nested = extractOAuthTokenFromJson(value: fields[j].value)
+                if nested.count > 0 { return nested }
+                j += 1
+            }
+            return ""
+        },
+        _ => "",
+    }
+}
+
+func detectLocalCopilotToken(): String {
+    let envTok = envOrEmpty(name: "GITHUB_COPILOT_TOKEN")
+    if envTok.count > 0 { return envTok }
+    let ghTok = envOrEmpty(name: "GH_COPILOT_TOKEN")
+    if ghTok.count > 0 { return ghTok }
+
+    var candidates: [String] = []
+    if isWindows() {
+        let localAppData = envOrEmpty(name: "LOCALAPPDATA")
+        if localAppData.count > 0 {
+            &candidates.append(element: localAppData + "\\github-copilot\\apps.json")
+            &candidates.append(element: localAppData + "\\github-copilot\\hosts.json")
+        }
+        let userProfile = envOrEmpty(name: "USERPROFILE")
+        if userProfile.count > 0 {
+            &candidates.append(element: userProfile + "\\.config\\github-copilot\\apps.json")
+            &candidates.append(element: userProfile + "\\.config\\github-copilot\\hosts.json")
+        }
+    } else {
+        let home = envOrEmpty(name: "HOME")
+        if home.count > 0 {
+            &candidates.append(element: home + "/.config/github-copilot/apps.json")
+            &candidates.append(element: home + "/.config/github-copilot/hosts.json")
+        }
+    }
+
+    var i = 0
+    while i < candidates.count {
+        match readFileUtf8(path: candidates[i]) {
+            .Ok(text) => {
+                match parseJson(input: text) {
+                    .Ok(doc) => {
+                        let found = extractOAuthTokenFromJson(value: doc)
+                        if found.count > 0 { return found }
+                    },
+                    .Err(_) => {},
+                }
+            },
+            .Err(_) => {},
+        }
+        i += 1
+    }
+    return ""
+}
+
+func providerToConfigString(provider: ProviderKind): String {
+    return match provider {
+        .Ollama => "ollama",
+        .GitHubCopilot => "github_copilot",
+        .Demo => "demo",
+    }
+}
+
+func providerFromConfigString(text: borrowing String): ProviderKind {
+    if text == "ollama" { return .Ollama }
+    if text == "github_copilot" || text == "copilot" { return .GitHubCopilot }
+    return .Demo
+}
+
+func serializeConfigJson(cfg: borrowing PersistedConfig): String {
+    let root = JsonValue.ObjectVal([
+        JsonField(key: "provider", value: .StringVal(providerToConfigString(provider: cfg.provider))),
+        JsonField(key: "attach_active_context", value: .BoolVal(cfg.attachActiveContext)),
+        JsonField(key: "ollama_base_url", value: .StringVal(cfg.ollamaBaseUrl)),
+        JsonField(key: "ollama_model", value: .StringVal(cfg.ollamaModel)),
+        JsonField(key: "copilot_oauth_token", value: .StringVal(cfg.copilotOAuthToken)),
+        JsonField(key: "copilot_client_id", value: .StringVal(cfg.copilotClientId)),
+        JsonField(key: "copilot_model", value: .StringVal(cfg.copilotModel)),
+        JsonField(key: "mcp_port", value: .IntVal(cfg.mcpPort)),
+        JsonField(key: "mcp_read_only", value: .BoolVal(cfg.mcpReadOnly)),
+        JsonField(key: "last_target_path", value: .StringVal(cfg.lastTargetPath)),
+    ])
+    return stringifyJson(value: root)
+}
+
+func jsonStringOrDefault(obj: borrowing JsonValue, key: String, fallback: String): String {
+    return match jsonObjectGet(value: obj, key: key) {
+        .Some(v) => match jsonAsString(value: v) {
+            .Some(s) => s,
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+func jsonBoolOrDefault(obj: borrowing JsonValue, key: String, fallback: Bool): Bool {
+    return match jsonObjectGet(value: obj, key: key) {
+        .Some(v) => match jsonAsBool(value: v) {
+            .Some(b) => b,
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+func jsonIntOrDefault(obj: borrowing JsonValue, key: String, fallback: Int): Int {
+    return match jsonObjectGet(value: obj, key: key) {
+        .Some(v) => match jsonAsInt(value: v) {
+            .Some(n) => n,
+            .None => fallback,
+        },
+        .None => fallback,
+    }
+}
+
+func deserializeConfigJson(text: borrowing String, defaults: borrowing PersistedConfig): PersistedConfig {
+    let doc = match parseJson(input: text) {
+        .Ok(v) => v,
+        .Err(_) => { return defaults },
+    }
+    let prov = providerFromConfigString(
+        text: jsonStringOrDefault(obj: doc, key: "provider", fallback: providerToConfigString(provider: defaults.provider)))
+    let attach = jsonBoolOrDefault(obj: doc, key: "attach_active_context", fallback: defaults.attachActiveContext)
+    let ollamaUrl = jsonStringOrDefault(obj: doc, key: "ollama_base_url", fallback: defaults.ollamaBaseUrl)
+    let ollamaModel = jsonStringOrDefault(obj: doc, key: "ollama_model", fallback: defaults.ollamaModel)
+    let copilotTok = jsonStringOrDefault(obj: doc, key: "copilot_oauth_token", fallback: defaults.copilotOAuthToken)
+    let copilotClient = jsonStringOrDefault(obj: doc, key: "copilot_client_id", fallback: defaults.copilotClientId)
+    let copilotModel = jsonStringOrDefault(obj: doc, key: "copilot_model", fallback: defaults.copilotModel)
+    let mcpPort = jsonIntOrDefault(obj: doc, key: "mcp_port", fallback: defaults.mcpPort)
+    let mcpReadOnly = jsonBoolOrDefault(obj: doc, key: "mcp_read_only", fallback: defaults.mcpReadOnly)
+    let lastTarget = jsonStringOrDefault(obj: doc, key: "last_target_path", fallback: defaults.lastTargetPath)
+    return PersistedConfig(
+        provider: prov,
+        attachActiveContext: attach,
+        ollamaBaseUrl: if ollamaUrl.count > 0 { ollamaUrl } else { defaultOllamaUrl },
+        ollamaModel: if ollamaModel.count > 0 { ollamaModel } else { defaultOllamaModel },
+        copilotOAuthToken: copilotTok,
+        copilotClientId: if copilotClient.count > 0 { copilotClient } else { defaultCopilotClientId },
+        copilotModel: if copilotModel.count > 0 { copilotModel } else { defaultCopilotModel },
+        mcpPort: if mcpPort > 0 && mcpPort <= 65535 { mcpPort } else { defaultMcpPort },
+        mcpReadOnly: mcpReadOnly,
+        lastTargetPath: lastTarget)
+}
+
+func defaultSampleTargetPath(): String {
+    let candidates: [String] = [
+        "../../tools/moss/tests/fixtures/jvm/Fixtures.jar",
+        "tools/moss/tests/fixtures/jvm/Fixtures.jar",
+        "../../tools/moss/tests/fixtures/jvm/Example25.class",
+        "tools/moss/tests/fixtures/jvm/Example25.class",
+    ]
+    var i = 0
+    while i < candidates.count {
+        match fileKind(path: candidates[i]) {
+            .Ok(.File) => { return candidates[i] },
+            _ => {},
+        }
+        i += 1
+    }
+    return ""
+}
+
+func loadPersistedConfig(): PersistedConfig {
+    let envOllamaUrl = envOrEmpty(name: "OLLAMA_HOST")
+    let envOllamaModel = envOrEmpty(name: "OLLAMA_MODEL")
+    let detectedCopilot = detectLocalCopilotToken()
+    let envClientId = envOrEmpty(name: "GITHUB_COPILOT_CLIENT_ID")
+    let initialProvider: ProviderKind = if detectedCopilot.count > 0 {
+        .GitHubCopilot
+    } else if envOllamaUrl.count > 0 || envOllamaModel.count > 0 {
+        .Ollama
+    } else {
+        .Ollama
+    }
+    let defaults = PersistedConfig(
+        provider: initialProvider,
+        attachActiveContext: true,
+        ollamaBaseUrl: if envOllamaUrl.count > 0 { envOllamaUrl } else { defaultOllamaUrl },
+        ollamaModel: if envOllamaModel.count > 0 { envOllamaModel } else { defaultOllamaModel },
+        copilotOAuthToken: detectedCopilot,
+        copilotClientId: if envClientId.count > 0 { envClientId } else { defaultCopilotClientId },
+        copilotModel: defaultCopilotModel,
+        mcpPort: defaultMcpPort,
+        mcpReadOnly: false,
+        lastTargetPath: defaultSampleTargetPath())
+
+    let path = configFilePath()
+    return match readFileUtf8(path: path) {
+        .Ok(text) => deserializeConfigJson(text: text, defaults: defaults),
+        .Err(_) => defaults,
+    }
+}
+
+func savePersistedConfig(cfg: borrowing PersistedConfig): Result<String, String> {
+    let path = configFilePath()
+    ensureParentDirExists(filePath: path)
+    let tmpPath = path + ".tmp"
+    let _rm = removeFile(path: tmpPath)
+    let json = serializeConfigJson(cfg: cfg)
+    match writeFileNew(path: tmpPath, contents: json) {
+        .Ok(()) => {},
+        .Err(err) => { return .Err("Failed to write config: " + fileSystemMessage(error: err)) },
+    }
+    match replaceFile(source: tmpPath, destination: path) {
+        .Ok(()) => { return .Ok(path) },
+        .Err(err) => {
+            let _rm2 = removeFile(path: tmpPath)
+            return .Err("Failed to save config: " + fileSystemMessage(error: err))
+        },
+    }
+}
