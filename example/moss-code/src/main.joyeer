@@ -429,6 +429,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
             gap: 8.0,
             styles: [
                 .Height(.Px(tbHeight)),
+                .FlexShrink(0.0),
                 .Align(.Center),
                 .PaddingEdges(Edges(top: 0.0, right: 12.0, bottom: 0.0, left: toggleLeftPad)),
             ]) {
@@ -542,10 +543,12 @@ func view(state: AppState): Element<AppAction> {
                 gap: 10.0,
                 styles: [
                     .Height(.Px(tbHeight)),
+                    .FlexShrink(0.0),
                     .PaddingEdges(Edges(top: 0.0, right: 16.0 + tb.right, bottom: 0.0, left: headerLeftPad)),
                     .Align(.Center),
                     .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                ]) {
+                ],
+                key: "main-titlebar") {
                 if !state.sidebarVisible {
                     SidebarToggleButton(
                         expanded: false,
@@ -602,6 +605,7 @@ func view(state: AppState): Element<AppAction> {
             VStack(
                 gap: 8.0,
                 styles: [
+                    .FlexShrink(0.0),
                     .PaddingXY(horizontal: 20.0, vertical: 14.0),
                     .Background(colorRgb8(r: 17, g: 22, b: 32)),
                     .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
@@ -669,7 +673,7 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
         let toggleIdentity = if visible {
             "root/k:sidebar/0/k:sidebar-toggle"
         } else {
-            "root/k:main-content/0/k:sidebar-toggle"
+            "root/k:main-content/k:main-titlebar/k:sidebar-toggle"
         }
         let toggleIdx = tree.findByIdentity(identity: toggleIdentity)
         if toggleIdx < 0 {

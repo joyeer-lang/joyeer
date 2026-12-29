@@ -1355,6 +1355,55 @@ func testResizeHandleHitTestAndOverlay(): Result<Void, String> {
     return .Ok(())
 }
 
+func testOverflowingScrollViewDoesNotShrinkSiblings(): Result<Void, String> {
+    var rows: [UI.Element<M2TestAction>] = []
+    var i = 0
+    while i < 20 {
+        &rows.append(element: UI.View(styles: [.Height(.Px(40.0))], key: "row-\(i)"))
+        i += 1
+    }
+    let root: UI.Element<M2TestAction> = UI.VStack(
+        gap: 0.0,
+        styles: [.Width(.Px(400.0)), .Height(.Px(300.0))]) {
+        UI.View(styles: [.Height(.Px(40.0))], key: "header")
+        UI.Divider()
+        UI.Element(
+            key: .Some("feed"),
+            kind: .ScrollView,
+            styles: [.FlexDirection(.Column), .FlexGrow(1.0)],
+            onClick: nil,
+            children: rows)
+        UI.View(styles: [.Height(.Px(60.0))], key: "footer")
+    }
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    UI.reconcile(tree: &tree, root: root, actions: &actions)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 400.0, availableHeight: 300.0)
+
+    let headerIdx = tree.findByIdentity(identity: "root/k:header")
+    let feedIdx = tree.findByIdentity(identity: "root/k:feed")
+    let footerIdx = tree.findByIdentity(identity: "root/k:footer")
+    if headerIdx < 0 || feedIdx < 0 || footerIdx < 0 {
+        return .Err("missing header, feed, or footer node")
+    }
+    let hh = tree.nodes[headerIdx].paintRect.height
+    let fh = tree.nodes[feedIdx].paintRect.height
+    let fth = tree.nodes[footerIdx].paintRect.height
+    if hh < 39.5 || hh > 40.5 {
+        return .Err("overflowing ScrollView shrank header height to \(hh) (expected 40.0)")
+    }
+    if fth < 59.5 || fth > 60.5 {
+        return .Err("overflowing ScrollView shrank footer height to \(fth) (expected 60.0)")
+    }
+    if fh < 198.5 || fh > 199.5 {
+        return .Err("unexpected ScrollView viewport height \(fh) (expected 199.0)")
+    }
+    if tree.nodes[feedIdx].contentHeight < 799.0 {
+        return .Err("expected ScrollView contentHeight >= 800, got \(tree.nodes[feedIdx].contentHeight)")
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1370,6 +1419,7 @@ func runAll(): Result<Void, String> {
     testCustomTitlebarAndToggleIcon()?
     testCustomFontAndLucideIconFont()?
     testResizeHandleHitTestAndOverlay()?
+    testOverflowingScrollViewDoesNotShrinkSiblings()?
     return .Ok(())
 }
 

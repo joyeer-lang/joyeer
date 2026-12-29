@@ -143,6 +143,35 @@ func reconcileElement<A: Copyable>(
     identity: String,
     parentIdx: Int): Int {
     var resolved = resolveStyles(styles: element.styles)
+    // A flex-growing ScrollView with auto height/basis should absorb remaining viewport space
+    // rather than inflating its parent's base size with its unclipped scrollable content height.
+    let isScrollElem = match element.kind {
+        .ScrollView => true,
+        _ => false,
+    }
+    if isScrollElem && resolved.flex.flexGrow > 0.0 &&
+        isAutoLength(len: resolved.flex.flexBasis) &&
+        isAutoLength(len: resolved.flex.height) {
+        resolved.flex = FlexStyle(
+            direction: resolved.flex.direction,
+            position: resolved.flex.position,
+            width: resolved.flex.width,
+            height: resolved.flex.height,
+            minWidth: resolved.flex.minWidth,
+            minHeight: resolved.flex.minHeight,
+            maxWidth: resolved.flex.maxWidth,
+            maxHeight: resolved.flex.maxHeight,
+            flexGrow: resolved.flex.flexGrow,
+            flexShrink: resolved.flex.flexShrink,
+            flexBasis: .Px(0.0),
+            gap: resolved.flex.gap,
+            padding: resolved.flex.padding,
+            margin: resolved.flex.margin,
+            inset: resolved.flex.inset,
+            justify: resolved.flex.justify,
+            alignItems: resolved.flex.alignItems,
+            alignSelf: resolved.flex.alignSelf)
+    }
     // Direct children of a ScrollView should not shrink to fit the viewport along the scroll axis.
     if parentIdx >= 0 && tree.nodes[parentIdx].isScrollView {
         resolved.flex = FlexStyle(
