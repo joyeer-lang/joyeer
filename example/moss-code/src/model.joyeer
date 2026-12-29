@@ -62,8 +62,14 @@ struct Session {
     var tokenCount: Int
 }
 
+let defaultSidebarWidth: Float = 244.0
+let minSidebarWidth: Float = 180.0
+let maxSidebarWidth: Float = 440.0
+let collapseSidebarThreshold: Float = 100.0
+
 struct AppState {
     var sidebarVisible: Bool
+    var sidebarWidth: Float
     var sessions: [Session]
     var activeSessionId: Int
     var draft: String
@@ -75,6 +81,8 @@ struct AppState {
 
 enum AppAction {
     ToggleSidebar,
+    ResizeSidebar(Float),
+    ResetSidebarWidth,
     SelectSession(Int),
     NewSession,
     DraftChanged(String),
@@ -89,6 +97,10 @@ enum AppAction {
 
 func makeDraftChanged(value: String): AppAction {
     return .DraftChanged(value)
+}
+
+func makeResizeSidebar(width: Float): AppAction {
+    return .ResizeSidebar(width)
 }
 
 func detectApiKey(): String {
@@ -178,6 +190,7 @@ func initialAppState(): AppState {
 
     return AppState(
         sidebarVisible: true,
+        sidebarWidth: defaultSidebarWidth,
         sessions: [
             Session(
                 id: 1,

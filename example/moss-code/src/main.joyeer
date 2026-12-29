@@ -7,6 +7,20 @@ func update(
     tasks: inout AppTasks<AppAction>): Command<AppAction> {
     match action {
         .ToggleSidebar => { &state.sidebarVisible = !state.sidebarVisible },
+        .ResizeSidebar(rawWidth) => {
+            if rawWidth < collapseSidebarThreshold {
+                &state.sidebarVisible = false
+            } else {
+                var clamped = rawWidth
+                if clamped < minSidebarWidth { clamped = minSidebarWidth }
+                if clamped > maxSidebarWidth { clamped = maxSidebarWidth }
+                &state.sidebarWidth = clamped
+                &state.sidebarVisible = true
+            }
+        },
+        .ResetSidebarWidth => {
+            &state.sidebarWidth = defaultSidebarWidth
+        },
         .SelectSession(id) => {
             &state.activeSessionId = id
         },
@@ -404,7 +418,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
     return VStack(
         gap: 0.0,
         styles: [
-            .Width(.Px(244.0)),
+            .Width(.Px(state.sidebarWidth)),
             .FlexShrink(0.0),
             .Height(.Percent(100.0)),
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
@@ -515,7 +529,12 @@ func view(state: AppState): Element<AppAction> {
         ]) {
         if state.sidebarVisible {
             viewSidebar(state: state, tb: tb)
-            VerticalDivider(color: colorRgba8(r: 255, g: 255, b: 255, a: 18))
+            ResizeHandle(
+                onDrag: makeResizeSidebar,
+                onReset: .Some(.ResetSidebarWidth),
+                color: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+                hoverColor: colorRgba8(r: 125, g: 211, b: 252, a: 185),
+                key: "sidebar-resize")
         }
         VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "main-content") {
             // Unified top titlebar
@@ -697,6 +716,83 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
     return true
 }
 
+func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
+    var state = initialAppState()
+    var tree = newRetainedTree()
+    var actions: [AppAction] = []
+    var changeHandlers: [(String): AppAction] = []
+    var dragHandlers: [(Float): AppAction] = []
+
+    reconcileFull(
+        tree: &tree,
+        root: view(state: state),
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
+
+    let handleIdx = tree.findByIdentity(identity: "root/k:sidebar-resize")
+    if handleIdx < 0 || !tree.nodes[handleIdx].isResizeHandle {
+        print(value: "FAIL: sidebar ResizeHandle is missing")
+        return false
+    }
+    let dhIdx = tree.nodes[handleIdx].dragHandlerIndex
+    if dhIdx < 0 || dhIdx >= dragHandlers.count {
+        print(value: "FAIL: sidebar ResizeHandle dragHandler is missing")
+        return false
+    }
+    // Expanded ±4px grab zone should hit the handle even 3px inside the chat pane.
+    let hr = tree.nodes[handleIdx].paintRect
+    let hitRight = hitTest(tree: tree, x: hr.x + hr.width + 3.0, y: 200.0)
+    if hitRight.nodeIndex != handleIdx {
+        print(value: "FAIL: sidebar ResizeHandle expanded hit zone missed")
+        return false
+    }
+
+    // Drag to 320px -> sidebar widens and main content shrinks accordingly.
+    let _c1 = update(state: &state, action: (dragHandlers[dhIdx])(320.0), tasks: &tasks)
+    reconcileFull(
+        tree: &tree,
+        root: view(state: state),
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
+    let contentIdx = tree.findByIdentity(identity: "root/k:main-content")
+    if state.sidebarWidth < 319.5 || state.sidebarWidth > 320.5 ||
+        tree.nodes[contentIdx].paintRect.width < 858.0 || tree.nodes[contentIdx].paintRect.width > 860.0 {
+        print(value: "FAIL: sidebar drag resize did not update layout")
+        return false
+    }
+
+    // Clamp upper and lower bounds.
+    let _c2 = update(state: &state, action: (dragHandlers[dhIdx])(600.0), tasks: &tasks)
+    if state.sidebarWidth != maxSidebarWidth {
+        print(value: "FAIL: sidebar width did not clamp to maxSidebarWidth")
+        return false
+    }
+    let _c3 = update(state: &state, action: (dragHandlers[dhIdx])(140.0), tasks: &tasks)
+    if state.sidebarWidth != minSidebarWidth || !state.sidebarVisible {
+        print(value: "FAIL: sidebar width did not clamp to minSidebarWidth")
+        return false
+    }
+
+    // Dragging below collapse threshold collapses sidebar while remembering last width.
+    let _c4 = update(state: &state, action: (dragHandlers[dhIdx])(80.0), tasks: &tasks)
+    if state.sidebarVisible || state.sidebarWidth != minSidebarWidth {
+        print(value: "FAIL: dragging past collapse threshold did not collapse cleanly")
+        return false
+    }
+
+    // Double-click reset restores default width.
+    let _c5 = update(state: &state, action: .ResetSidebarWidth, tasks: &tasks)
+    if state.sidebarWidth != defaultSidebarWidth {
+        print(value: "FAIL: ResetSidebarWidth did not restore default width")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     var window: Window
     match openWindow(options: WindowOptions(
@@ -715,9 +811,10 @@ func runSmokeTest(): Int {
     }
     var tasks: AppTasks<AppAction> = newAppTasks(wake: window.wakeHandle())
     let sidebarPassed = testSidebarToggle(tasks: &tasks)
+    let resizePassed = testSidebarResize(tasks: &tasks)
     consume tasks.shutdown()
     consume window.close()
-    if !sidebarPassed { return 1 }
+    if !sidebarPassed || !resizePassed { return 1 }
 
     var driver: AppDriver<AppState, AppAction>
     match createAppDriver(

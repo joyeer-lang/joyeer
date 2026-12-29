@@ -8,6 +8,7 @@ public enum ElementKind<A: Copyable> {
     Button(label: String, onClick: A?),
     Checkbox(label: String, checked: Bool, onToggle: A?),
     ScrollView,
+    ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color),
 }
 
 public struct Element<A: Copyable> {
@@ -285,6 +286,31 @@ public func VerticalDivider<A: Copyable>(
         children: [])
 }
 
+// Draggable vertical splitter between adjacent panes (e.g., sidebar and main content).
+// Occupies `width` logical px in layout, exposes an expanded grab zone with a horizontal
+// resize cursor, highlights cleanly on hover/drag, and supports double-click reset.
+public func ResizeHandle<A: Copyable>(
+    onDrag: (Float): A,
+    onReset: A? = nil,
+    color: Color = colorRgba8(r: 255, g: 255, b: 255, a: 22),
+    hoverColor: Color = colorRgba8(r: 125, g: 211, b: 252, a: 185),
+    width: Float = 1.0,
+    key: String? = nil): Element<A> {
+    return Element(
+        key: key,
+        kind: .ResizeHandle(onDrag: .Some(onDrag), onReset: onReset, activeColor: hoverColor),
+        styles: [
+            .Width(.Px(width)),
+            .Height(.Percent(100.0)),
+            .FlexShrink(0.0),
+            .Background(color),
+            .Transition(ms: 100),
+            .Hover([.Background(hoverColor)]),
+        ],
+        onClick: nil,
+        children: [])
+}
+
 // Titlebar sidebar-toggle icon button rendered using the built-in Lucide icon font.
 public func SidebarToggleButton<A: Copyable>(
     expanded: Bool,
@@ -355,6 +381,13 @@ public func mapAction<A: Copyable, B: Copyable>(
                 .None => nil,
             }),
         .ScrollView => .ScrollView,
+        .ResizeHandle(onDrag: _, onReset: opt, activeColor: ac) => .ResizeHandle(
+            onDrag: nil,
+            onReset: match opt {
+                .Some(a) => .Some(transform(a)),
+                .None => nil,
+            },
+            activeColor: ac),
     }
     let mappedClick: B? = match element.onClick {
         .Some(a) => .Some(transform(a)),

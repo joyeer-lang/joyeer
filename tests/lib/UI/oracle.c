@@ -305,6 +305,47 @@ int main(void) {
     }
     joyeer_ui_window_destroy(win2);
 
+#ifdef _WIN32
+    // 8b. Windows custom titlebar must reserve right inset for Minimize/Maximize/Close buttons.
+    uint8_t def_tb[JOYEER_UI_TITLEBAR_INSETS_BYTES];
+    if (joyeer_ui_default_titlebar_insets(def_tb) != JOYEER_UI_OK) {
+        return fail("default_titlebar_insets failed");
+    }
+    float def_tb_h = joyeer_ui_bits_to_f32(read_u32_le(def_tb + 0));
+    float def_tb_r = joyeer_ui_bits_to_f32(read_u32_le(def_tb + 8));
+    if (def_tb_h <= 0.0f || def_tb_r < 120.0f) {
+        return fail("Win32 custom titlebar default insets must reserve right space for caption buttons");
+    }
+    int64_t tb_win = joyeer_ui_window_create(
+        (const uint8_t*)title, (int64_t)strlen(title),
+        320, 200,
+        JOYEER_UI_WINDOW_RESIZABLE | JOYEER_UI_WINDOW_HIDDEN |
+        JOYEER_UI_WINDOW_SOFTWARE_ADAPTER | JOYEER_UI_WINDOW_CUSTOM_TITLEBAR);
+    if (tb_win == 0) {
+        return fail("failed to create custom titlebar hidden window");
+    }
+    uint8_t win_tb[JOYEER_UI_TITLEBAR_INSETS_BYTES];
+    if (joyeer_ui_window_titlebar_insets(tb_win, win_tb) != JOYEER_UI_OK) {
+        joyeer_ui_window_destroy(tb_win);
+        return fail("window_titlebar_insets failed");
+    }
+    float win_tb_r = joyeer_ui_bits_to_f32(read_u32_le(win_tb + 8));
+    if (joyeer_ui_window_minimize(0) != JOYEER_UI_ERR_INVALID_HANDLE ||
+        joyeer_ui_window_is_maximized(0) != JOYEER_UI_ERR_INVALID_HANDLE) {
+        joyeer_ui_window_destroy(tb_win);
+        return fail("minimize/is_maximized on 0 handle must return INVALID_HANDLE");
+    }
+    if (joyeer_ui_window_minimize(tb_win) != JOYEER_UI_OK ||
+        joyeer_ui_window_is_maximized(tb_win) != 0) {
+        joyeer_ui_window_destroy(tb_win);
+        return fail("minimize/is_maximized failed on custom titlebar hidden window");
+    }
+    joyeer_ui_window_destroy(tb_win);
+    if (win_tb_r < 120.0f) {
+        return fail("Win32 custom titlebar window must reserve right inset for caption buttons");
+    }
+#endif
+
     // 9. DirectWrite text engine: lifecycle, font resolution, mixed Latin + CJK shaping, rasterization.
     joyeer_ui_text_destroy(0);
     joyeer_ui_text_destroy(987654);

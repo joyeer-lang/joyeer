@@ -1124,12 +1124,31 @@ func testCustomTitlebarAndToggleIcon(): Result<Void, String> {
     }
     let dragOk = match customWin.beginDrag() { .Ok(()) => true, .Err(_) => false }
     let maxOk = match customWin.toggleMaximize() { .Ok(()) => true, .Err(_) => false }
+    let minOk = match customWin.minimize() { .Ok(()) => true, .Err(_) => false }
+    let isMaxOk = match customWin.isMaximized() { .Ok(v) => !v, .Err(_) => false }
     consume customWin.close()
-    if !dragOk || !maxOk {
-        return .Err("beginDrag or toggleMaximize failed on customTitlebar window")
+    if !dragOk || !maxOk || !minOk || !isMaxOk {
+        return .Err("beginDrag, toggleMaximize, minimize, or isMaximized failed on customTitlebar window")
     }
     if customTb.height != defTb.height || customTb.left != defTb.left || customTb.right != defTb.right {
         return .Err("customTitlebar hidden window insets did not match defaultTitlebarInsets")
+    }
+    if customTb.height > 0.0 && customTb.left <= 0.0 && customTb.right <= 0.0 {
+        return .Err("desktop customTitlebar must reserve left (macOS) or right (Windows) inset for system window buttons")
+    }
+
+    // Caption button hit-testing geometry (Windows right-inset layout).
+    let winTb = UI.TitlebarInsets(height: 40.0, left: 0.0, right: 138.0)
+    if UI.windowCaptionButtonAt(titlebar: winTb, windowWidth: 1000.0, x: 860.0, y: 20.0) != UI.captionButtonNone ||
+        UI.windowCaptionButtonAt(titlebar: winTb, windowWidth: 1000.0, x: 880.0, y: 20.0) != UI.captionButtonMinimize ||
+        UI.windowCaptionButtonAt(titlebar: winTb, windowWidth: 1000.0, x: 930.0, y: 20.0) != UI.captionButtonMaximize ||
+        UI.windowCaptionButtonAt(titlebar: winTb, windowWidth: 1000.0, x: 980.0, y: 20.0) != UI.captionButtonClose ||
+        UI.windowCaptionButtonAt(titlebar: winTb, windowWidth: 1000.0, x: 980.0, y: 45.0) != UI.captionButtonNone {
+        return .Err("windowCaptionButtonAt hit-test mismatch")
+    }
+    let macTb = UI.TitlebarInsets(height: 40.0, left: 78.0, right: 0.0)
+    if UI.windowCaptionButtonAt(titlebar: macTb, windowWidth: 1000.0, x: 980.0, y: 20.0) != UI.captionButtonNone {
+        return .Err("windowCaptionButtonAt must return None when titlebar.right == 0")
     }
 
     let root: UI.Element<M2TestAction> = UI.HStack(
@@ -1282,6 +1301,60 @@ func testCustomFontAndLucideIconFont(): Result<Void, String> {
     return .Ok(())
 }
 
+func makeResizeTestAction(x: Float): M2TestAction {
+    return .ItemClick(x as Int)
+}
+
+func testResizeHandleHitTestAndOverlay(): Result<Void, String> {
+    let root: UI.Element<M2TestAction> = UI.HStack(
+        gap: 0.0,
+        styles: [.Width(.Px(400.0)), .Height(.Px(200.0))]) {
+        UI.View(styles: [.Width(.Px(120.0)), .Height(.Percent(100.0))], key: "left")
+        UI.ResizeHandle(
+            onDrag: makeResizeTestAction,
+            onReset: .Some(.ItemClick(999)),
+            key: "splitter")
+        UI.View(styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "right")
+    }
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    var changeHandlers: [(String): M2TestAction] = []
+    var dragHandlers: [(Float): M2TestAction] = []
+    UI.reconcileFull(
+        tree: &tree,
+        root: root,
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 400.0, availableHeight: 200.0)
+
+    let sIdx = tree.findByIdentity(identity: "root/k:splitter")
+    if sIdx < 0 || !tree.nodes[sIdx].isResizeHandle {
+        return .Err("ResizeHandle node missing after reconcileFull")
+    }
+    if dragHandlers.count != 1 || tree.nodes[sIdx].dragHandlerIndex != 0 {
+        return .Err("expected 1 ResizeHandle dragHandler")
+    }
+    if tree.nodes[sIdx].actionIndex < 0 || actions[tree.nodes[sIdx].actionIndex] != .ItemClick(999) {
+        return .Err("expected ResizeHandle onReset action")
+    }
+    // Hit zone extends ±4px around the 1px divider [120, 121).
+    let hitInsideRight = UI.hitTest(tree: tree, x: 123.5, y: 100.0)
+    let hitInsideLeft = UI.hitTest(tree: tree, x: 117.0, y: 100.0)
+    let hitOutside = UI.hitTest(tree: tree, x: 140.0, y: 100.0)
+    if hitInsideRight.nodeIndex != sIdx || hitInsideLeft.nodeIndex != sIdx {
+        return .Err("ResizeHandle ±4px grab zone did not capture adjacent hits")
+    }
+    if hitOutside.nodeIndex == sIdx {
+        return .Err("ResizeHandle hit zone extended too far")
+    }
+    let dragAct = (dragHandlers[0])(260.0)
+    if dragAct != .ItemClick(260) {
+        return .Err("ResizeHandle dragHandler returned unexpected action")
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1296,6 +1369,7 @@ func runAll(): Result<Void, String> {
     testHitTestBubblesActionFromChild()?
     testCustomTitlebarAndToggleIcon()?
     testCustomFontAndLucideIconFont()?
+    testResizeHandleHitTestAndOverlay()?
     return .Ok(())
 }
 

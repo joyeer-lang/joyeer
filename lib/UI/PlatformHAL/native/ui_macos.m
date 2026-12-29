@@ -887,6 +887,43 @@ int32_t joyeer_ui_window_toggle_maximize(int64_t window) {
     return JOYEER_UI_OK;
 }
 
+int32_t joyeer_ui_window_minimize(int64_t window) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    bool hidden = (win->flags & JOYEER_UI_WINDOW_HIDDEN) != 0;
+    NSWindow* nswin = (NSWindow*)win->native_window;
+    os_unfair_lock_unlock(&g_mac_lock);
+
+    if (nswin && !hidden) {
+        @autoreleasepool {
+            [nswin miniaturize:nil];
+        }
+    }
+    return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_window_is_maximized(int64_t window) {
+    os_unfair_lock_lock(&g_mac_lock);
+    JoyeerUiAppleWindow* win = mac_lookup_locked(window);
+    if (!win) {
+        os_unfair_lock_unlock(&g_mac_lock);
+        return JOYEER_UI_ERR_INVALID_HANDLE;
+    }
+    NSWindow* nswin = (NSWindow*)win->native_window;
+    os_unfair_lock_unlock(&g_mac_lock);
+
+    if (nswin) {
+        @autoreleasepool {
+            return [nswin isZoomed] ? 1 : 0;
+        }
+    }
+    return 0;
+}
+
 int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms) {
     os_unfair_lock_lock(&g_mac_lock);
     JoyeerUiAppleWindow* win = mac_lookup_locked(window);
@@ -1085,6 +1122,7 @@ int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind) {
             NSCursor* cur = [NSCursor arrowCursor];
             if (cursor_kind == JOYEER_UI_CURSOR_POINTER) cur = [NSCursor pointingHandCursor];
             else if (cursor_kind == JOYEER_UI_CURSOR_IBEAM) cur = [NSCursor IBeamCursor];
+            else if (cursor_kind == JOYEER_UI_CURSOR_COL_RESIZE) cur = [NSCursor resizeLeftRightCursor];
             [cur set];
         }
     }
