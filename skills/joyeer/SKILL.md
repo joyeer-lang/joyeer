@@ -1,6 +1,6 @@
 ---
 name: joyeer
-description: Write, compile, run, and debug Joyeer programs. Use when a task involves .joyeer source files, Joyeer syntax, ownership, generics, protocols, standard modules (Foundation, System, Http, Benchmark, Compression, UI), UDP/TCP/HTTP networking, JSON/Base64/SSE, native GPU UI apps (Windows/macOS/iOS), fern projects, iOS cross-compilation, or compiler diagnostics. This skill is for using the language, not implementing its C++ compiler.
+description: Write, compile, run, and debug Joyeer programs. Use when a task involves .joyeer source files, Joyeer syntax, ownership, generics, protocols, standard modules (Foundation, System, Http, Audio, Benchmark, Compression, UI), UDP/TCP/HTTP/WebSocket networking, WASAPI PCM16 audio, JSON/Base64/SSE, native GPU UI apps (Windows/macOS/iOS), fern projects, iOS cross-compilation, or compiler diagnostics. This skill is for using the language, not implementing its C++ compiler.
 ---
 
 # Joyeer programming
@@ -19,8 +19,8 @@ working directory:
 |---|---|
 | Compatibility boundary & do-not-generate list | [references/supported-features.md](references/supported-features.md) |
 | Core syntax, ownership, generics, concurrency, pitfalls | [references/language-guide.md](references/language-guide.md) |
-| `Foundation`, `System` (files/proc/TCP/UDP), `Http`, `Benchmark`, `Compression` APIs | [references/standard-library.md](references/standard-library.md) |
-| Native GPU `UI` apps (TEA `runApp`, Flexbox, fonts, Lucide icons, streaming tasks) | [references/ui-guide.md](references/ui-guide.md) |
+| `Foundation`, `System` (files/proc/TCP/UDP), `Http` (HTTP/SSE/WebSocket), `Audio`, `Benchmark`, `Compression` APIs | [references/standard-library.md](references/standard-library.md) |
+| Native GPU `UI` apps (TEA `runApp`, Flexbox, panes/`ResizeHandle`, fonts, Lucide icons, streaming tasks) | [references/ui-guide.md](references/ui-guide.md) |
 | `joyeer` CLI flags, `fern` projects/workspaces, native libs, iOS object builds | [references/cli.md](references/cli.md) |
 | Verified, runnable `.joyeer` programs | [examples/README.md](examples/README.md) |
 
@@ -73,7 +73,7 @@ working directory:
   `protocol`s, and generic top-level functions are supported; generic methods,
   closures, classes, and tuples are not.
 - Standard modules shipped with the toolchain (`Foundation`, `System`, `Http`,
-  `Benchmark`, plus optional `Compression` and cross-platform `UI` /
+  `Audio`, `Benchmark`, plus optional `Compression` and cross-platform `UI` /
   `UI.PlatformHAL`) are brought in with file-local `import <Module>`. For
   multi-file programs, use `fern` or named explicit source-file sets
   (`--module-name` / `--module-source`); folders do not define modules and the

@@ -1,0 +1,933 @@
+import UI
+import Foundation
+import Http
+import System
+import moss.cli
+
+// Shared OpenAI-compatible & MCP tool definitions for Moss.
+func mossToolDefinitionJson(
+    name: String,
+    description: String,
+    properties: [JsonField],
+    required: [String]): JsonValue {
+    var reqArr: [JsonValue] = []
+    var i = 0
+    while i < required.count {
+        &reqArr.append(element: .StringVal(required[i]))
+        i += 1
+    }
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("function")),
+        JsonField(key: "function", value: .ObjectVal([
+            JsonField(key: "name", value: .StringVal(name)),
+            JsonField(key: "description", value: .StringVal(description)),
+            JsonField(key: "parameters", value: .ObjectVal([
+                JsonField(key: "type", value: .StringVal("object")),
+                JsonField(key: "properties", value: .ObjectVal(properties)),
+                JsonField(key: "required", value: .ArrayVal(reqArr)),
+            ])),
+        ])),
+    ])
+}
+
+func jsonPropString(desc: String): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("string")),
+        JsonField(key: "description", value: .StringVal(desc)),
+    ])
+}
+
+func jsonPropInt(desc: String): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("integer")),
+        JsonField(key: "description", value: .StringVal(desc)),
+    ])
+}
+
+func buildOpenAiMossTools(): JsonValue {
+    return .ArrayVal([
+        mossToolDefinitionJson(
+            name: "moss_list_entries",
+            description: "List .class entries inside the open JAR/ZIP archive with optional prefix and pagination.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional archive path; defaults to active workspace target.")),
+                JsonField(key: "prefix", value: jsonPropString(desc: "Exact literal path prefix, e.g. com/acme/")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Starting entry index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max entries (1..1000)")),
+            ],
+            required: []),
+        mossToolDefinitionJson(
+            name: "moss_inspect_class",
+            description: "Inspect class metadata, version, constant pool, fields, and method declarations without bytecode.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path; defaults to active target.")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name e.g. com.acme.Foo or com/acme/Foo.class")),
+            ],
+            required: []),
+        mossToolDefinitionJson(
+            name: "moss_methods",
+            description: "List method declarations, descriptors, and zero-based indices for a class.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Starting method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max methods")),
+            ],
+            required: []),
+        mossToolDefinitionJson(
+            name: "moss_disasm",
+            description: "Disassemble JVM bytecode in exact javap -c -p -l layout for a whole class or a single method.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Exact JVM method descriptor when overloaded")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Byte offset (single method) or method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Page limit")),
+            ],
+            required: []),
+        mossToolDefinitionJson(
+            name: "moss_cfg",
+            description: "Compute basic-block control-flow graph, immediate dominators, and natural loops of one method.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Optional exact descriptor")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+            ],
+            required: []),
+        mossToolDefinitionJson(
+            name: "moss_propose_rename",
+            description: "Propose a semantic rename in the Moss Overlay for an obfuscated class, method, field, or local variable.",
+            properties: [
+                JsonField(key: "class_name", value: jsonPropString(desc: "Owning class name")),
+                JsonField(key: "symbol", value: jsonPropString(desc: "Original obfuscated symbol name")),
+                JsonField(key: "new_name", value: jsonPropString(desc: "Proposed descriptive name")),
+                JsonField(key: "reason", value: jsonPropString(desc: "Evidence-based explanation from bytecode/CFG")),
+            ],
+            required: ["symbol", "new_name"]),
+    ])
+}
+
+func stringToBytes(text: borrowing String): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < text.count {
+        &out.append(element: text[i])
+        i += 1
+    }
+    return out
+}
+
+// Non-busy wait using a short-lived loopback listener accept timeout.
+func sleepMillis(ms: Int): Void {
+    if ms <= 0 { return }
+    match tcpListen(address: "127.0.0.1", port: 0, backlog: 1) {
+        .Ok(listener) => {
+            let _wait = tcpAccept(listener: listener, timeoutMillis: ms)
+            let _closed = tcpCloseListener(listener: consume listener)
+        },
+        .Err(_) => {},
+    }
+}
+
+// =========================================================================
+// Ollama local model discovery (`GET /api/tags`)
+// =========================================================================
+
+struct OllamaFetchJob {
+    let baseUrl: String
+    var reply: TaskReply<AppAction>
+}
+
+func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
+    let ep = match parseEndpointUrl(rawUrl: job.baseUrl) {
+        .Ok(v) => v,
+        .Err(err) => {
+            let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                ok: false,
+                models: [],
+                status: "Invalid Ollama URL: " + err))
+            return
+        },
+    }
+    let path = ep.basePath + "/api/tags"
+    let resp = match httpRequest(
+        method: "GET",
+        useTls: ep.useTls,
+        host: ep.host,
+        port: ep.port,
+        path: path,
+        headers: "Accept: application/json\r\n",
+        body: [],
+        timeoutMs: 8000,
+        userAgent: "MossCode/0.1.0") {
+        .Ok(r) => r,
+        .Err(err) => {
+            let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                ok: false,
+                models: [],
+                status: "Cannot reach Ollama at \(job.baseUrl): " + err))
+            return
+        },
+    }
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        let _s = consume job.reply.send(action: .OllamaModelsFetched(
+            ok: false,
+            models: [],
+            status: "Ollama HTTP \(resp.statusCode): " + truncateText(text: resp.body, maxBytes: 240)))
+        return
+    }
+    let doc = match parseJson(input: resp.body) {
+        .Ok(v) => v,
+        .Err(err) => {
+            let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                ok: false,
+                models: [],
+                status: "Failed to parse Ollama /api/tags JSON: " + err))
+            return
+        },
+    }
+    var models: [String] = []
+    match jsonObjectGet(value: doc, key: "models") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    var i = 0
+                    while i < items.count {
+                        let name = jsonStringOrDefault(obj: items[i], key: "name", fallback: "")
+                        if name.count > 0 {
+                            &models.append(element: name)
+                        }
+                        i += 1
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    let msg = if models.count > 0 {
+        "Connected to Ollama (\(models.count) local models found)."
+    } else {
+        "Connected to Ollama, but no local models are installed yet (run `ollama pull qwen2.5-coder:7b`)."
+    }
+    let _s = consume job.reply.send(action: .OllamaModelsFetched(
+        ok: true,
+        models: models,
+        status: msg))
+}
+
+// =========================================================================
+// GitHub Copilot OAuth Device Flow & Session Token Exchange
+// =========================================================================
+
+struct CopilotSessionInfo {
+    let token: String
+    let endpoint: String
+    let expiresAt: Int
+}
+
+func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSessionInfo, String> {
+    if oauthToken.count == 0 {
+        return .Err("GitHub Copilot OAuth token is empty. Sign in via Device Flow or paste a token.")
+    }
+    let headers = "Authorization: token " + oauthToken + "\r\n" +
+        "Accept: application/json\r\n" +
+        "Editor-Version: MossCode/0.1.0\r\n" +
+        "Editor-Plugin-Version: moss-code/0.1.0\r\n"
+    let resp = httpRequest(
+        method: "GET",
+        useTls: true,
+        host: "api.github.com",
+        port: 443,
+        path: "/copilot_internal/v2/token",
+        headers: headers,
+        body: [],
+        timeoutMs: 15000,
+        userAgent: "GitHubCopilotChat/0.26.7")?
+
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        return .Err("Copilot token exchange failed (HTTP \(resp.statusCode)): " +
+            truncateText(text: resp.body, maxBytes: 240))
+    }
+    let doc = parseJson(input: resp.body)?
+    let token = jsonStringOrDefault(obj: doc, key: "token", fallback: "")
+    if token.count == 0 {
+        return .Err("Copilot token response did not contain a session token.")
+    }
+    let expiresAt = jsonIntOrDefault(obj: doc, key: "expires_at", fallback: 0)
+    var endpoint = "https://api.githubcopilot.com"
+    match jsonObjectGet(value: doc, key: "endpoints") {
+        .Some(epObj) => {
+            let apiUrl = jsonStringOrDefault(obj: epObj, key: "api", fallback: "")
+            if apiUrl.count > 0 { endpoint = apiUrl }
+        },
+        .None => {},
+    }
+    return .Ok(CopilotSessionInfo(token: token, endpoint: endpoint, expiresAt: expiresAt))
+}
+
+struct CopilotTestJob {
+    let oauthToken: String
+    var reply: TaskReply<AppAction>
+}
+
+func testCopilotWorker(job: consuming CopilotTestJob): Void {
+    match exchangeCopilotSessionToken(oauthToken: job.oauthToken) {
+        .Ok(info) => {
+            let _s = consume job.reply.send(action: .CopilotSessionReady(
+                ok: true,
+                sessionToken: info.token,
+                endpoint: info.endpoint,
+                expiresAt: info.expiresAt,
+                status: "Copilot subscription verified (" + info.endpoint + ")."))
+        },
+        .Err(err) => {
+            let _s = consume job.reply.send(action: .CopilotSessionReady(
+                ok: false,
+                sessionToken: "",
+                endpoint: "",
+                expiresAt: 0,
+                status: err))
+        },
+    }
+}
+
+struct CopilotDeviceFlowJob {
+    let clientId: String
+    var stream: StreamSender<AppAction>
+}
+
+func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
+    let reqBody = stringifyJson(value: .ObjectVal([
+        JsonField(key: "client_id", value: .StringVal(job.clientId)),
+        JsonField(key: "scope", value: .StringVal("read:user")),
+    ]))
+    let headers = "Accept: application/json\r\nContent-Type: application/json\r\n"
+    let initResp = match httpRequest(
+        method: "POST",
+        useTls: true,
+        host: "github.com",
+        port: 443,
+        path: "/login/device/code",
+        headers: headers,
+        body: stringToBytes(text: reqBody),
+        timeoutMs: 15000,
+        userAgent: "MossCode/0.1.0") {
+        .Ok(r) => r,
+        .Err(err) => {
+            let _e = job.stream.emit(action: .CopilotAuthComplete(
+                ok: false,
+                oauthToken: "",
+                status: "Failed to start GitHub Device Flow: " + err))
+            consume job.stream.finish()
+            return
+        },
+    }
+    if initResp.statusCode < 200 || initResp.statusCode >= 300 {
+        let _e = job.stream.emit(action: .CopilotAuthComplete(
+            ok: false,
+            oauthToken: "",
+            status: "GitHub Device Flow HTTP \(initResp.statusCode): " + truncateText(text: initResp.body, maxBytes: 240)))
+        consume job.stream.finish()
+        return
+    }
+    let initDoc = match parseJson(input: initResp.body) {
+        .Ok(v) => v,
+        .Err(err) => {
+            let _e = job.stream.emit(action: .CopilotAuthComplete(
+                ok: false,
+                oauthToken: "",
+                status: "Invalid JSON from GitHub Device Flow: " + err))
+            consume job.stream.finish()
+            return
+        },
+    }
+    let deviceCode = jsonStringOrDefault(obj: initDoc, key: "device_code", fallback: "")
+    let userCode = jsonStringOrDefault(obj: initDoc, key: "user_code", fallback: "")
+    let verifyUri = jsonStringOrDefault(obj: initDoc, key: "verification_uri", fallback: "https://github.com/login/device")
+    var intervalSec = jsonIntOrDefault(obj: initDoc, key: "interval", fallback: 5)
+    if intervalSec < 5 { intervalSec = 5 }
+    if deviceCode.count == 0 || userCode.count == 0 {
+        let _e = job.stream.emit(action: .CopilotAuthComplete(
+            ok: false,
+            oauthToken: "",
+            status: "GitHub Device Flow response missing device_code/user_code."))
+        consume job.stream.finish()
+        return
+    }
+
+    let okReady = job.stream.emit(action: .CopilotDeviceCodeReady(
+        userCode: userCode,
+        verificationUri: verifyUri,
+        status: "Open \(verifyUri) in your browser and enter code \(userCode). Waiting for authorization..."))
+    if !okReady {
+        consume job.stream.finish()
+        return
+    }
+
+    let pollBody = stringifyJson(value: .ObjectVal([
+        JsonField(key: "client_id", value: .StringVal(job.clientId)),
+        JsonField(key: "device_code", value: .StringVal(deviceCode)),
+        JsonField(key: "grant_type", value: .StringVal("urn:ietf:params:oauth:grant-type:device_code")),
+    ]))
+    let pollBytes = stringToBytes(text: pollBody)
+
+    // Poll up to ~5 minutes (60 attempts * 5s).
+    var attempt = 0
+    while attempt < 60 {
+        sleepMillis(ms: intervalSec * 1000)
+        attempt += 1
+        let pollResp = match httpRequest(
+            method: "POST",
+            useTls: true,
+            host: "github.com",
+            port: 443,
+            path: "/login/oauth/access_token",
+            headers: headers,
+            body: pollBytes,
+            timeoutMs: 15000,
+            userAgent: "MossCode/0.1.0") {
+            .Ok(r) => r,
+            .Err(_) => { continue },
+        }
+        match parseJson(input: pollResp.body) {
+            .Ok(doc) => {
+                let tok = jsonStringOrDefault(obj: doc, key: "access_token", fallback: "")
+                if tok.count > 0 {
+                    let _ok = job.stream.emit(action: .CopilotAuthComplete(
+                        ok: true,
+                        oauthToken: tok,
+                        status: "Signed in to GitHub Copilot! Click 'Test Copilot' or start chatting."))
+                    consume job.stream.finish()
+                    return
+                }
+                let errCode = jsonStringOrDefault(obj: doc, key: "error", fallback: "")
+                if errCode == "authorization_pending" {
+                    continue
+                } else if errCode == "slow_down" {
+                    intervalSec += 5
+                    continue
+                } else if errCode.count > 0 {
+                    let _e = job.stream.emit(action: .CopilotAuthComplete(
+                        ok: false,
+                        oauthToken: "",
+                        status: "GitHub Device Flow stopped: " + errCode))
+                    consume job.stream.finish()
+                    return
+                }
+            },
+            .Err(_) => {},
+        }
+    }
+    let _e = job.stream.emit(action: .CopilotAuthComplete(
+        ok: false,
+        oauthToken: "",
+        status: "GitHub Device Flow timed out. Please try signing in again."))
+    consume job.stream.finish()
+}
+
+// =========================================================================
+// Agentic Decompilation Streaming Worker (Ollama + GitHub Copilot + Demo)
+// =========================================================================
+
+struct PendingToolCall {
+    var id: String
+    var name: String
+    var arguments: String
+}
+
+struct TurnStreamOutcome {
+    let ok: Bool
+    let retryWithoutTools: Bool
+    let assistantText: String
+    let toolCalls: [PendingToolCall]
+    let errorMessage: String
+}
+
+struct AgentStreamRequest {
+    let sessionId: Int
+    let messageId: Int
+    let provider: ProviderKind
+    let model: String
+    let ollamaBaseUrl: String
+    let copilotOAuthToken: String
+    let copilotSessionToken: String
+    let copilotEndpoint: String
+    let attachActiveContext: Bool
+    let targetPath: String
+    let selectedEntry: String
+    let classDisplayName: String
+    let activeBytecode: String
+    let activeCfg: String
+    let prompt: String
+    var stream: StreamSender<AppAction>
+}
+
+func buildDecompilerSystemPrompt(req: borrowing AgentStreamRequest): String {
+    var text = "You are Moss Code, an expert JVM reverse-engineering and decompilation assistant.\n" +
+        "Core rule: Bytecode and CFG are evidence, not guesswork. Never invent behavior absent from the instructions.\n" +
+        "When asked to decompile a method or class, produce clean, idiomatic Java inside a ```java code block, " +
+        "and clearly note any uncertainty or obfuscated symbols. Use moss_* tools when you need to inspect other classes, methods, or control-flow graphs, " +
+        "and call moss_propose_rename to suggest semantic names for obfuscated symbols.\n"
+    if req.targetPath.count > 0 {
+        text = text + "\nActive binary target: " + req.targetPath
+        if req.classDisplayName.count > 0 {
+            text = text + "\nActive class: " + req.classDisplayName
+        }
+        if req.selectedEntry.count > 0 {
+            text = text + " (archive entry: " + req.selectedEntry + ")"
+        }
+    }
+    return text
+}
+
+func buildInitialUserMessage(req: borrowing AgentStreamRequest): String {
+    if !req.attachActiveContext || req.activeBytecode.count == 0 {
+        return req.prompt
+    }
+    var msg = req.prompt + "\n\n---\nActive Moss Context (" + req.classDisplayName + "):\n```javap\n" +
+        truncateText(text: req.activeBytecode, maxBytes: 12000) + "\n```"
+    if req.activeCfg.count > 0 && !hasPrefix(text: req.activeCfg, prefix: "Select a specific") {
+        msg = msg + "\n\nControl-Flow Graph:\n```text\n" +
+            truncateText(text: req.activeCfg, maxBytes: 6000) + "\n```"
+    }
+    return msg
+}
+
+func ensureToolSlot(calls: inout [PendingToolCall], index: Int): Void {
+    while calls.count <= index {
+        &calls.append(element: PendingToolCall(id: "", name: "", arguments: ""))
+    }
+}
+
+func streamOpenAiCompatTurn(
+    ep: borrowing ParsedEndpoint,
+    path: borrowing String,
+    headers: borrowing String,
+    model: borrowing String,
+    messages: borrowing [JsonValue],
+    includeTools: Bool,
+    sessionId: Int,
+    messageId: Int,
+    stream: borrowing StreamSender<AppAction>): TurnStreamOutcome {
+    var bodyFields: [JsonField] = [
+        JsonField(key: "model", value: .StringVal(model)),
+        JsonField(key: "stream", value: .BoolVal(true)),
+        JsonField(key: "messages", value: .ArrayVal(messages)),
+    ]
+    if includeTools {
+        &bodyFields.append(element: JsonField(key: "tools", value: buildOpenAiMossTools()))
+    }
+    let bodyJson = stringifyJson(value: .ObjectVal(bodyFields))
+    let openRes = openHttpStream(
+        method: "POST",
+        useTls: ep.useTls,
+        host: ep.host,
+        port: ep.port,
+        path: path,
+        headers: headers,
+        body: stringToBytes(text: bodyJson),
+        timeoutMs: 120000,
+        userAgent: "MossCode/0.1.0")
+
+    var httpStream: HttpLineStream
+    match consume openRes {
+        .Ok(s) => { httpStream = consume s },
+        .Err(err) => {
+            return TurnStreamOutcome(
+                ok: false,
+                retryWithoutTools: false,
+                assistantText: "",
+                toolCalls: [],
+                errorMessage: "HTTP connection failed (\(ep.host):\(ep.port)\(path)): " + err)
+        },
+    }
+
+    if httpStream.statusCode < 200 || httpStream.statusCode >= 300 {
+        let errBody = match &httpStream.readAllRemaining() {
+            .Ok(b) => b,
+            .Err(_) => "",
+        }
+        // Local Ollama models often return HTTP 400 "does not support tools"; retry cleanly without tools!
+        let toolUnsupported = includeTools &&
+            (containsAsciiCaseInsensitive(haystack: errBody, needle: "does not support tools") ||
+             containsAsciiCaseInsensitive(haystack: errBody, needle: "tools is not supported"))
+        return TurnStreamOutcome(
+            ok: false,
+            retryWithoutTools: toolUnsupported,
+            assistantText: "",
+            toolCalls: [],
+            errorMessage: "HTTP \(httpStream.statusCode): " + truncateText(text: errBody, maxBytes: 400))
+    }
+
+    var textAcc = ""
+    var toolCalls: [PendingToolCall] = []
+    var reading = true
+    while reading {
+        match &httpStream.readNextLine() {
+            .Ok(.Some(line)) => {
+                match parseSseLine(line: line) {
+                    .Data(payload) => {
+                        match parseJson(input: payload) {
+                            .Ok(obj) => {
+                                match jsonObjectGet(value: obj, key: "choices") {
+                                    .Some(choicesVal) => {
+                                        match jsonAsArray(value: choicesVal) {
+                                            .Some(choices) => {
+                                                if choices.count > 0 {
+                                                    match jsonObjectGet(value: choices[0], key: "delta") {
+                                                        .Some(deltaObj) => {
+                                                            let piece = jsonStringOrDefault(obj: deltaObj, key: "content", fallback: "")
+                                                            if piece.count > 0 {
+                                                                textAcc = textAcc + piece
+                                                                let _ok = stream.emit(action: .StreamChunk(
+                                                                    sessionId: sessionId,
+                                                                    messageId: messageId,
+                                                                    delta: piece))
+                                                            }
+                                                            // Accumulate OpenAI streaming tool_calls deltas
+                                                            match jsonObjectGet(value: deltaObj, key: "tool_calls") {
+                                                                .Some(tcVal) => {
+                                                                    match jsonAsArray(value: tcVal) {
+                                                                        .Some(tcArr) => {
+                                                                            var ti = 0
+                                                                            while ti < tcArr.count {
+                                                                                let entry = tcArr[ti]
+                                                                                let idx = jsonIntOrDefault(obj: entry, key: "index", fallback: ti)
+                                                                                if idx >= 0 && idx < 32 {
+                                                                                    ensureToolSlot(calls: &toolCalls, index: idx)
+                                                                                    let idPart = jsonStringOrDefault(obj: entry, key: "id", fallback: "")
+                                                                                    if idPart.count > 0 {
+                                                                                        &toolCalls[idx].id = idPart
+                                                                                    }
+                                                                                    match jsonObjectGet(value: entry, key: "function") {
+                                                                                        .Some(fnObj) => {
+                                                                                            let namePart = jsonStringOrDefault(obj: fnObj, key: "name", fallback: "")
+                                                                                            if namePart.count > 0 {
+                                                                                                &toolCalls[idx].name = toolCalls[idx].name + namePart
+                                                                                            }
+                                                                                            let argsPart = jsonStringOrDefault(obj: fnObj, key: "arguments", fallback: "")
+                                                                                            if argsPart.count > 0 {
+                                                                                                &toolCalls[idx].arguments = toolCalls[idx].arguments + argsPart
+                                                                                            }
+                                                                                        },
+                                                                                        .None => {},
+                                                                                    }
+                                                                                }
+                                                                                ti += 1
+                                                                            }
+                                                                        },
+                                                                        .None => {},
+                                                                    }
+                                                                },
+                                                                .None => {},
+                                                            }
+                                                        },
+                                                        .None => {},
+                                                    }
+                                                }
+                                            },
+                                            .None => {},
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                            },
+                            .Err(_) => {},
+                        }
+                    },
+                    .Done => { reading = false },
+                    .Ignore => {},
+                }
+            },
+            .Ok(.None) => { reading = false },
+            .Err(err) => {
+                return TurnStreamOutcome(
+                    ok: false,
+                    retryWithoutTools: false,
+                    assistantText: textAcc,
+                    toolCalls: [],
+                    errorMessage: "Stream read error: " + err)
+            },
+        }
+    }
+    return TurnStreamOutcome(
+        ok: true,
+        retryWithoutTools: false,
+        assistantText: textAcc,
+        toolCalls: toolCalls,
+        errorMessage: "")
+}
+
+func runAgentLoop(
+    req: borrowing AgentStreamRequest,
+    ep: borrowing ParsedEndpoint,
+    path: borrowing String,
+    headers: borrowing String): Bool {
+    var messages: [JsonValue] = [
+        .ObjectVal([
+            JsonField(key: "role", value: .StringVal("system")),
+            JsonField(key: "content", value: .StringVal(buildDecompilerSystemPrompt(req: req))),
+        ]),
+        .ObjectVal([
+            JsonField(key: "role", value: .StringVal("user")),
+            JsonField(key: "content", value: .StringVal(buildInitialUserMessage(req: req))),
+        ]),
+    ]
+
+    var mossSession = newSession()
+    var allowTools = true
+    var fullAssistantText = ""
+    var round = 0
+    while round < 6 {
+        round += 1
+        var outcome = streamOpenAiCompatTurn(
+            ep: ep,
+            path: path,
+            headers: headers,
+            model: req.model,
+            messages: messages,
+            includeTools: allowTools,
+            sessionId: req.sessionId,
+            messageId: req.messageId,
+            stream: req.stream)
+
+        if !outcome.ok && outcome.retryWithoutTools {
+            allowTools = false
+            let _tc = req.stream.emit(action: .StreamToolCall(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                name: "Provider",
+                summary: "Model '\(req.model)' has no native tool-calling; using pinned bytecode context",
+                detail: outcome.errorMessage,
+                status: .Done))
+            outcome = streamOpenAiCompatTurn(
+                ep: ep,
+                path: path,
+                headers: headers,
+                model: req.model,
+                messages: messages,
+                includeTools: false,
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                stream: req.stream)
+        }
+
+        if !outcome.ok {
+            let _e = req.stream.emit(action: .StreamError(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                error: outcome.errorMessage))
+            return false
+        }
+
+        if outcome.assistantText.count > 0 {
+            if fullAssistantText.count > 0 { fullAssistantText = fullAssistantText + "\n\n" }
+            fullAssistantText = fullAssistantText + outcome.assistantText
+        }
+
+        if outcome.toolCalls.count == 0 {
+            let extracted = extractFirstJavaCodeBlock(text: fullAssistantText)
+            if extracted.count > 0 {
+                let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
+            }
+            return true
+        }
+
+        // Build assistant message containing tool_calls for the next turn.
+        var tcJsonArr: [JsonValue] = []
+        var ti = 0
+        while ti < outcome.toolCalls.count {
+            let tc = outcome.toolCalls[ti]
+            let callId = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ti)" }
+            &tcJsonArr.append(element: .ObjectVal([
+                JsonField(key: "id", value: .StringVal(callId)),
+                JsonField(key: "type", value: .StringVal("function")),
+                JsonField(key: "function", value: .ObjectVal([
+                    JsonField(key: "name", value: .StringVal(tc.name)),
+                    JsonField(key: "arguments", value: .StringVal(if tc.arguments.count > 0 { tc.arguments } else { "{}" })),
+                ])),
+            ]))
+            ti += 1
+        }
+        &messages.append(element: .ObjectVal([
+            JsonField(key: "role", value: .StringVal("assistant")),
+            JsonField(key: "content", value: .StringVal(outcome.assistantText)),
+            JsonField(key: "tool_calls", value: .ArrayVal(tcJsonArr)),
+        ]))
+
+        // Execute each Moss tool in-process and append tool results.
+        var ei = 0
+        while ei < outcome.toolCalls.count {
+            let tc = outcome.toolCalls[ei]
+            let callId = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ei)" }
+            let parsedArgs = match parseJson(input: if tc.arguments.count > 0 { tc.arguments } else { "{}" }) {
+                .Ok(v) => v,
+                .Err(_) => JsonValue.ObjectVal([]),
+            }
+            let toolRes = executeMossTool(
+                session: &mossSession,
+                defaultTargetPath: req.targetPath,
+                defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
+                toolName: tc.name,
+                argsJson: parsedArgs,
+                readOnly: false)
+
+            let _emitTool = req.stream.emit(action: .StreamToolCall(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                name: tc.name,
+                summary: truncateText(text: tc.arguments, maxBytes: 72),
+                detail: truncateText(text: toolRes.output, maxBytes: 1200),
+                status: if toolRes.ok { .Done } else { .Error }))
+
+            if toolRes.proposedRename {
+                let _ov = req.stream.emit(action: .ProposeOverlay(
+                    className: if toolRes.renameClass.count > 0 { toolRes.renameClass } else { req.classDisplayName },
+                    symbol: toolRes.renameSymbol,
+                    proposedName: toolRes.renameNewName,
+                    reason: toolRes.renameReason))
+            }
+
+            &messages.append(element: .ObjectVal([
+                JsonField(key: "role", value: .StringVal("tool")),
+                JsonField(key: "tool_call_id", value: .StringVal(callId)),
+                JsonField(key: "content", value: .StringVal(toolRes.output)),
+            ]))
+            ei += 1
+        }
+    }
+
+    let extracted = extractFirstJavaCodeBlock(text: fullAssistantText)
+    if extracted.count > 0 {
+        let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
+    }
+    return true
+}
+
+func runDemoDecompileWorker(req: borrowing AgentStreamRequest): Void {
+    var mossSession = newSession()
+    var detail = "No binary open. Open a .jar or .class file in Explorer."
+    if req.targetPath.count > 0 {
+        let toolRes = executeMossTool(
+            session: &mossSession,
+            defaultTargetPath: req.targetPath,
+            defaultClassEntry: req.selectedEntry,
+            toolName: "moss_methods",
+            argsJson: .ObjectVal([]),
+            readOnly: true)
+        detail = truncateText(text: toolRes.output, maxBytes: 800)
+    }
+
+    let _t = req.stream.emit(action: .StreamToolCall(
+        sessionId: req.sessionId,
+        messageId: req.messageId,
+        name: "moss_methods",
+        summary: if req.classDisplayName.count > 0 { req.classDisplayName } else { "workspace" },
+        detail: detail,
+        status: .Done))
+
+    let targetDesc = if req.classDisplayName.count > 0 { req.classDisplayName } else { "your JVM binary" }
+    let reply = "Running in **Offline Demo Mode** against `" + targetDesc + "`.\n\n" +
+        "### Moss Engine Status\n" +
+        "- In-process `moss.jvm`, `moss.archive`, and `moss.analysis` (CFG + dominators + loops) are active.\n" +
+        "- Open **Settings** in the left sidebar to switch to **Ollama (Local)** or **GitHub Copilot** for live AI decompilation and tool-calling.\n\n" +
+        "```java\n" +
+        "// Demo preview — configure Ollama or GitHub Copilot in Settings\n" +
+        "// to reconstruct real Java source from Moss bytecode & CFG evidence.\n" +
+        "public final class " + (if req.classDisplayName.count > 0 { req.classDisplayName } else { "TargetClass" }) + " {\n" +
+        "    // Prompt received: " + req.prompt + "\n" +
+        "}\n" +
+        "```"
+
+    let _c = req.stream.emit(action: .StreamChunk(
+        sessionId: req.sessionId,
+        messageId: req.messageId,
+        delta: reply))
+    let extracted = extractFirstJavaCodeBlock(text: reply)
+    if extracted.count > 0 {
+        let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
+    }
+}
+
+func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
+    var ok = true
+    match req.provider {
+        .Demo => {
+            runDemoDecompileWorker(req: req)
+        },
+        .Ollama => {
+            match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
+                .Ok(ep) => {
+                    let path = ep.basePath + "/v1/chat/completions"
+                    let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
+                    ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
+                },
+                .Err(err) => {
+                    let _e = req.stream.emit(action: .StreamError(
+                        sessionId: req.sessionId,
+                        messageId: req.messageId,
+                        error: "Invalid Ollama URL: " + err))
+                    ok = false
+                },
+            }
+        },
+        .GitHubCopilot => {
+            var sessToken = req.copilotSessionToken
+            var endpointUrl = req.copilotEndpoint
+            if sessToken.count == 0 || endpointUrl.count == 0 {
+                match exchangeCopilotSessionToken(oauthToken: req.copilotOAuthToken) {
+                    .Ok(info) => {
+                        sessToken = info.token
+                        endpointUrl = info.endpoint
+                        let _sr = req.stream.emit(action: .CopilotSessionReady(
+                            ok: true,
+                            sessionToken: info.token,
+                            endpoint: info.endpoint,
+                            expiresAt: info.expiresAt,
+                            status: "Copilot session active (" + info.endpoint + ")."))
+                    },
+                    .Err(err) => {
+                        let _e = req.stream.emit(action: .StreamError(
+                            sessionId: req.sessionId,
+                            messageId: req.messageId,
+                            error: err))
+                        ok = false
+                    },
+                }
+            }
+            if ok {
+                match parseEndpointUrl(rawUrl: endpointUrl) {
+                    .Ok(ep) => {
+                        let path = ep.basePath + "/chat/completions"
+                        let headers = "Authorization: Bearer " + sessToken + "\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Accept: text/event-stream\r\n" +
+                            "Editor-Version: MossCode/0.1.0\r\n" +
+                            "Editor-Plugin-Version: moss-code/0.1.0\r\n" +
+                            "Copilot-Integration-Id: vscode-chat\r\n"
+                        ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
+                    },
+                    .Err(err) => {
+                        let _e = req.stream.emit(action: .StreamError(
+                            sessionId: req.sessionId,
+                            messageId: req.messageId,
+                            error: "Invalid Copilot endpoint URL: " + err))
+                        ok = false
+                    },
+                }
+            }
+        },
+    }
+
+    if ok {
+        let _d = req.stream.emit(action: .StreamDone(
+            sessionId: req.sessionId,
+            messageId: req.messageId))
+    }
+    consume req.stream.finish()
+}

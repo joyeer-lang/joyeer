@@ -55,6 +55,7 @@ extern "C" {
 #define JOYEER_UI_CURSOR_DEFAULT         0u
 #define JOYEER_UI_CURSOR_POINTER         1u
 #define JOYEER_UI_CURSOR_IBEAM           2u
+#define JOYEER_UI_CURSOR_COL_RESIZE      3u
 
 #define JOYEER_UI_IME_BUF_CAP            1024u
 
@@ -113,8 +114,14 @@ int32_t joyeer_ui_window_titlebar_insets(int64_t window, uint8_t* out_insets_12b
 // Begins an OS-managed window drag for the active left-mouse press (custom titlebar).
 int32_t joyeer_ui_window_begin_drag(int64_t window);
 
-// Toggles window zoom / maximize state (custom titlebar double-click).
+// Toggles window zoom / maximize state (custom titlebar double-click or maximize button).
 int32_t joyeer_ui_window_toggle_maximize(int64_t window);
+
+// Minimizes the window (custom titlebar minimize button).
+int32_t joyeer_ui_window_minimize(int64_t window);
+
+// Returns 1 if the window is currently maximized/zoomed, 0 otherwise, or < 0 on error.
+int32_t joyeer_ui_window_is_maximized(int64_t window);
 
 int32_t joyeer_ui_window_wait_events(int64_t window, int32_t timeout_ms);
 
@@ -244,7 +251,9 @@ typedef struct JoyeerUiWindow {
     float titlebar_left_inset;
     float titlebar_right_inset;
     uint16_t pending_high_surrogate;
+    uint32_t cursor_kind;
     bool swapchain_dirty;
+    bool mouse_tracked;
 
     JoyeerUiEventRecord events[JOYEER_UI_EVENT_QUEUE_CAP];
     uint32_t event_head;
