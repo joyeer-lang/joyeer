@@ -57,7 +57,7 @@ struct Session {
     let id: Int
     let title: String
     let branch: String
-    let model: String
+    var model: String
     var messages: [ChatMessage]
     var tokenCount: Int
 }
@@ -70,6 +70,8 @@ let collapseSidebarThreshold: Float = 100.0
 struct AppState {
     var sidebarVisible: Bool
     var sidebarWidth: Float
+    var showSettings: Bool
+    var defaultModel: String
     var sessions: [Session]
     var activeSessionId: Int
     var draft: String
@@ -83,6 +85,8 @@ enum AppAction {
     ToggleSidebar,
     ResizeSidebar(Float),
     ResetSidebarWidth,
+    ToggleSettings,
+    SelectModel(String),
     SelectSession(Int),
     NewSession,
     DraftChanged(String),
@@ -191,6 +195,8 @@ func initialAppState(): AppState {
     return AppState(
         sidebarVisible: true,
         sidebarWidth: defaultSidebarWidth,
+        showSettings: false,
+        defaultModel: "moss-coder-1",
         sessions: [
             Session(
                 id: 1,
