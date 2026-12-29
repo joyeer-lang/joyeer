@@ -137,7 +137,9 @@ preedit, and hover transitions across frames.
 | `Spacer()` | Flexible `.FlexGrow(1.0)` spacer |
 | `Divider(color:height:)` | Full-width horizontal hairline |
 | `VerticalDivider(color:width:)` | Full-height vertical hairline |
-| `SidebarToggleButton(expanded:onClick:iconColor:hoverBackground:key:)` | Titlebar sidebar toggle icon button (uses built-in Lucide `PanelLeft`) |
+| `ResizeHandle(onDrag:onReset:color:hoverColor:width:fromEnd:key:)` | Draggable vertical pane splitter with expanded hit zone, resize cursor, hover highlight, and double-click `onReset: A?`. Set `fromEnd: true` for right-anchored panes (receives width from the right window edge) |
+| `SidebarToggleButton(expanded:onClick:iconColor:hoverBackground:key:)` | Titlebar left-sidebar toggle icon button (uses built-in Lucide `PanelLeft`) |
+| `InspectorToggleButton(expanded:onClick:iconColor:hoverBackground:key:)` | Titlebar right-inspector toggle icon button (uses built-in Lucide `PanelRight`) |
 | `Icon(name:size:color:styles:key:)` | Built-in Lucide icon (`LucideIcon`) |
 | `GlyphIcon(fontFamily:codepoint:size:color:styles:key:)` | Glyph from any loaded custom icon `.ttf`/`.otf` font |
 | `mapAction(element:transform:)` | Map `Element<A>` to `Element<B>` for modular sub-components |
@@ -214,7 +216,8 @@ Icon(name: .Search, size: 16.0, color: colorRgb8(r: 148, g: 163, b: 184))
 ```
 
 Available `LucideIcon` cases include `.PanelLeft`, `.PanelLeftClose`,
-`.PanelLeftOpen`, `.Search`, `.Plus`, `.Minus`, `.ChevronLeft`, `.ChevronRight`,
+`.PanelLeftOpen`, `.PanelRight`, `.PanelRightClose`, `.PanelRightOpen`,
+`.Search`, `.Plus`, `.Minus`, `.ChevronLeft`, `.ChevronRight`,
 `.ChevronDown`, `.ChevronUp`, `.Terminal`, `.GitBranch`, `.FileCode`,
 `.FileText`, `.Folder`, `.Check`, `.X`, `.Copy`, `.Send`, `.Sparkles`,
 `.Settings`, `.Trash2`, `.RefreshCw`, `.Sun`, `.Moon`, `.Play`, `.Square`,
@@ -224,13 +227,24 @@ Available `LucideIcon` cases include `.PanelLeft`, `.PanelLeftClose`,
 
 ---
 
-## Unified custom titlebar
+## Unified custom titlebar and multi-pane chrome
 
 Set `customTitlebar: true` in `AppOptions` to extend content into the window
 titlebar (for unified sidebar/header chrome). Query `defaultTitlebarInsets()`
 (`TitlebarInsets { height, left, right }`) to leave room for macOS traffic
-lights (`left`) or Windows caption controls (`right`), and place
-`SidebarToggleButton(expanded:onClick:)` in the titlebar strip.
+lights (`left`) or native Windows caption buttons (`right`, which handle
+minimize/maximize/close automatically). Place `SidebarToggleButton(...)` on
+the left edge, `InspectorToggleButton(...)` on the right edge, and
+`ResizeHandle(...)` between adjacent panes (`fromEnd: false` for left sidebar,
+`fromEnd: true` for right inspector).
+
+Overflowing `ScrollView` nodes with `.FlexGrow(1.0)` automatically apply
+`min-height: 0` semantics so they scroll internally without shrinking sibling
+toolbars or docks.
+
+For headless layout/interaction tests, use `reconcileFull(tree:root:actions:changeHandlers:dragHandlers:)`
+with `layoutRetainedTreeHeadless(tree:availableWidth:availableHeight:)` and
+`hitTest(tree:x:y:)`.
 
 ---
 
