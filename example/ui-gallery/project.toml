@@ -9,6 +9,7 @@ sources = [
     "src/state.joyeer",
     "src/pages_basic.joyeer",
     "src/pages_layout.joyeer",
+    "src/pages_dialogs.joyeer",
     "src/pages_icons.joyeer",
     "src/pages_async.joyeer",
     "src/main.joyeer",

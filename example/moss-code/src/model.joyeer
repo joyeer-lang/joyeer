@@ -39,6 +39,15 @@ enum CanvasView {
 
 extension CanvasView: Equatable {}
 
+enum SettingsTab {
+    General,
+    Ollama,
+    Copilot,
+    Mcp,
+}
+
+extension SettingsTab: Equatable {}
+
 struct ToolCall {
     let id: Int
     let name: String
@@ -165,6 +174,8 @@ struct AppState {
     var inspectorTab: InspectorTab
     var canvasView: CanvasView
     var showSettings: Bool
+    var settingsTab: SettingsTab
+    var settingsSearch: String
     var provider: ProviderKind
     var attachActiveContext: Bool
     var ollama: OllamaConfig
@@ -193,6 +204,9 @@ enum AppAction {
     SelectInspectorTab(InspectorTab),
     SelectCanvasView(CanvasView),
     ToggleSettings,
+    CloseSettings,
+    SelectSettingsTab(SettingsTab),
+    SettingsSearchChanged(String),
     SelectProvider(ProviderKind),
     ToggleAttachContext,
     OllamaUrlChanged(String),
@@ -258,6 +272,10 @@ func makeEntryFilterChanged(value: String): AppAction {
 
 func makeOllamaUrlChanged(value: String): AppAction {
     return .OllamaUrlChanged(value)
+}
+
+func makeSettingsSearchChanged(value: String): AppAction {
+    return .SettingsSearchChanged(value)
 }
 
 func makeOllamaModelChanged(value: String): AppAction {

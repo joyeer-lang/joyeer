@@ -410,6 +410,9 @@ public struct AppDriver<S, A: Copyable> {
         var cur = self.retained.hoveredNode
         while cur >= 0 && cur < self.retained.nodes.count {
             let n = self.retained.nodes[cur]
+            if n.isModal {
+                break
+            }
             if n.isResizeHandle {
                 desired = .ColResize
                 break
@@ -869,7 +872,7 @@ public struct AppDriver<S, A: Copyable> {
                                     }
                                     if hit.actionIndex >= 0 && hit.actionIndex < self.actions.count {
                                         &self.pendingActions.append(element: self.actions[hit.actionIndex])
-                                    } else if self.options.customTitlebar && self.titlebar.height > 0.0 && my <= self.titlebar.height && self.draggingTextNode < 0 {
+                                    } else if self.retained.topmostModalNode < 0 && self.options.customTitlebar && self.titlebar.height > 0.0 && my <= self.titlebar.height && self.draggingTextNode < 0 {
                                         let dx = mx - self.lastTitlebarClickX
                                         let dy = my - self.lastTitlebarClickY
                                         let withinDist = dx >= -6.0 && dx <= 6.0 && dy >= -6.0 && dy <= 6.0
@@ -968,9 +971,11 @@ public struct AppDriver<S, A: Copyable> {
                                     }
                                 }
                                 if scrollIdx < 0 && self.lastMouseX < 0.0 {
+                                    let modalRoot = self.retained.topmostModalNode
                                     var ni = 0
                                     while ni < self.retained.nodes.count {
-                                        if self.retained.nodes[ni].isScrollView {
+                                        if self.retained.nodes[ni].isScrollView &&
+                                            (modalRoot < 0 || isDescendantOrSelf(tree: self.retained, nodeIdx: ni, ancestorIdx: modalRoot)) {
                                             scrollIdx = ni
                                             break
                                         }
@@ -1015,6 +1020,11 @@ public struct AppDriver<S, A: Copyable> {
                                 if self.retained.focusedNode >= 0 {
                                     let _cf = setFocus(tree: &self.retained, nodeIdx: -1)
                                     &self.needsPaint = true
+                                } else if self.retained.topmostModalNode >= 0 && self.retained.topmostModalNode < self.retained.nodes.count {
+                                    let dismissIdx = self.retained.nodes[self.retained.topmostModalNode].actionIndex
+                                    if dismissIdx >= 0 && dismissIdx < self.actions.count {
+                                        &self.pendingActions.append(element: self.actions[dismissIdx])
+                                    }
                                 } else if self.options.closeOnEscape {
                                     &self.running = false
                                 }
