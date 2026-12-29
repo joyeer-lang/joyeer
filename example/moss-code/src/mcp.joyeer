@@ -1,0 +1,454 @@
+import UI
+import Foundation
+import System
+import moss.cli
+
+// Shared MCP (Model Context Protocol, JSON-RPC 2.0) dispatcher powering:
+// 1. Headless stdio mode (`moss-code --mcp [--target <path>]`) for Claude Code / Cursor / Codex.
+// 2. Live localhost Streamable HTTP mode (`http://127.0.0.1:<port>/mcp`) inside Moss Code GUI.
+
+struct McpDispatchResult {
+    let hasResponse: Bool
+    let responseJson: String
+    let methodName: String
+    let proposedRename: Bool
+    let renameClass: String
+    let renameSymbol: String
+    let renameNewName: String
+    let renameReason: String
+}
+
+func mcpToolSchema(
+    name: String,
+    description: String,
+    properties: [JsonField],
+    required: [String]): JsonValue {
+    var reqArr: [JsonValue] = []
+    var i = 0
+    while i < required.count {
+        &reqArr.append(element: .StringVal(required[i]))
+        i += 1
+    }
+    return .ObjectVal([
+        JsonField(key: "name", value: .StringVal(name)),
+        JsonField(key: "description", value: .StringVal(description)),
+        JsonField(key: "inputSchema", value: .ObjectVal([
+            JsonField(key: "type", value: .StringVal("object")),
+            JsonField(key: "properties", value: .ObjectVal(properties)),
+            JsonField(key: "required", value: .ArrayVal(reqArr)),
+        ])),
+    ])
+}
+
+func buildMcpToolsList(): JsonValue {
+    return .ArrayVal([
+        mcpToolSchema(
+            name: "moss_list_entries",
+            description: "List entries inside a JVM JAR/ZIP archive using Moss.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Path to .jar or .zip archive (optional if workspace target is set)")),
+                JsonField(key: "prefix", value: jsonPropString(desc: "Optional literal prefix filter")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Pagination offset")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max entries (1..1000)")),
+            ],
+            required: []),
+        mcpToolSchema(
+            name: "moss_inspect_class",
+            description: "Inspect JVM class metadata, version, constant pool, fields, and method declarations.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Path to .class or .jar")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name (e.g. com.acme.Foo) when path is an archive")),
+            ],
+            required: []),
+        mcpToolSchema(
+            name: "moss_methods",
+            description: "List method declarations, descriptors, and zero-based indices for a class.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Path to .class or .jar")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Starting method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max methods")),
+            ],
+            required: []),
+        mcpToolSchema(
+            name: "moss_disasm",
+            description: "Disassemble JVM bytecode in exact javap -c -p -l layout.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Path to .class or .jar")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Exact method descriptor when overloaded")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Instruction byte offset or method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Page size")),
+            ],
+            required: []),
+        mcpToolSchema(
+            name: "moss_cfg",
+            description: "Compute basic blocks, edges, immediate dominators, and natural loops of a JVM method.",
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Path to .class or .jar")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Optional exact descriptor")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+            ],
+            required: []),
+        mcpToolSchema(
+            name: "moss_propose_rename",
+            description: "Propose a semantic rename in the Moss Code Overlay (syncs live into the desktop UI).",
+            properties: [
+                JsonField(key: "class_name", value: jsonPropString(desc: "Owning class name")),
+                JsonField(key: "symbol", value: jsonPropString(desc: "Original obfuscated symbol")),
+                JsonField(key: "new_name", value: jsonPropString(desc: "Proposed descriptive name")),
+                JsonField(key: "reason", value: jsonPropString(desc: "Evidence from bytecode/CFG")),
+            ],
+            required: ["symbol", "new_name"]),
+    ])
+}
+
+func jsonRpcSuccess(idVal: JsonValue, resultVal: JsonValue): String {
+    return stringifyJson(value: .ObjectVal([
+        JsonField(key: "jsonrpc", value: .StringVal("2.0")),
+        JsonField(key: "id", value: idVal),
+        JsonField(key: "result", value: resultVal),
+    ]))
+}
+
+func jsonRpcError(idVal: JsonValue, code: Int, message: String): String {
+    return stringifyJson(value: .ObjectVal([
+        JsonField(key: "jsonrpc", value: .StringVal("2.0")),
+        JsonField(key: "id", value: idVal),
+        JsonField(key: "error", value: .ObjectVal([
+            JsonField(key: "code", value: .IntVal(code)),
+            JsonField(key: "message", value: .StringVal(message)),
+        ])),
+    ]))
+}
+
+func dispatchMcpJsonRpc(
+    session: inout Session,
+    defaultTargetPath: borrowing String,
+    defaultClassEntry: borrowing String,
+    readOnly: Bool,
+    rawBody: borrowing String): McpDispatchResult {
+    let doc = match parseJson(input: rawBody) {
+        .Ok(v) => v,
+        .Err(err) => {
+            return McpDispatchResult(
+                hasResponse: true,
+                responseJson: jsonRpcError(idVal: .Null, code: -32700, message: "Parse error: " + err),
+                methodName: "parse_error",
+                proposedRename: false,
+                renameClass: "",
+                renameSymbol: "",
+                renameNewName: "",
+                renameReason: "")
+        },
+    }
+
+    let idOpt = jsonObjectGet(value: doc, key: "id")
+    let hasId = match idOpt {
+        .Some(_) => true,
+        .None => false,
+    }
+    let idVal = match idOpt {
+        .Some(v) => v,
+        .None => JsonValue.Null,
+    }
+    let method = jsonStringOrDefault(obj: doc, key: "method", fallback: "")
+
+    if method == "notifications/initialized" || method == "notifications/cancelled" {
+        return McpDispatchResult(
+            hasResponse: false,
+            responseJson: "",
+            methodName: method,
+            proposedRename: false,
+            renameClass: "",
+            renameSymbol: "",
+            renameNewName: "",
+            renameReason: "")
+    }
+
+    if method == "initialize" {
+        let payload = JsonValue.ObjectVal([
+            JsonField(key: "protocolVersion", value: .StringVal("2024-11-05")),
+            JsonField(key: "capabilities", value: .ObjectVal([
+                JsonField(key: "tools", value: .ObjectVal([])),
+            ])),
+            JsonField(key: "serverInfo", value: .ObjectVal([
+                JsonField(key: "name", value: .StringVal("moss-code")),
+                JsonField(key: "version", value: .StringVal("0.1.0")),
+            ])),
+        ])
+        return McpDispatchResult(
+            hasResponse: true,
+            responseJson: jsonRpcSuccess(idVal: idVal, resultVal: payload),
+            methodName: method,
+            proposedRename: false,
+            renameClass: "",
+            renameSymbol: "",
+            renameNewName: "",
+            renameReason: "")
+    }
+
+    if method == "ping" {
+        return McpDispatchResult(
+            hasResponse: hasId,
+            responseJson: jsonRpcSuccess(idVal: idVal, resultVal: .ObjectVal([])),
+            methodName: method,
+            proposedRename: false,
+            renameClass: "",
+            renameSymbol: "",
+            renameNewName: "",
+            renameReason: "")
+    }
+
+    if method == "tools/list" {
+        let payload = JsonValue.ObjectVal([
+            JsonField(key: "tools", value: buildMcpToolsList()),
+        ])
+        return McpDispatchResult(
+            hasResponse: true,
+            responseJson: jsonRpcSuccess(idVal: idVal, resultVal: payload),
+            methodName: method,
+            proposedRename: false,
+            renameClass: "",
+            renameSymbol: "",
+            renameNewName: "",
+            renameReason: "")
+    }
+
+    if method == "tools/call" {
+        let params = match jsonObjectGet(value: doc, key: "params") {
+            .Some(v) => v,
+            .None => JsonValue.ObjectVal([]),
+        }
+        let toolName = jsonStringOrDefault(obj: params, key: "name", fallback: "")
+        let args = match jsonObjectGet(value: params, key: "arguments") {
+            .Some(v) => v,
+            .None => JsonValue.ObjectVal([]),
+        }
+        let toolRes = executeMossTool(
+            session: &session,
+            defaultTargetPath: defaultTargetPath,
+            defaultClassEntry: defaultClassEntry,
+            toolName: toolName,
+            argsJson: args,
+            readOnly: readOnly)
+
+        let payload = JsonValue.ObjectVal([
+            JsonField(key: "content", value: .ArrayVal([
+                .ObjectVal([
+                    JsonField(key: "type", value: .StringVal("text")),
+                    JsonField(key: "text", value: .StringVal(toolRes.output)),
+                ]),
+            ])),
+            JsonField(key: "isError", value: .BoolVal(!toolRes.ok)),
+        ])
+        return McpDispatchResult(
+            hasResponse: true,
+            responseJson: jsonRpcSuccess(idVal: idVal, resultVal: payload),
+            methodName: "tools/call:" + toolName,
+            proposedRename: toolRes.proposedRename,
+            renameClass: toolRes.renameClass,
+            renameSymbol: toolRes.renameSymbol,
+            renameNewName: toolRes.renameNewName,
+            renameReason: toolRes.renameReason)
+    }
+
+    if !hasId {
+        return McpDispatchResult(
+            hasResponse: false,
+            responseJson: "",
+            methodName: method,
+            proposedRename: false,
+            renameClass: "",
+            renameSymbol: "",
+            renameNewName: "",
+            renameReason: "")
+    }
+    return McpDispatchResult(
+        hasResponse: true,
+        responseJson: jsonRpcError(idVal: idVal, code: -32601, message: "Method not found: " + method),
+        methodName: method,
+        proposedRename: false,
+        renameClass: "",
+        renameSymbol: "",
+        renameNewName: "",
+        renameReason: "")
+}
+
+// =========================================================================
+// Mode 1: Headless stdio MCP Server (`moss-code --mcp [--target <path>]`)
+// =========================================================================
+
+func runStdioMcpServer(defaultTargetPath: borrowing String, readOnly: Bool): Int {
+    let _log = writeStderr(contents: "moss-code MCP stdio server ready\n")
+    var session = newSession()
+    while true {
+        match readStdinLine(maximumBytes: 1048576) {
+            .Ok(line) => {
+                let trimmed = trimAsciiSpaces(text: line)
+                if trimmed.count == 0 { continue }
+                let res = dispatchMcpJsonRpc(
+                    session: &session,
+                    defaultTargetPath: defaultTargetPath,
+                    defaultClassEntry: "",
+                    readOnly: readOnly,
+                    rawBody: trimmed)
+                if res.hasResponse {
+                    print(value: res.responseJson)
+                }
+            },
+            .Err(.EndOfInput(_)) => { return 0 },
+            .Err(.LineTooLong(_)) => {
+                print(value: jsonRpcError(idVal: .Null, code: -32600, message: "Request line exceeds 1 MiB limit"))
+            },
+            .Err(.ReadFailed(_)) => { return 1 },
+        }
+    }
+    return 0
+}
+
+// =========================================================================
+// Mode 2: Live Localhost HTTP MCP Server (`POST http://127.0.0.1:<port>/mcp`)
+// =========================================================================
+
+struct HttpMcpServerJob {
+    let port: Int
+    let readOnly: Bool
+    let defaultTargetPath: String
+    let defaultClassEntry: String
+    var stream: StreamSender<AppAction>
+}
+
+func extractHttpBody(rawRequest: borrowing String): String {
+    let sepIdx = findSubstring(text: rawRequest, needle: "\r\n\r\n", startFrom: 0)
+    if sepIdx >= 0 {
+        return substring(text: rawRequest, start: sepIdx + 4, end: rawRequest.count)
+    }
+    let lfIdx = findSubstring(text: rawRequest, needle: "\n\n", startFrom: 0)
+    if lfIdx >= 0 {
+        return substring(text: rawRequest, start: lfIdx + 2, end: rawRequest.count)
+    }
+    return ""
+}
+
+func httpJsonResponse(statusLine: String, body: borrowing String): String {
+    return "HTTP/1.1 " + statusLine + "\r\n" +
+        "Content-Type: application/json\r\n" +
+        "Content-Length: \(body.count)\r\n" +
+        "Connection: close\r\n\r\n" + body
+}
+
+func liveHttpMcpWorker(job: consuming HttpMcpServerJob): Void {
+    var listener: TcpListener
+    match tcpListen(address: "127.0.0.1", port: job.port, backlog: 16) {
+        .Ok(l) => { listener = consume l },
+        .Err(_) => {
+            let _e = job.stream.emit(action: .McpStatusChanged(
+                running: false,
+                status: "Failed to bind MCP HTTP server on 127.0.0.1:\(job.port)"))
+            consume job.stream.finish()
+            return
+        },
+    }
+
+    let announced = job.stream.emit(action: .McpStatusChanged(
+        running: true,
+        status: "Live MCP listening at http://127.0.0.1:\(job.port)/mcp"))
+    if !announced {
+        let _cl = tcpCloseListener(listener: consume listener)
+        consume job.stream.finish()
+        return
+    }
+
+    var session = newSession()
+    var alive = true
+    var idleTicks = 0
+    while alive {
+        match tcpAccept(listener: listener, timeoutMillis: 300) {
+            .Ok(conn) => {
+                idleTicks = 0
+                match tcpReceive(connection: conn, maximumBytes: 65536, timeoutMillis: 2000) {
+                    .Ok(rawReq) => {
+                        if hasPrefix(text: rawReq, prefix: "GET /health") {
+                            let _s = tcpSend(
+                                connection: conn,
+                                contents: httpJsonResponse(statusLine: "200 OK", body: "{\"status\":\"ok\",\"server\":\"moss-code\"}"))
+                        } else if hasPrefix(text: rawReq, prefix: "POST /mcp") {
+                            let body = extractHttpBody(rawRequest: rawReq)
+                            let res = dispatchMcpJsonRpc(
+                                session: &session,
+                                defaultTargetPath: job.defaultTargetPath,
+                                defaultClassEntry: job.defaultClassEntry,
+                                readOnly: job.readOnly,
+                                rawBody: body)
+                            if res.hasResponse {
+                                let _s = tcpSend(
+                                    connection: conn,
+                                    contents: httpJsonResponse(statusLine: "200 OK", body: res.responseJson))
+                            } else {
+                                let _s = tcpSend(
+                                    connection: conn,
+                                    contents: "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            }
+                            if res.proposedRename {
+                                let okOv = job.stream.emit(action: .ProposeOverlay(
+                                    className: if res.renameClass.count > 0 { res.renameClass } else { job.defaultClassEntry },
+                                    symbol: res.renameSymbol,
+                                    proposedName: res.renameNewName,
+                                    reason: res.renameReason))
+                                if !okOv { alive = false }
+                            }
+                            let okReq = job.stream.emit(action: .McpRequestHandled(methodName: res.methodName))
+                            if !okReq { alive = false }
+                        } else {
+                            let _s = tcpSend(
+                                connection: conn,
+                                contents: httpJsonResponse(statusLine: "404 Not Found", body: "{\"error\":\"Use POST /mcp or GET /health\"}"))
+                        }
+                    },
+                    .Err(_) => {},
+                }
+                let _cc = tcpCloseConnection(connection: consume conn)
+            },
+            .Err(.TimedOut(_)) => {
+                idleTicks += 1
+                // Periodically probe the UI channel so app shutdown exits promptly.
+                if idleTicks >= 10 {
+                    idleTicks = 0
+                    if !job.stream.emit(action: .McpStatusChanged(
+                        running: true,
+                        status: "Live MCP listening at http://127.0.0.1:\(job.port)/mcp")) {
+                        alive = false
+                    }
+                }
+            },
+            .Err(_) => { alive = false },
+        }
+    }
+
+    let _cl = tcpCloseListener(listener: consume listener)
+    consume job.stream.finish()
+}
+
+func buildClaudeCodeMcpSnippet(port: Int): String {
+    let exe = match executablePath() {
+        .Ok(p) => p,
+        .Err(_) => "moss-code",
+    }
+    return "{\n" +
+        "  \"mcpServers\": {\n" +
+        "    \"moss-code-stdio\": {\n" +
+        "      \"command\": " + jsonEscapeString(text: exe) + ",\n" +
+        "      \"args\": [\"--mcp\"]\n" +
+        "    },\n" +
+        "    \"moss-code-live\": {\n" +
+        "      \"type\": \"http\",\n" +
+        "      \"url\": \"http://127.0.0.1:\(port)/mcp\"\n" +
+        "    }\n" +
+        "  }\n" +
+        "}"
+}

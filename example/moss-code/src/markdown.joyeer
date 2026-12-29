@@ -167,9 +167,42 @@ func isIdentByte(b: UInt8): Bool {
 func isKeyword(word: String): Bool {
     return word == "func" || word == "let" || word == "var" || word == "struct" ||
         word == "enum" || word == "match" || word == "return" || word == "import" ||
-        word == "public" || word == "private" || word == "if" || word == "else" ||
-        word == "while" || word == "for" || word == "in" || word == "consume" ||
-        word == "inout" || word == "mutating" || word == "consuming" || word == "initializing"
+        word == "public" || word == "private" || word == "protected" || word == "if" ||
+        word == "else" || word == "while" || word == "for" || word == "in" ||
+        word == "consume" || word == "inout" || word == "mutating" || word == "consuming" ||
+        word == "initializing" || word == "class" || word == "interface" || word == "extends" ||
+        word == "implements" || word == "static" || word == "final" || word == "abstract" ||
+        word == "void" || word == "int" || word == "long" || word == "boolean" ||
+        word == "byte" || word == "short" || word == "char" || word == "float" ||
+        word == "double" || word == "new" || word == "try" || word == "catch" ||
+        word == "finally" || word == "throw" || word == "throws" || word == "switch" ||
+        word == "case" || word == "default" || word == "break" || word == "continue" ||
+        word == "this" || word == "super" || word == "null" || word == "true" ||
+        word == "false" || word == "package" || word == "synchronized"
+}
+
+func extractFirstJavaCodeBlock(text: borrowing String): String {
+    let blocks = parseMarkdownBlocks(text: text)
+    var i = 0
+    while i < blocks.count {
+        match blocks[i] {
+            .CodeBlock(lang: lang, lines: codeLines) => {
+                if lang == "java" || lang == "Java" || lang.count == 0 {
+                    var joined = ""
+                    var li = 0
+                    while li < codeLines.count {
+                        if li > 0 { joined = joined + "\n" }
+                        joined = joined + codeLines[li]
+                        li += 1
+                    }
+                    if joined.count > 0 { return joined }
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+    return ""
 }
 
 // Lightweight syntax highlighter producing monospace UI.TextSpan tokens for code blocks.

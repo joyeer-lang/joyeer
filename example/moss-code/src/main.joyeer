@@ -1,10 +1,120 @@
 import UI
 import UI.PlatformHAL
+import Foundation
+import System
+import moss.cli
+
+func makePersistedConfig(state: borrowing AppState): PersistedConfig {
+    return PersistedConfig(
+        provider: state.provider,
+        attachActiveContext: state.attachActiveContext,
+        ollamaBaseUrl: state.ollama.baseUrl,
+        ollamaModel: state.ollama.model,
+        copilotOAuthToken: state.copilot.oauthToken,
+        copilotClientId: state.copilot.clientId,
+        copilotModel: state.copilot.model,
+        mcpPort: state.mcp.port,
+        mcpReadOnly: state.mcp.readOnly,
+        lastTargetPath: state.workspace.targetPath)
+}
+
+func initialAppState(overrideTarget: borrowing String): AppState {
+    let cfg = loadPersistedConfig()
+    let targetPath = if overrideTarget.count > 0 { overrideTarget } else { cfg.lastTargetPath }
+    let ws = if targetPath.count > 0 {
+        openTargetWorkspace(path: targetPath)
+    } else {
+        emptyWorkspace()
+    }
+
+    let copilotStatus = if cfg.copilotOAuthToken.count > 0 {
+        "OAuth token configured (ready to exchange session token)."
+    } else {
+        "Not signed in. Click 'Sign in with GitHub' or paste a token."
+    }
+
+    let welcomeMsg = ChatMessage(
+        id: 1,
+        role: .Assistant,
+        content: "Welcome to **Moss Code** — native GPU UI + in-process Moss JVM engine + MCP server.\n\n" +
+            "### Quick Start\n" +
+            "- Browse `.jar`, `.apk`, or `.class` structure in the right **Files** tab, and inspect `Bytecode / CFG / Decompiled` in **Canvas**.\n" +
+            "- Open **Settings** to configure **Ollama (Local)** or sign in to **GitHub Copilot** (Device Flow or local token auto-detect).\n" +
+            "- Enable **Live MCP** (or run `moss-code --mcp` over stdio) so **Claude Code / Cursor** can inspect bytecode, CFG, and propose symbol renames.",
+        toolCalls: [],
+        diff: nil,
+        streaming: false)
+
+    let modelLabel = match cfg.provider {
+        .Ollama => cfg.ollamaModel,
+        .GitHubCopilot => cfg.copilotModel,
+        .Demo => "moss-local-demo",
+    }
+
+    return AppState(
+        sidebarVisible: true,
+        sidebarWidth: defaultSidebarWidth,
+        inspectorVisible: true,
+        inspectorWidth: defaultInspectorWidth,
+        inspectorTab: .Files,
+        canvasView: .Bytecode,
+        showSettings: false,
+        provider: cfg.provider,
+        attachActiveContext: cfg.attachActiveContext,
+        ollama: OllamaConfig(
+            baseUrl: cfg.ollamaBaseUrl,
+            model: cfg.ollamaModel,
+            discoveredModels: [],
+            statusText: "Click 'Fetch Local Models' to discover installed Ollama models.",
+            busy: false),
+        copilot: CopilotConfig(
+            oauthToken: cfg.copilotOAuthToken,
+            clientId: cfg.copilotClientId,
+            model: cfg.copilotModel,
+            sessionToken: "",
+            sessionEndpoint: "",
+            sessionExpiresAt: 0,
+            deviceUserCode: "",
+            deviceVerificationUri: "",
+            statusText: copilotStatus,
+            busy: false),
+        mcp: McpServerConfig(
+            port: cfg.mcpPort,
+            running: false,
+            readOnly: cfg.mcpReadOnly,
+            requestCount: 0,
+            statusText: "Stopped (stdio mode always available via `moss-code --mcp`)."),
+        targetInput: targetPath,
+        workspace: ws,
+        overlays: [],
+        nextOverlayId: 1,
+        sessions: [
+            ChatSession(
+                id: 1,
+                title: "Decompile Session",
+                targetLabel: activeContextSummary(ws: ws),
+                model: modelLabel,
+                messages: [welcomeMsg],
+                tokenCount: 120),
+        ],
+        activeSessionId: 1,
+        draft: "",
+        isStreaming: false,
+        nextMessageId: 10,
+        nextSessionId: 2,
+        settingsNotice: "")
+}
+
+func updateActiveSessionLabels(state: inout AppState): Void {
+    let sIdx = activeSessionIndex(state: state)
+    &state.sessions[sIdx].targetLabel = activeContextSummary(ws: state.workspace)
+    &state.sessions[sIdx].model = activeModelName(state: state)
+}
 
 func update(
     state: inout AppState,
     action: AppAction,
-    tasks: inout AppTasks<AppAction>): Command<AppAction> {
+    tasks: inout AppTasks<AppAction>): UI.Command<AppAction> {
     match action {
         .ToggleSidebar => { &state.sidebarVisible = !state.sidebarVisible },
         .ResizeSidebar(rawWidth) => {
@@ -18,12 +128,8 @@ func update(
                 &state.sidebarVisible = true
             }
         },
-        .ResetSidebarWidth => {
-            &state.sidebarWidth = defaultSidebarWidth
-        },
-        .ToggleInspector => {
-            &state.inspectorVisible = !state.inspectorVisible
-        },
+        .ResetSidebarWidth => { &state.sidebarWidth = defaultSidebarWidth },
+        .ToggleInspector => { &state.inspectorVisible = !state.inspectorVisible },
         .ResizeInspector(rawWidth) => {
             if rawWidth < collapseInspectorThreshold {
                 &state.inspectorVisible = false
@@ -35,20 +141,224 @@ func update(
                 &state.inspectorVisible = true
             }
         },
-        .ResetInspectorWidth => {
-            &state.inspectorWidth = defaultInspectorWidth
-        },
+        .ResetInspectorWidth => { &state.inspectorWidth = defaultInspectorWidth },
         .SelectInspectorTab(tab) => {
             &state.inspectorTab = tab
             &state.inspectorVisible = true
         },
+        .SelectCanvasView(cv) => {
+            &state.canvasView = cv
+            &state.inspectorTab = .Canvas
+            &state.inspectorVisible = true
+        },
         .ToggleSettings => {
             &state.showSettings = !state.showSettings
+            &state.settingsNotice = ""
         },
-        .SelectModel(modelName) => {
-            &state.defaultModel = modelName
-            let sIdx = activeSessionIndex(state: state)
-            &state.sessions[sIdx].model = modelName
+        .SelectProvider(p) => {
+            &state.provider = p
+            updateActiveSessionLabels(state: &state)
+        },
+        .ToggleAttachContext => {
+            &state.attachActiveContext = !state.attachActiveContext
+        },
+        .OllamaUrlChanged(url) => {
+            &state.ollama.baseUrl = url
+        },
+        .OllamaModelChanged(m) => {
+            &state.ollama.model = m
+            updateActiveSessionLabels(state: &state)
+        },
+        .SelectOllamaModel(m) => {
+            &state.ollama.model = m
+            &state.provider = .Ollama
+            updateActiveSessionLabels(state: &state)
+        },
+        .FetchOllamaModels => {
+            if state.ollama.busy { return commandNone() }
+            &state.ollama.busy = true
+            &state.ollama.statusText = "Querying " + state.ollama.baseUrl + "/api/tags ..."
+            var rx: ChannelReceiver<AppAction>
+            var reply: TaskReply<AppAction>
+            let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+            let job = OllamaFetchJob(baseUrl: state.ollama.baseUrl, reply: consume reply)
+            let handle = spawn(function: fetchOllamaModelsWorker, input: consume job)
+            &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .OllamaModelsFetched(ok: ok, models: models, status: status) => {
+            &state.ollama.busy = false
+            &state.ollama.statusText = status
+            if ok {
+                &state.ollama.discoveredModels = models
+                if models.count > 0 && state.ollama.model.count == 0 {
+                    &state.ollama.model = models[0]
+                    updateActiveSessionLabels(state: &state)
+                }
+            }
+        },
+        .CopilotTokenChanged(tok) => {
+            &state.copilot.oauthToken = trimAsciiSpaces(text: tok)
+            &state.copilot.sessionToken = ""
+            &state.copilot.sessionEndpoint = ""
+        },
+        .CopilotModelChanged(m) => {
+            &state.copilot.model = m
+            updateActiveSessionLabels(state: &state)
+        },
+        .SelectCopilotModel(m) => {
+            &state.copilot.model = m
+            &state.provider = .GitHubCopilot
+            updateActiveSessionLabels(state: &state)
+        },
+        .DetectLocalCopilotToken => {
+            let found = detectLocalCopilotToken()
+            if found.count > 0 {
+                &state.copilot.oauthToken = found
+                &state.copilot.sessionToken = ""
+                &state.copilot.statusText = "Detected local GitHub Copilot OAuth token."
+            } else {
+                &state.copilot.statusText = "No local Copilot token found in env or github-copilot config directory."
+            }
+        },
+        .StartCopilotDeviceFlow => {
+            if state.copilot.busy { return commandNone() }
+            &state.copilot.busy = true
+            &state.copilot.deviceUserCode = ""
+            &state.copilot.deviceVerificationUri = ""
+            &state.copilot.statusText = "Requesting GitHub OAuth device code..."
+            var rx: ChannelReceiver<AppAction?>
+            var stream: StreamSender<AppAction>
+            let taskId = openTaskStream(tasks: &tasks, capacity: 16, receiver: &rx, stream: &stream)
+            let job = CopilotDeviceFlowJob(clientId: state.copilot.clientId, stream: consume stream)
+            let handle = spawn(function: copilotDeviceFlowWorker, input: consume job)
+            &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .CopilotDeviceCodeReady(userCode: code, verificationUri: uri, status: status) => {
+            &state.copilot.deviceUserCode = code
+            &state.copilot.deviceVerificationUri = uri
+            &state.copilot.statusText = status
+        },
+        .CopyCopilotDeviceCode => {
+            if state.copilot.deviceUserCode.count > 0 {
+                let _c = UI.clipboardWrite(text: state.copilot.deviceUserCode)
+                &state.settingsNotice = "Copied GitHub device code '" + state.copilot.deviceUserCode + "' to clipboard."
+            }
+        },
+        .CopilotAuthComplete(ok: ok, oauthToken: tok, status: status) => {
+            &state.copilot.busy = false
+            &state.copilot.statusText = status
+            if ok {
+                &state.copilot.oauthToken = tok
+                &state.copilot.deviceUserCode = ""
+                &state.copilot.sessionToken = ""
+                &state.provider = .GitHubCopilot
+                updateActiveSessionLabels(state: &state)
+            }
+        },
+        .TestCopilotConnection => {
+            if state.copilot.busy { return commandNone() }
+            &state.copilot.busy = true
+            &state.copilot.statusText = "Exchanging Copilot session token with api.github.com..."
+            var rx: ChannelReceiver<AppAction>
+            var reply: TaskReply<AppAction>
+            let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+            let job = CopilotTestJob(oauthToken: state.copilot.oauthToken, reply: consume reply)
+            let handle = spawn(function: testCopilotWorker, input: consume job)
+            &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .CopilotSessionReady(ok: ok, sessionToken: st, endpoint: ep, expiresAt: exp, status: status) => {
+            &state.copilot.busy = false
+            &state.copilot.statusText = status
+            if ok {
+                &state.copilot.sessionToken = st
+                &state.copilot.sessionEndpoint = ep
+                &state.copilot.sessionExpiresAt = exp
+            }
+        },
+        .SaveSettings => {
+            let cfg = makePersistedConfig(state: state)
+            match savePersistedConfig(cfg: cfg) {
+                .Ok(path) => { &state.settingsNotice = "Saved settings to " + path },
+                .Err(err) => { &state.settingsNotice = err },
+            }
+        },
+        .ToggleMcpServer => {
+            if state.mcp.running {
+                &state.mcp.statusText = "Live MCP remains active until restart (use Read-only toggle to lock writes)."
+                return commandNone()
+            }
+            &state.mcp.statusText = "Starting live MCP server on 127.0.0.1:\(state.mcp.port)..."
+            var rx: ChannelReceiver<AppAction?>
+            var stream: StreamSender<AppAction>
+            let taskId = openTaskStream(tasks: &tasks, capacity: 64, receiver: &rx, stream: &stream)
+            let job = HttpMcpServerJob(
+                port: state.mcp.port,
+                readOnly: state.mcp.readOnly,
+                defaultTargetPath: state.workspace.targetPath,
+                defaultClassEntry: state.workspace.selectedEntry,
+                stream: consume stream)
+            let handle = spawn(function: liveHttpMcpWorker, input: consume job)
+            &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .ToggleMcpReadOnly => {
+            &state.mcp.readOnly = !state.mcp.readOnly
+        },
+        .CopyMcpConfig => {
+            let snippet = buildClaudeCodeMcpSnippet(port: state.mcp.port)
+            let _c = UI.clipboardWrite(text: snippet)
+            &state.settingsNotice = "Copied Claude Code MCP JSON config to clipboard."
+        },
+        .McpStatusChanged(running: running, status: status) => {
+            &state.mcp.running = running
+            &state.mcp.statusText = status
+        },
+        .McpRequestHandled(methodName: methodName) => {
+            &state.mcp.requestCount += 1
+            &state.mcp.statusText = "MCP :\(state.mcp.port) · \(state.mcp.requestCount) reqs (last: \(methodName))"
+        },
+        .TargetInputChanged(val) => {
+            &state.targetInput = val
+        },
+        .EntryFilterChanged(val) => {
+            &state.workspace.entryFilter = val
+        },
+        .OpenTargetPath(path) => {
+            &state.targetInput = path
+            &state.workspace = openTargetWorkspace(path: path)
+            &state.inspectorTab = .Files
+            &state.inspectorVisible = true
+            updateActiveSessionLabels(state: &state)
+        },
+        .SelectArchiveEntry(entry) => {
+            loadSelectedClass(ws: &state.workspace, entryName: entry)
+            updateActiveSessionLabels(state: &state)
+        },
+        .SelectMethod(methodIdx) => {
+            loadMethodDetails(ws: &state.workspace, methodIndex: methodIdx)
+            &state.inspectorTab = .Canvas
+            &state.canvasView = .Bytecode
+            updateActiveSessionLabels(state: &state)
+        },
+        .ProposeOverlay(className: cls, symbol: sym, proposedName: newName, reason: reason) => {
+            let id = state.nextOverlayId
+            &state.nextOverlayId += 1
+            &state.overlays.append(element: OverlayEntry(
+                id: id,
+                className: cls,
+                symbol: sym,
+                proposedName: newName,
+                reason: reason,
+                applied: false))
+        },
+        .ToggleOverlayApplied(targetId) => {
+            var i = 0
+            while i < state.overlays.count {
+                if state.overlays[i].id == targetId {
+                    let cur = state.overlays[i].applied
+                    &state.overlays[i].applied = !cur
+                }
+                i += 1
+            }
         },
         .SelectSession(id) => {
             &state.activeSessionId = id
@@ -57,22 +367,23 @@ func update(
         .NewSession => {
             let id = state.nextSessionId
             &state.nextSessionId += 1
-            &state.sessions.append(element: Session(
+            let targetLbl = activeContextSummary(ws: state.workspace)
+            let modelLbl = activeModelName(state: state)
+            &state.sessions.append(element: ChatSession(
                 id: id,
                 title: "Session #\(id)",
-                branch: "feat/moss-code-native-ui",
-                model: state.defaultModel,
+                targetLabel: targetLbl,
+                model: modelLbl,
                 messages: [],
                 tokenCount: 0))
             &state.activeSessionId = id
             &state.showSettings = false
             &state.draft = ""
         },
-        .DraftChanged(next) => {
-            &state.draft = next
-        },
+        .DraftChanged(next) => { &state.draft = next },
         .QuickPrompt(prompt) => {
             &state.draft = prompt
+            &state.showSettings = false
             return commandEmit(action: .SubmitPrompt)
         },
         .SubmitPrompt => {
@@ -107,13 +418,24 @@ func update(
             var rx: ChannelReceiver<AppAction?>
             var stream: StreamSender<AppAction>
             let taskId = openTaskStream(tasks: &tasks, capacity: 128, receiver: &rx, stream: &stream)
-            let req = StreamRequest(
+            let req = AgentStreamRequest(
                 sessionId: sessionId,
                 messageId: asstMsgId,
+                provider: state.provider,
+                model: activeModelName(state: state),
+                ollamaBaseUrl: state.ollama.baseUrl,
+                copilotOAuthToken: state.copilot.oauthToken,
+                copilotSessionToken: state.copilot.sessionToken,
+                copilotEndpoint: state.copilot.sessionEndpoint,
+                attachActiveContext: state.attachActiveContext,
+                targetPath: state.workspace.targetPath,
+                selectedEntry: state.workspace.selectedEntry,
+                classDisplayName: state.workspace.classDisplayName,
+                activeBytecode: state.workspace.bytecodeText,
+                activeCfg: state.workspace.cfgText,
                 prompt: prompt,
-                apiKey: state.apiKey,
                 stream: consume stream)
-            let handle = spawn(function: streamReplyWorker, input: consume req)
+            let handle = spawn(function: streamAgentReplyWorker, input: consume req)
             &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
         },
         .ToggleToolCall(messageId: targetMsg, toolId: targetTool) => {
@@ -149,7 +471,7 @@ func update(
                 si += 1
             }
         },
-        .StreamToolCall(sessionId: sid, messageId: mid, name: tname, summary: tsum, detail: tdet) => {
+        .StreamToolCall(sessionId: sid, messageId: mid, name: tname, summary: tsum, detail: tdet, status: tstat) => {
             var si = 0
             while si < state.sessions.count {
                 if state.sessions[si].id == sid {
@@ -162,7 +484,7 @@ func update(
                                 name: tname,
                                 summary: tsum,
                                 detail: tdet,
-                                status: .Done,
+                                status: tstat,
                                 expanded: false))
                         }
                         mi += 1
@@ -170,6 +492,11 @@ func update(
                 }
                 si += 1
             }
+        },
+        .StreamDecompiledCode(code: code) => {
+            &state.workspace.decompiledText = code
+            &state.canvasView = .Decompiled
+            &state.inspectorTab = .Canvas
         },
         .StreamDone(sessionId: sid, messageId: mid) => {
             var si = 0
@@ -194,7 +521,7 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + "\n\nError: " + errText
+                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + "\n\n**Error:** " + errText
                             &state.sessions[si].messages[mi].streaming = false
                         }
                         mi += 1
@@ -207,6 +534,10 @@ func update(
     }
     return commandNone()
 }
+
+// =========================================================================
+// Shared Visual Components
+// =========================================================================
 
 func viewToolCallCard(messageId: Int, tool: ToolCall): Element<AppAction> {
     let badgeBg = match tool.status {
@@ -266,62 +597,11 @@ func viewToolCallCard(messageId: Int, tool: ToolCall): Element<AppAction> {
                 value: tool.detail,
                 styles: [
                     .FontFamily(.Mono),
-                    .FontSize(12.0),
+                    .FontSize(11.5),
                     .Color(colorRgb8(r: 148, g: 163, b: 184)),
                     .PaddingXY(horizontal: 10.0, vertical: 6.0),
                     .CornerRadius(6.0),
                     .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                ])
-        }
-    }
-}
-
-func viewDiffCard(diff: DiffCard): Element<AppAction> {
-    return VStack(
-        gap: 4.0,
-        styles: [
-            .Padding(12.0),
-            .CornerRadius(10.0),
-            .Background(colorRgb8(r: 13, g: 17, b: 23)),
-            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 24)),
-        ]) {
-        HStack(gap: 8.0, styles: [.Align(.Center), .PaddingXY(horizontal: 4.0, vertical: 2.0)]) {
-            Text(
-                value: "DIFF",
-                styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.Bold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-            Text(
-                value: diff.filePath,
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 226, g: 232, b: 240))])
-            Spacer()
-            Text(
-                value: "+\(diff.additions)",
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 74, g: 222, b: 128))])
-            Text(
-                value: "-\(diff.deletions)",
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 113, b: 113))])
-        }
-        Divider()
-        for line in diff.lines {
-            let lineBg = match line.kind {
-                .Added => colorRgba8(r: 34, g: 197, b: 94, a: 34),
-                .Removed => colorRgba8(r: 239, g: 68, b: 68, a: 38),
-                .Context => colorTransparent(),
-            }
-            let lineFg = match line.kind {
-                .Added => colorRgb8(r: 187, g: 247, b: 208),
-                .Removed => colorRgb8(r: 254, g: 202, b: 202),
-                .Context => colorRgb8(r: 148, g: 163, b: 184),
-            }
-            Paragraph(
-                value: line.text,
-                styles: [
-                    .FontFamily(.Mono),
-                    .FontSize(12.0),
-                    .LineHeight(1.35),
-                    .Color(lineFg),
-                    .Background(lineBg),
-                    .PaddingXY(horizontal: 8.0, vertical: 2.0),
-                    .CornerRadius(3.0),
                 ])
         }
     }
@@ -339,14 +619,14 @@ func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
             ]),
         .Paragraph(text: txt) => RichText(
             spans: parseInlineSpans(text: txt, baseColor: bodyColor),
-            styles: [.FontSize(14.0), .LineHeight(1.5), .Color(bodyColor)]),
+            styles: [.FontSize(13.5), .LineHeight(1.5), .Color(bodyColor)]),
         .Bullet(text: txt) => HStack(gap: 8.0, styles: [.Align(.Start)]) {
             Text(
                 value: "•",
-                styles: [.FontSize(14.0), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+                styles: [.FontSize(13.5), .Color(colorRgb8(r: 217, g: 119, b: 87))])
             RichText(
                 spans: parseInlineSpans(text: txt, baseColor: bodyColor),
-                styles: [.FontSize(14.0), .LineHeight(1.45), .Color(bodyColor), .FlexGrow(1.0)])
+                styles: [.FontSize(13.5), .LineHeight(1.45), .Color(bodyColor), .FlexGrow(1.0)])
         },
         .CodeBlock(lang: lang, lines: codeLines) => VStack(
             gap: 2.0,
@@ -369,7 +649,7 @@ func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
             for codeLine in codeLines {
                 RichText(
                     spans: highlightCodeLine(line: codeLine),
-                    styles: [.FontFamily(.Mono), .FontSize(12.5), .LineHeight(1.4)])
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .LineHeight(1.4)])
             }
         },
     }
@@ -385,7 +665,7 @@ func viewMessage(msg: ChatMessage): Element<AppAction> {
                     .CornerRadius(12.0),
                     .Background(colorRgb8(r: 36, g: 45, b: 64)),
                     .Border(width: 1.0, color: colorRgba8(r: 148, g: 163, b: 184, a: 36)),
-                    .MaxWidth(.Percent(78.0)),
+                    .MaxWidth(.Percent(82.0)),
                 ],
                 key: "msg-\(msg.id)") {
                 Text(
@@ -393,7 +673,7 @@ func viewMessage(msg: ChatMessage): Element<AppAction> {
                     styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
                 Paragraph(
                     value: msg.content,
-                    styles: [.FontSize(14.0), .LineHeight(1.45), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    styles: [.FontSize(13.5), .LineHeight(1.45), .Color(colorRgb8(r: 248, g: 250, b: 252))])
             }
         }
     }
@@ -410,7 +690,7 @@ func viewMessage(msg: ChatMessage): Element<AppAction> {
         key: "msg-\(msg.id)") {
         HStack(gap: 8.0, styles: [.Align(.Center)]) {
             Text(
-                value: "Moss",
+                value: "Moss Code",
                 styles: [
                     .FontSize(12.0),
                     .FontWeight(.Bold),
@@ -429,12 +709,12 @@ func viewMessage(msg: ChatMessage): Element<AppAction> {
         for blk in blocks {
             viewMarkdownBlock(block: blk)
         }
-        match msg.diff {
-            .Some(d) => viewDiffCard(diff: d),
-            .None => Spacer(),
-        }
     }
 }
+
+// =========================================================================
+// Left Sidebar: Sessions + Live MCP + Settings (clean & minimal)
+// =========================================================================
 
 func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
     let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
@@ -449,7 +729,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
         ],
         key: "sidebar") {
-        // Unified titlebar strip (traffic lights sit in left inset)
+        // Unified titlebar strip
         HStack(
             gap: 8.0,
             styles: [
@@ -464,7 +744,11 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                 iconColor: colorRgb8(r: 148, g: 163, b: 184),
                 hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
                 key: "sidebar-toggle")
+            Text(
+                value: "MOSS CODE",
+                styles: [.FontSize(11.5), .FontWeight(.Bold), .Color(colorRgb8(r: 217, g: 119, b: 87))])
         }
+
         VStack(
             gap: 12.0,
             styles: [
@@ -486,18 +770,13 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
             ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
                 for sess in state.sessions {
                     let isActive = !state.showSettings && sess.id == state.activeSessionId
-                    let rowBg = if isActive {
-                        colorRgb8(r: 30, g: 40, b: 58)
-                    } else {
-                        colorTransparent()
-                    }
                     View(
                         styles: [
                             .FlexDirection(.Column),
                             .Gap(3.0),
                             .PaddingXY(horizontal: 10.0, vertical: 8.0),
                             .CornerRadius(8.0),
-                            .Background(rowBg),
+                            .Background(if isActive { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
                             .Transition(ms: 100),
                             .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
                         ],
@@ -511,12 +790,41 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                 .Color(colorRgb8(r: 241, g: 245, b: 249)),
                             ])
                         Text(
-                            value: sess.branch,
-                            styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                            value: sess.targetLabel,
+                            styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                     }
                 }
             }
+
             Divider()
+            // Live MCP status indicator pill
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(8.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                    .CornerRadius(8.0),
+                    .Background(if state.mcp.running { colorRgb8(r: 20, g: 52, b: 40) } else { colorRgb8(r: 13, g: 17, b: 23) }),
+                    .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                ],
+                key: "sidebar-mcp",
+                onClick: .Some(.ToggleMcpServer)) {
+                Icon(
+                    name: .Radio,
+                    size: 14.0,
+                    color: if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 148, g: 163, b: 184) })
+                Text(
+                    value: if state.mcp.running { "MCP :\(state.mcp.port) ON" } else { "Start Live MCP" },
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.5),
+                        .FontWeight(.SemiBold),
+                        .Color(if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                    ])
+            }
+
+            // Settings button
             View(
                 styles: [
                     .FlexDirection(.Row),
@@ -524,12 +832,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                     .Align(.Center),
                     .PaddingXY(horizontal: 10.0, vertical: 8.0),
                     .CornerRadius(8.0),
-                    .Background(if state.showSettings {
-                        colorRgb8(r: 30, g: 40, b: 58)
-                    } else {
-                        colorTransparent()
-                    }),
-                    .Transition(ms: 100),
+                    .Background(if state.showSettings { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
                     .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
                 ],
                 key: "sidebar-settings",
@@ -537,113 +840,279 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                 Icon(
                     name: .Settings,
                     size: 16.0,
-                    color: if state.showSettings {
-                        colorRgb8(r: 248, g: 250, b: 252)
-                    } else {
-                        colorRgb8(r: 148, g: 163, b: 184)
-                    })
+                    color: if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
                 Text(
-                    value: "Settings",
+                    value: "Settings (Models & MCP)",
                     styles: [
-                        .FontSize(13.0),
+                        .FontSize(12.5),
                         .FontWeight(if state.showSettings { .SemiBold } else { .Regular }),
-                        .Color(if state.showSettings {
-                            colorRgb8(r: 248, g: 250, b: 252)
-                        } else {
-                            colorRgb8(r: 203, g: 213, b: 225)
-                        }),
+                        .Color(if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
                     ])
             }
         }
     }
 }
 
+// =========================================================================
+// Settings Panel: Ollama + GitHub Copilot + MCP Server Configuration
+// =========================================================================
+
 func viewSettings(state: AppState): Element<AppAction> {
-    let modeText = if state.apiKey.count > 0 { "Live SSE API" } else { "Local Demo Stream" }
-    let modeBg = if state.apiKey.count > 0 {
-        colorRgb8(r: 22, g: 68, b: 48)
+    let copilotPresets: [String] = ["gpt-4o", "claude-sonnet-4", "claude-3.5-sonnet", "o3-mini"]
+    let ollamaPresets: [String] = if state.ollama.discoveredModels.count > 0 {
+        state.ollama.discoveredModels
     } else {
-        colorRgb8(r: 82, g: 56, b: 22)
+        ["qwen2.5-coder:7b", "qwen2.5-coder:14b", "deepseek-r1:8b", "llama3.1:8b"]
     }
-    let modeFg = if state.apiKey.count > 0 {
-        colorRgb8(r: 110, g: 231, b: 183)
-    } else {
-        colorRgb8(r: 253, g: 224, b: 71)
-    }
-    let models: [String] = ["moss-coder-1", "moss-coder-fast", "moss-coder-pro"]
 
     return ScrollView(
         styles: [.FlexGrow(1.0), .Gap(16.0), .Padding(24.0)],
         key: "settings-scroll") {
+        // 1. Active Provider Selector
         Card(gap: 10.0, styles: [.Background(colorRgb8(r: 22, g: 28, b: 40))]) {
             HStack(gap: 8.0, styles: [.Align(.Center)]) {
                 Text(
-                    value: "API Connection",
-                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    value: "Active AI Provider",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Spacer()
-                Badge(label: modeText, background: modeBg, color: modeFg)
+                Badge(
+                    label: providerDisplayName(provider: state.provider),
+                    background: colorRgb8(r: 22, g: 68, b: 48),
+                    color: colorRgb8(r: 110, g: 231, b: 183))
             }
-            Paragraph(
-                value: if state.apiKey.count > 0 {
-                    "Connected to https://api.moss.dev/v1/messages using MOSS_API_KEY."
-                } else {
-                    "MOSS_API_KEY is not set. Prompts run against the local streaming demo."
-                },
-                styles: [.FontSize(13.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            HStack(gap: 8.0) {
+                Button(
+                    label: "Ollama (Local)",
+                    onClick: .SelectProvider(.Ollama),
+                    styles: [
+                        .Background(if state.provider == .Ollama { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 30, g: 41, b: 59) }),
+                    ],
+                    key: "prov-ollama")
+                Button(
+                    label: "GitHub Copilot",
+                    onClick: .SelectProvider(.GitHubCopilot),
+                    styles: [
+                        .Background(if state.provider == .GitHubCopilot { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 30, g: 41, b: 59) }),
+                    ],
+                    key: "prov-copilot")
+                Button(
+                    label: "Demo (Offline)",
+                    onClick: .SelectProvider(.Demo),
+                    styles: [
+                        .Background(if state.provider == .Demo { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 30, g: 41, b: 59) }),
+                    ],
+                    key: "prov-demo")
+            }
+            Checkbox(
+                label: "Auto-attach active Bytecode & CFG to prompts (recommended for local models)",
+                checked: state.attachActiveContext,
+                onToggle: .ToggleAttachContext,
+                key: "chk-attach-ctx")
         }
 
+        // 2. Ollama Configuration Card
         Card(gap: 10.0, styles: [.Background(colorRgb8(r: 22, g: 28, b: 40))]) {
+            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                Text(
+                    value: "Ollama (Local Model)",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Spacer()
+                Badge(
+                    label: "100% Local · Private",
+                    background: colorRgb8(r: 28, g: 38, b: 56),
+                    color: colorRgb8(r: 147, g: 197, b: 253))
+            }
             Text(
-                value: "Model",
-                styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                value: "Base URL (OpenAI-compatible /v1/chat/completions & /api/tags)",
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            TextArea(
+                value: state.ollama.baseUrl,
+                placeholder: "http://127.0.0.1:11434",
+                onChange: makeOllamaUrlChanged,
+                onSubmit: nil,
+                styles: [.MinHeight(.Px(34.0)), .FontFamily(.Mono), .FontSize(12.5)],
+                key: "ollama-url-input")
+            Text(
+                value: "Model Name",
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            TextArea(
+                value: state.ollama.model,
+                placeholder: "qwen2.5-coder:7b",
+                onChange: makeOllamaModelChanged,
+                onSubmit: nil,
+                styles: [.MinHeight(.Px(34.0)), .FontFamily(.Mono), .FontSize(12.5)],
+                key: "ollama-model-input")
             HStack(gap: 8.0) {
-                for m in models {
-                    let isSel = state.defaultModel == m
+                Button(
+                    label: if state.ollama.busy { "Fetching..." } else { "Fetch Local Models" },
+                    onClick: .FetchOllamaModels,
+                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))],
+                    key: "btn-ollama-fetch")
+                for m in ollamaPresets {
+                    let isSel = state.ollama.model == m
                     Button(
                         label: m,
-                        onClick: .SelectModel(m),
+                        onClick: .SelectOllamaModel(m),
                         styles: [
-                            .Background(if isSel {
-                                colorRgb8(r: 217, g: 119, b: 87)
-                            } else {
-                                colorRgb8(r: 30, g: 41, b: 59)
-                            }),
-                            .Hover([.Background(if isSel {
-                                colorRgb8(r: 230, g: 135, b: 102)
-                            } else {
-                                colorRgb8(r: 42, g: 56, b: 78)
-                            })]),
+                            .FontSize(11.5),
+                            .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                            .Background(if isSel { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 30, g: 41, b: 59) }),
                         ])
                 }
             }
+            Paragraph(
+                value: state.ollama.statusText,
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
         }
 
+        // 3. GitHub Copilot Subscription Card
         Card(gap: 10.0, styles: [.Background(colorRgb8(r: 22, g: 28, b: 40))]) {
             HStack(gap: 8.0, styles: [.Align(.Center)]) {
                 Text(
-                    value: "Pane Layout",
-                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    value: "GitHub Copilot (Subscription)",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Spacer()
-                Text(
-                    value: "Sidebar \(state.sidebarWidth as Int)px · Inspector \(state.inspectorWidth as Int)px",
-                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                Badge(
+                    label: if state.copilot.oauthToken.count > 0 { "Token Set" } else { "Sign In Needed" },
+                    background: if state.copilot.oauthToken.count > 0 { colorRgb8(r: 22, g: 68, b: 48) } else { colorRgb8(r: 82, g: 56, b: 22) },
+                    color: if state.copilot.oauthToken.count > 0 { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 253, g: 224, b: 71) })
             }
-            Paragraph(
-                value: "Drag either vertical divider to resize Sidebar or InspectorPane, pull past the edge to collapse, or double-click to reset.",
-                styles: [.FontSize(13.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
             HStack(gap: 8.0) {
                 Button(
-                    label: "Reset Sidebar Width",
-                    onClick: .ResetSidebarWidth,
-                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+                    label: if state.copilot.busy { "Waiting for GitHub..." } else { "Sign in with GitHub (Device Flow)" },
+                    onClick: .StartCopilotDeviceFlow,
+                    styles: [.Background(colorRgb8(r: 217, g: 119, b: 87))],
+                    key: "btn-copilot-login")
                 Button(
-                    label: "Reset Inspector Width",
-                    onClick: .ResetInspectorWidth,
+                    label: "Auto-detect Local Token",
+                    onClick: .DetectLocalCopilotToken,
+                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))],
+                    key: "btn-copilot-detect")
+                Button(
+                    label: "Test Copilot",
+                    onClick: .TestCopilotConnection,
+                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))],
+                    key: "btn-copilot-test")
+            }
+            if state.copilot.deviceUserCode.count > 0 {
+                HStack(
+                    gap: 10.0,
+                    styles: [
+                        .Align(.Center),
+                        .Padding(12.0),
+                        .CornerRadius(8.0),
+                        .Background(colorRgb8(r: 13, g: 17, b: 23)),
+                        .Border(width: 1.0, color: colorRgb8(r: 217, g: 119, b: 87)),
+                    ]) {
+                    VStack(gap: 2.0, styles: [.FlexGrow(1.0)]) {
+                        Text(
+                            value: "Open: " + state.copilot.deviceVerificationUri,
+                            styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 147, g: 197, b: 253))])
+                        Text(
+                            value: "Device Code: " + state.copilot.deviceUserCode,
+                            styles: [.FontFamily(.Mono), .FontSize(16.0), .FontWeight(.Bold), .Color(colorRgb8(r: 253, g: 224, b: 71))])
+                    }
+                    Button(
+                        label: "Copy Code",
+                        onClick: .CopyCopilotDeviceCode,
+                        styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+                }
+            }
+            Text(
+                value: "GitHub OAuth Token (ghu_... / gho_..., or auto-detected from github-copilot/apps.json)",
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            TextArea(
+                value: state.copilot.oauthToken,
+                placeholder: "Paste GitHub Copilot OAuth token or use Device Flow above...",
+                onChange: makeCopilotTokenChanged,
+                onSubmit: nil,
+                styles: [.MinHeight(.Px(34.0)), .FontFamily(.Mono), .FontSize(12.0)],
+                key: "copilot-token-input")
+            Text(
+                value: "Copilot Model",
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            TextArea(
+                value: state.copilot.model,
+                placeholder: "gpt-4o",
+                onChange: makeCopilotModelChanged,
+                onSubmit: nil,
+                styles: [.MinHeight(.Px(34.0)), .FontFamily(.Mono), .FontSize(12.5)],
+                key: "copilot-model-input")
+            HStack(gap: 8.0) {
+                for m in copilotPresets {
+                    let isSel = state.copilot.model == m
+                    Button(
+                        label: m,
+                        onClick: .SelectCopilotModel(m),
+                        styles: [
+                            .FontSize(11.5),
+                            .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                            .Background(if isSel { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 30, g: 41, b: 59) }),
+                        ])
+                }
+            }
+            Paragraph(
+                value: state.copilot.statusText,
+                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+        }
+
+        // 4. MCP Server Integration Card
+        Card(gap: 10.0, styles: [.Background(colorRgb8(r: 22, g: 28, b: 40))]) {
+            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                Text(
+                    value: "MCP Server (for Claude Code / Cursor)",
+                    styles: [.FontSize(14.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Spacer()
+                Badge(
+                    label: if state.mcp.running { "HTTP :\(state.mcp.port) LIVE" } else { "STDIO READY" },
+                    background: if state.mcp.running { colorRgb8(r: 22, g: 68, b: 48) } else { colorRgb8(r: 28, g: 38, b: 56) },
+                    color: if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 147, g: 197, b: 253) })
+            }
+            Paragraph(
+                value: "Expose Moss disassembly, CFG, and live Overlay renaming to external agents via `moss-code --mcp` (stdio) or the built-in localhost HTTP endpoint.",
+                styles: [.FontSize(12.5), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            HStack(gap: 8.0) {
+                Button(
+                    label: if state.mcp.running { "Live MCP Active (:\(state.mcp.port))" } else { "Start Live HTTP MCP (:\(state.mcp.port))" },
+                    onClick: .ToggleMcpServer,
+                    styles: [.Background(if state.mcp.running { colorRgb8(r: 22, g: 68, b: 48) } else { colorRgb8(r: 217, g: 119, b: 87) })])
+                Button(
+                    label: "Copy Claude Code Config",
+                    onClick: .CopyMcpConfig,
                     styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+            }
+            Checkbox(
+                label: "Read-only MCP mode (block external moss_propose_rename writes)",
+                checked: state.mcp.readOnly,
+                onToggle: .ToggleMcpReadOnly,
+                key: "chk-mcp-ro")
+            Paragraph(
+                value: state.mcp.statusText,
+                styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+        }
+
+        // 5. Save bar
+        HStack(gap: 12.0, styles: [.Align(.Center)]) {
+            Button(
+                label: "Save Configuration",
+                onClick: .SaveSettings,
+                styles: [
+                    .PaddingXY(horizontal: 18.0, vertical: 10.0),
+                    .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                ],
+                key: "btn-save-settings")
+            if state.settingsNotice.count > 0 {
+                Text(
+                    value: state.settingsNotice,
+                    styles: [.FontSize(12.5), .Color(colorRgb8(r: 110, g: 231, b: 183))])
             }
         }
     }
 }
+
+// =========================================================================
+// Right Inspector Pane: Files (JAR/APK Structure) | Canvas | Symbols
+// =========================================================================
 
 func inspectorTabButton(
     label: String,
@@ -660,7 +1129,6 @@ func inspectorTabButton(
             .PaddingXY(horizontal: 9.0, vertical: 5.0),
             .CornerRadius(6.0),
             .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
-            .Transition(ms: 100),
             .Hover([.Background(if isSel {
                 colorRgb8(r: 36, g: 48, b: 70)
             } else {
@@ -683,32 +1151,269 @@ func inspectorTabButton(
     }
 }
 
-func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
-    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
-    let sIdx = activeSessionIndex(state: state)
-    let session = state.sessions[sIdx]
+func canvasViewPill(label: String, viewKind: CanvasView, active: CanvasView, key: String): Element<AppAction> {
+    let isSel = viewKind == active
+    return View(
+        styles: [
+            .PaddingXY(horizontal: 9.0, vertical: 4.0),
+            .CornerRadius(5.0),
+            .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+            .Hover([.Background(colorRgb8(r: 36, g: 48, b: 70))]),
+        ],
+        key: key,
+        onClick: .Some(.SelectCanvasView(viewKind))) {
+        Text(
+            value: label,
+            styles: [
+                .FontSize(11.5),
+                .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                .Color(if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) }),
+            ])
+    }
+}
 
-    var diffs: [DiffCard] = []
-    var totalAdd = 0
-    var totalDel = 0
-    var allTools: [ToolCall] = []
-    var bashTools: [ToolCall] = []
-    for msg in session.messages {
-        match msg.diff {
-            .Some(d) => {
-                &diffs.append(element: d)
-                totalAdd += d.additions
-                totalDel += d.deletions
-            },
-            .None => {},
-        }
-        for tc in msg.toolCalls {
-            &allTools.append(element: tc)
-            if tc.name == "Bash" {
-                &bashTools.append(element: tc)
+func entryKindBadgeBg(kind: borrowing String): Color {
+    if kind == "CLASS" { return colorRgb8(r: 22, g: 68, b: 48) }
+    if kind == "DEX" { return colorRgb8(r: 82, g: 56, b: 22) }
+    if kind == "DIR" { return colorRgb8(r: 28, g: 38, b: 56) }
+    if kind == "XML" || kind == "RES" { return colorRgb8(r: 45, g: 32, b: 68) }
+    return colorRgb8(r: 30, g: 41, b: 59)
+}
+
+func entryKindBadgeFg(kind: borrowing String): Color {
+    if kind == "CLASS" { return colorRgb8(r: 110, g: 231, b: 183) }
+    if kind == "DEX" { return colorRgb8(r: 253, g: 224, b: 71) }
+    if kind == "DIR" { return colorRgb8(r: 147, g: 197, b: 253) }
+    if kind == "XML" || kind == "RES" { return colorRgb8(r: 216, g: 180, b: 254) }
+    return colorRgb8(r: 148, g: 163, b: 184)
+}
+
+func viewCodeLinesPane(text: borrowing String, emptyTitle: String, emptyHint: String, scrollKey: String): Element<AppAction> {
+    let lines = splitTextLines(text: text)
+    return ScrollView(
+        styles: [.FlexGrow(1.0), .Gap(2.0), .Padding(14.0)],
+        key: scrollKey) {
+        if text.count == 0 {
+            VStack(gap: 6.0, styles: [.Padding(16.0)]) {
+                Text(
+                    value: emptyTitle,
+                    styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                Paragraph(
+                    value: emptyHint,
+                    styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+            }
+        } else {
+            for line in lines {
+                RichText(
+                    spans: highlightCodeLine(line: line),
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .LineHeight(1.38)])
             }
         }
     }
+}
+
+func viewFilesArchivePane(state: AppState): Element<AppAction> {
+    let visibleEntries = filteredArchiveEntries(ws: state.workspace)
+    let classCount = countClassEntries(entries: state.workspace.entries)
+    let dexCount = countDexEntries(entries: state.workspace.entries)
+
+    return VStack(gap: 0.0, styles: [.FlexGrow(1.0)]) {
+        // Target open & filter toolbar
+        VStack(
+            gap: 8.0,
+            styles: [
+                .FlexShrink(0.0),
+                .Padding(12.0),
+                .Background(colorRgb8(r: 15, g: 20, b: 29)),
+            ]) {
+            HStack(gap: 6.0, styles: [.Align(.Center)]) {
+                TextArea(
+                    value: state.targetInput,
+                    placeholder: "Path to .jar, .apk, .zip, or .class...",
+                    onChange: makeTargetInputChanged,
+                    onSubmit: .Some(.OpenTargetPath(state.targetInput)),
+                    styles: [.FlexGrow(1.0), .MinHeight(.Px(32.0)), .FontFamily(.Mono), .FontSize(11.5)],
+                    key: "target-path-input")
+                Button(
+                    label: "Open",
+                    onClick: .OpenTargetPath(state.targetInput),
+                    styles: [
+                        .PaddingXY(horizontal: 12.0, vertical: 7.0),
+                        .FontSize(12.0),
+                        .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                    ])
+                Button(
+                    label: "Sample",
+                    onClick: .OpenTargetPath(defaultSampleTargetPath()),
+                    styles: [
+                        .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                        .FontSize(11.5),
+                        .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                    ])
+            }
+            if state.workspace.entries.count > 1 {
+                HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    TextArea(
+                        value: state.workspace.entryFilter,
+                        placeholder: "Filter archive structure (package, class, .dex, manifest)...",
+                        onChange: makeEntryFilterChanged,
+                        onSubmit: nil,
+                        styles: [.FlexGrow(1.0), .MinHeight(.Px(28.0)), .FontFamily(.Mono), .FontSize(11.5)],
+                        key: "entry-filter-input")
+                    Text(
+                        value: "\(visibleEntries.count)/\(state.workspace.entries.count)",
+                        styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                }
+            }
+            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                Text(
+                    value: if state.workspace.targetPath.count > 0 {
+                        "\(baseFileName(path: state.workspace.targetPath)) · \(classCount) .class · \(dexCount) .dex"
+                    } else {
+                        "No archive open"
+                    },
+                    styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                Spacer()
+                if state.workspace.bytecodeText.count > 0 {
+                    Button(
+                        label: "Inspect in Canvas ->",
+                        onClick: .SelectInspectorTab(.Canvas),
+                        styles: [
+                            .FontSize(11.0),
+                            .PaddingXY(horizontal: 8.0, vertical: 4.0),
+                            .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        ])
+                }
+            }
+            if state.workspace.errorMessage.count > 0 {
+                Paragraph(
+                    value: state.workspace.errorMessage,
+                    styles: [.FontSize(11.5), .Color(colorRgb8(r: 252, g: 165, b: 165))])
+            }
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 14))
+
+        // Scrollable JAR / APK entry structure list
+        ScrollView(
+            styles: [.FlexGrow(1.0), .Gap(4.0), .Padding(12.0)],
+            key: "inspector-files-scroll") {
+            if visibleEntries.count == 0 {
+                VStack(gap: 6.0, styles: [.Padding(16.0)]) {
+                    Text(
+                        value: "No archive entries",
+                        styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                    Paragraph(
+                        value: "Enter a local .jar, .apk, .zip, or .class path above and click Open to browse its structure.",
+                        styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                }
+            } else {
+                for entry in visibleEntries {
+                    let kind = archiveEntryKind(entry: entry)
+                    let isSel = state.workspace.selectedEntry == entry ||
+                        (!state.workspace.isArchive && state.workspace.entries.count == 1)
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(8.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                            .CornerRadius(7.0),
+                            .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorRgb8(r: 13, g: 17, b: 23) }),
+                            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: if isSel { 38 } else { 14 })),
+                            .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                        ],
+                        key: "file-" + entry,
+                        onClick: .Some(.SelectArchiveEntry(entry))) {
+                        Icon(
+                            name: if kind == "DIR" { .Folder } else if kind == "CLASS" { .FileCode } else { .FileText },
+                            size: 14.0,
+                            color: entryKindBadgeFg(kind: kind))
+                        Text(
+                            value: entry,
+                            styles: [
+                                .FontFamily(.Mono),
+                                .FontSize(12.0),
+                                .Color(if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                                .FlexGrow(1.0),
+                            ])
+                        Badge(
+                            label: kind,
+                            background: entryKindBadgeBg(kind: kind),
+                            color: entryKindBadgeFg(kind: kind))
+                    }
+                }
+            }
+        }
+
+        // Methods drawer for the currently selected .class entry
+        if state.workspace.methods.count > 0 {
+            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+            VStack(
+                gap: 6.0,
+                styles: [
+                    .FlexShrink(0.0),
+                    .Height(.Px(190.0)),
+                    .Padding(12.0),
+                    .Background(colorRgb8(r: 14, g: 19, b: 28)),
+                ]) {
+                HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    Text(
+                        value: "METHODS · " + state.workspace.classDisplayName + " (\(state.workspace.methods.count))",
+                        styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                    Spacer()
+                    Button(
+                        label: "Whole Class",
+                        onClick: .SelectMethod(-1),
+                        styles: [
+                            .FontSize(10.5),
+                            .PaddingXY(horizontal: 7.0, vertical: 3.0),
+                            .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        ])
+                }
+                ScrollView(styles: [.FlexGrow(1.0), .Gap(4.0)], key: "files-methods-scroll") {
+                    for m in state.workspace.methods {
+                        let isSel = state.workspace.selectedMethodIndex == m.index
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(8.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 9.0, vertical: 5.0),
+                                .CornerRadius(6.0),
+                                .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+                                .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                            ],
+                            key: "method-\(m.index)",
+                            onClick: .Some(.SelectMethod(m.index))) {
+                            Text(
+                                value: m.name,
+                                styles: [
+                                    .FontFamily(.Mono),
+                                    .FontSize(12.0),
+                                    .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                                    .Color(colorRgb8(r: 248, g: 250, b: 252)),
+                                ])
+                            Text(
+                                value: m.descriptor,
+                                styles: [
+                                    .FontFamily(.Mono),
+                                    .FontSize(11.0),
+                                    .Color(colorRgb8(r: 100, g: 116, b: 139)),
+                                    .FlexGrow(1.0),
+                                ])
+                            Text(
+                                value: "Canvas ->",
+                                styles: [.FontSize(10.5), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
 
     return VStack(
         gap: 0.0,
@@ -719,7 +1424,6 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
         ],
         key: "inspector-pane") {
-        // Unified top titlebar strip (right padding reserves space for Win32 caption buttons)
         HStack(
             gap: 4.0,
             styles: [
@@ -729,24 +1433,9 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
                 .PaddingEdges(Edges(top: 0.0, right: 12.0 + tb.right, bottom: 0.0, left: 10.0)),
             ],
             key: "inspector-titlebar") {
-            inspectorTabButton(
-                label: "Review",
-                icon: .Diff,
-                tab: .Review,
-                active: state.inspectorTab,
-                key: "tab-review")
-            inspectorTabButton(
-                label: "Files",
-                icon: .FileCode,
-                tab: .Files,
-                active: state.inspectorTab,
-                key: "tab-files")
-            inspectorTabButton(
-                label: "Terminal",
-                icon: .Terminal,
-                tab: .Terminal,
-                active: state.inspectorTab,
-                key: "tab-terminal")
+            inspectorTabButton(label: "Files", icon: .Folder, tab: .Files, active: state.inspectorTab, key: "tab-files")
+            inspectorTabButton(label: "Canvas", icon: .FileCode, tab: .Canvas, active: state.inspectorTab, key: "tab-canvas")
+            inspectorTabButton(label: "Symbols (\(state.overlays.count))", icon: .Layers, tab: .Symbols, active: state.inspectorTab, key: "tab-symbols")
             Spacer()
             InspectorToggleButton(
                 expanded: true,
@@ -757,119 +1446,105 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
         }
         Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
 
-        if state.inspectorTab == .Review {
-            // Review summary strip
+        if state.inspectorTab == .Files {
+            viewFilesArchivePane(state: state)
+        } else if state.inspectorTab == .Canvas {
+            // Canvas sub-header: Bytecode | CFG | Decompiled switcher + honesty badge
             HStack(
-                gap: 8.0,
+                gap: 6.0,
                 styles: [
                     .FlexShrink(0.0),
                     .Align(.Center),
-                    .PaddingXY(horizontal: 14.0, vertical: 8.0),
+                    .PaddingXY(horizontal: 12.0, vertical: 7.0),
                     .Background(colorRgb8(r: 15, g: 20, b: 29)),
                 ]) {
-                Text(
-                    value: if diffs.count == 1 { "1 changed file" } else { "\(diffs.count) changed files" },
-                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                HStack(
+                    gap: 3.0,
+                    styles: [
+                        .Padding(2.0),
+                        .CornerRadius(7.0),
+                        .Background(colorRgb8(r: 11, g: 15, b: 21)),
+                    ]) {
+                    canvasViewPill(label: "Bytecode", viewKind: .Bytecode, active: state.canvasView, key: "cv-bytecode")
+                    canvasViewPill(label: "CFG", viewKind: .Cfg, active: state.canvasView, key: "cv-cfg")
+                    canvasViewPill(label: "Decompiled", viewKind: .Decompiled, active: state.canvasView, key: "cv-decompiled")
+                }
                 Spacer()
-                if diffs.count > 0 {
-                    Text(
-                        value: "+\(totalAdd)",
-                        styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 74, g: 222, b: 128))])
-                    Text(
-                        value: "-\(totalDel)",
-                        styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 113, b: 113))])
+                if state.canvasView == .Bytecode {
+                    Badge(label: "Deterministic · javap", background: colorRgb8(r: 22, g: 68, b: 48), color: colorRgb8(r: 110, g: 231, b: 183))
+                } else if state.canvasView == .Cfg {
+                    Badge(label: "Dominators & Loops", background: colorRgb8(r: 28, g: 38, b: 56), color: colorRgb8(r: 147, g: 197, b: 253))
+                } else {
+                    Badge(label: "AI-Reconstructed", background: colorRgb8(r: 82, g: 56, b: 22), color: colorRgb8(r: 253, g: 224, b: 71))
                 }
             }
             Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 12))
-            ScrollView(
-                styles: [.FlexGrow(1.0), .Gap(12.0), .Padding(14.0)],
-                key: "inspector-review-scroll-\(session.id)") {
-                if diffs.count == 0 {
-                    VStack(gap: 6.0, styles: [.Padding(16.0)]) {
-                        Text(
-                            value: "No changes to review",
-                            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
-                        Paragraph(
-                            value: "Edits and unified diffs produced by Moss in this session will appear here.",
-                            styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-                    }
-                } else {
-                    for d in diffs {
-                        viewDiffCard(diff: d)
-                    }
-                }
-            }
-        } else if state.inspectorTab == .Files {
-            ScrollView(
-                styles: [.FlexGrow(1.0), .Gap(8.0), .Padding(14.0)],
-                key: "inspector-files-scroll-\(session.id)") {
-                if allTools.count == 0 {
-                    VStack(gap: 6.0, styles: [.Padding(16.0)]) {
-                        Text(
-                            value: "No files inspected yet",
-                            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
-                        Paragraph(
-                            value: "Files read, edited, or verified during this session will be listed here.",
-                            styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-                    }
-                } else {
-                    for tool in allTools {
-                        VStack(
-                            gap: 4.0,
-                            styles: [
-                                .PaddingXY(horizontal: 12.0, vertical: 10.0),
-                                .CornerRadius(8.0),
-                                .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
-                            ]) {
-                            HStack(gap: 8.0, styles: [.Align(.Center)]) {
-                                Icon(
-                                    name: if tool.name == "Bash" { .Terminal } else { .FileCode },
-                                    size: 13.5,
-                                    color: colorRgb8(r: 217, g: 119, b: 87))
-                                Text(
-                                    value: tool.name,
-                                    styles: [.FontFamily(.Mono), .FontSize(11.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 217, g: 119, b: 87))])
-                                Text(
-                                    value: tool.summary,
-                                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 226, g: 232, b: 240)), .FlexGrow(1.0)])
-                            }
-                            Paragraph(
-                                value: tool.detail,
-                                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-                        }
-                    }
-                }
+
+            if state.canvasView == .Bytecode {
+                viewCodeLinesPane(
+                    text: state.workspace.bytecodeText,
+                    emptyTitle: "No bytecode loaded",
+                    emptyHint: "Open a .jar, .apk, or .class in the Files tab and pick a class/method.",
+                    scrollKey: "inspector-bytecode-scroll")
+            } else if state.canvasView == .Cfg {
+                viewCodeLinesPane(
+                    text: state.workspace.cfgText,
+                    emptyTitle: "No control-flow graph",
+                    emptyHint: "Select a .class method in Files to inspect basic blocks, immediate dominators, and natural loops.",
+                    scrollKey: "inspector-cfg-scroll")
+            } else {
+                viewCodeLinesPane(
+                    text: state.workspace.decompiledText,
+                    emptyTitle: "No decompiled Java yet",
+                    emptyHint: "Click 'Decompile Method' in the chat pane to reconstruct Java source from the active bytecode & CFG.",
+                    scrollKey: "inspector-decompiled-scroll")
             }
         } else {
             ScrollView(
                 styles: [.FlexGrow(1.0), .Gap(10.0), .Padding(14.0)],
-                key: "inspector-terminal-scroll-\(session.id)") {
-                if bashTools.count == 0 {
+                key: "inspector-symbols-scroll") {
+                if state.overlays.count == 0 {
                     VStack(gap: 6.0, styles: [.Padding(16.0)]) {
                         Text(
-                            value: "No terminal output yet",
+                            value: "No symbol renames proposed yet",
                             styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
                         Paragraph(
-                            value: "Build and test commands executed in this session will stream here.",
+                            value: "When the built-in AI or an external Claude Code MCP client calls `moss_propose_rename`, reviewable entries appear here.",
                             styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                     }
                 } else {
-                    for cmd in bashTools {
+                    for ov in state.overlays {
                         VStack(
                             gap: 6.0,
                             styles: [
                                 .Padding(12.0),
                                 .CornerRadius(8.0),
-                                .Background(colorRgb8(r: 10, g: 13, b: 19)),
-                                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
-                            ]) {
+                                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+                                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+                            ],
+                            key: "ov-\(ov.id)") {
+                            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                                Text(
+                                    value: ov.symbol + " -> " + ov.proposedName,
+                                    styles: [.FontFamily(.Mono), .FontSize(12.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 134, g: 239, b: 172))])
+                                Spacer()
+                                Button(
+                                    label: if ov.applied { "Applied (Revert)" } else { "Apply" },
+                                    onClick: .ToggleOverlayApplied(ov.id),
+                                    styles: [
+                                        .FontSize(11.0),
+                                        .PaddingXY(horizontal: 8.0, vertical: 4.0),
+                                        .Background(if ov.applied { colorRgb8(r: 22, g: 68, b: 48) } else { colorRgb8(r: 30, g: 41, b: 59) }),
+                                    ])
+                            }
+                            if ov.className.count > 0 {
+                                Text(
+                                    value: ov.className,
+                                    styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 147, g: 197, b: 253))])
+                            }
                             Paragraph(
-                                value: "$ " + cmd.summary,
-                                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 110, g: 231, b: 183))])
-                            Paragraph(
-                                value: cmd.detail,
-                                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                                value: ov.reason,
+                                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
                         }
                     }
                 }
@@ -877,6 +1552,10 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
         }
     }
 }
+
+// =========================================================================
+// Center Conversation Pane
+// =========================================================================
 
 func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
     let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
@@ -891,7 +1570,6 @@ func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppActio
         gap: 0.0,
         styles: [.FlexGrow(1.0), .MinWidth(.Px(320.0)), .Height(.Percent(100.0))],
         key: "conversation-pane") {
-        // Unified top titlebar
         HStack(
             gap: 10.0,
             styles: [
@@ -912,31 +1590,29 @@ func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppActio
             }
             if state.showSettings {
                 Text(
-                    value: "Settings",
+                    value: "Settings — Providers & MCP",
                     styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Spacer()
                 Button(
-                    label: "Back to Chat",
+                    label: "Back to Workbench",
                     onClick: .ToggleSettings,
                     styles: [
                         .PaddingXY(horizontal: 10.0, vertical: 4.0),
                         .FontSize(12.0),
-                        .AlignSelf(.Center),
                         .Background(colorRgb8(r: 30, g: 41, b: 59)),
-                        .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
                     ])
             } else {
                 Text(
                     value: session.title,
-                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Badge(
-                    label: session.branch,
+                    label: activeContextSummary(ws: state.workspace),
                     background: colorRgb8(r: 28, g: 38, b: 56),
                     color: colorRgb8(r: 147, g: 197, b: 253))
                 Spacer()
                 Text(
-                    value: "\(session.model) · ~\(session.tokenCount) tok",
-                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                    value: "\(providerDisplayName(provider: state.provider)) · \(activeModelName(state: state))",
+                    styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 148, g: 163, b: 184))])
             }
             if !state.inspectorVisible {
                 InspectorToggleButton(
@@ -952,70 +1628,53 @@ func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppActio
         if state.showSettings {
             viewSettings(state: state)
         } else {
-            // Scrollable conversation feed
             ScrollView(
-                styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(20.0)],
+                styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(18.0)],
                 key: "chat-feed-\(session.id)") {
-                if session.messages.count == 0 {
-                    VStack(gap: 12.0, styles: [.Padding(24.0), .Align(.Start)]) {
-                        Text(
-                            value: "Start a new coding session",
-                            styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
-                        Paragraph(
-                            value: "Type a prompt below or choose a quick action. Full UTF-8 / CJK IME, clipboard shortcuts, and live GPU streaming are active.",
-                            styles: [.FontSize(14.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-                        HStack(gap: 8.0) {
-                            Button(
-                                label: "Explain lib/UI architecture",
-                                onClick: .QuickPrompt("Explain the pure-native GPU architecture of lib/UI"),
-                                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
-                            Button(
-                                label: "Benchmark idle memory",
-                                onClick: .QuickPrompt("How do we keep RSS under 30 MB and idle CPU at 0%?"),
-                                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
-                        }
-                    }
-                } else {
-                    for msg in session.messages {
-                        viewMessage(msg: msg)
-                    }
+                for msg in session.messages {
+                    viewMessage(msg: msg)
                 }
             }
 
-            // Bottom composer dock
+            // Bottom composer + quick decompile actions
             VStack(
                 gap: 8.0,
                 styles: [
                     .FlexShrink(0.0),
-                    .PaddingXY(horizontal: 20.0, vertical: 14.0),
+                    .PaddingXY(horizontal: 18.0, vertical: 12.0),
                     .Background(colorRgb8(r: 17, g: 22, b: 32)),
                     .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
                 ]) {
+                HStack(gap: 6.0) {
+                    Button(
+                        label: "Decompile Method",
+                        onClick: .QuickPrompt("Decompile the currently selected method into clean Java source based strictly on its bytecode and CFG. Output the code in a ```java block and explain key logic."),
+                        styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
+                    Button(
+                        label: "Explain CFG",
+                        onClick: .QuickPrompt("Explain the control-flow graph, loops, exception edges, and branching conditions of the selected method."),
+                        styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
+                    Button(
+                        label: "Deobfuscate Names",
+                        onClick: .QuickPrompt("Identify any unclear or obfuscated method/variable names in the active class and call moss_propose_rename with evidence-backed names."),
+                        styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
+                }
                 HStack(gap: 10.0, styles: [.Align(.End)]) {
                     TextArea(
                         value: state.draft,
-                        placeholder: "Ask Moss Code anything... (Enter to send, Shift+Enter for newline)",
+                        placeholder: "Ask Moss Code to decompile, trace calls, or explain bytecode...",
                         onChange: makeDraftChanged,
                         onSubmit: .Some(.SubmitPrompt),
-                        styles: [.FlexGrow(1.0), .MinHeight(.Px(48.0))],
+                        styles: [.FlexGrow(1.0), .MinHeight(.Px(44.0))],
                         key: "prompt-composer")
                     Button(
                         label: sendLabel,
                         onClick: .SubmitPrompt,
                         styles: [
-                            .PaddingXY(horizontal: 18.0, vertical: 12.0),
+                            .PaddingXY(horizontal: 18.0, vertical: 11.0),
                             .Background(colorRgb8(r: 217, g: 119, b: 87)),
                             .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
                         ])
-                }
-                HStack(gap: 12.0) {
-                    Text(
-                        value: "Enter send · Shift+Enter newline · Cmd/Ctrl+C/V/X/A · Native IME",
-                        styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-                    Spacer()
-                    Text(
-                        value: "Esc unfocus / quit",
-                        styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                 }
             }
         }
@@ -1055,285 +1714,143 @@ func view(state: AppState): Element<AppAction> {
     }
 }
 
-func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
-    var state = initialAppState()
-    state.inspectorVisible = false
-    state.draft = "Keep this draft"
-    let sessionId = state.activeSessionId
-    let messageCount = state.sessions[0].messages.count
-    var tree = newRetainedTree()
-    var actions: [AppAction] = []
-    var changeHandlers: [(String): AppAction] = []
-    var firstToggleX: Float = -1.0
-    var pass = 0
-    while pass < 3 {
-        let root = view(state: state)
-        let visible = pass != 1
-        if root.children.count != (if visible { 3 } else { 1 }) {
-            print(value: "FAIL: sidebar visibility did not change the layout")
-            return false
-        }
-        reconcileWithInputs(tree: &tree, root: root, actions: &actions, changeHandlers: &changeHandlers)
-        layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
-        let contentIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
-        if contentIdx < 0 {
-            print(value: "FAIL: conversation-pane is missing")
-            return false
-        }
-        let width = tree.nodes[contentIdx].paintRect.width
-        if width < (if visible { 934.0 } else { 1179.0 }) || width > (if visible { 936.0 } else { 1181.0 }) {
-            print(value: "FAIL: sidebar toggle did not resize content (\(width))")
-            return false
-        }
-        let toggleIdentity = if visible {
-            "root/k:sidebar/0/k:sidebar-toggle"
-        } else {
-            "root/k:conversation-pane/k:conversation-titlebar/k:sidebar-toggle"
-        }
-        let toggleIdx = tree.findByIdentity(identity: toggleIdentity)
-        if toggleIdx < 0 {
-            print(value: "FAIL: sidebar toggle icon button is missing")
-            return false
-        }
-        let tr = tree.nodes[toggleIdx].paintRect
-        if firstToggleX < 0.0 {
-            firstToggleX = tr.x
-        } else if tr.x < firstToggleX - 1.0 || tr.x > firstToggleX + 1.0 {
-            print(value: "FAIL: sidebar toggle button shifted horizontally (\(firstToggleX) -> \(tr.x))")
-            return false
-        }
-        let hit = hitTest(tree: tree, x: tr.x + tr.width * 0.5, y: tr.y + tr.height * 0.5)
-        if hit.actionIndex < 0 || hit.actionIndex >= actions.count {
-            print(value: "FAIL: sidebar toggle button is not clickable")
-            return false
-        }
-        var composerIdx = -1
-        var nodeIdx = 0
-        while nodeIdx < tree.nodes.count {
-            if tree.nodes[nodeIdx].isTextArea { composerIdx = nodeIdx }
-            nodeIdx += 1
-        }
-        if composerIdx < 0 {
-            print(value: "FAIL: composer is missing")
-            return false
-        }
-        if pass == 0 {
-            let _focused = setFocus(tree: &tree, nodeIdx: composerIdx)
-            &tree.nodes[composerIdx].caretByte = 4
-            syncNodeEphemeral(tree: &tree, nodeIdx: composerIdx)
-        } else if tree.focusedNode != composerIdx || tree.nodes[composerIdx].caretByte != 4 {
-            print(value: "FAIL: sidebar toggle reset composer focus or caret")
-            return false
-        }
-        let _command = update(state: &state, action: actions[hit.actionIndex], tasks: &tasks)
-        if state.activeSessionId != sessionId || state.draft != "Keep this draft" || state.sessions[0].messages.count != messageCount {
-            print(value: "FAIL: sidebar toggle changed session or draft state")
-            return false
-        }
-        pass += 1
-    }
-    return true
-}
+// =========================================================================
+// Headless MVP Verification & Smoke Test Suite (`--smoke-test`)
+// =========================================================================
 
-func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
-    var state = initialAppState()
-    state.inspectorVisible = false
-    var tree = newRetainedTree()
-    var actions: [AppAction] = []
-    var changeHandlers: [(String): AppAction] = []
-    var dragHandlers: [(Float): AppAction] = []
-
-    reconcileFull(
-        tree: &tree,
-        root: view(state: state),
-        actions: &actions,
-        changeHandlers: &changeHandlers,
-        dragHandlers: &dragHandlers)
-    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
-
-    let handleIdx = tree.findByIdentity(identity: "root/k:sidebar-resize")
-    if handleIdx < 0 || !tree.nodes[handleIdx].isResizeHandle {
-        print(value: "FAIL: sidebar ResizeHandle is missing")
-        return false
+func testConfigAndEndpoints(): Bool {
+    match parseEndpointUrl(rawUrl: "http://127.0.0.1:11434") {
+        .Ok(ep) => {
+            if ep.useTls || ep.host != "127.0.0.1" || ep.port != 11434 || ep.basePath != "" {
+                print(value: "FAIL: Ollama URL parse mismatch")
+                return false
+            }
+        },
+        .Err(err) => {
+            print(value: "FAIL: Ollama URL parse error: " + err)
+            return false
+        },
     }
-    let dhIdx = tree.nodes[handleIdx].dragHandlerIndex
-    if dhIdx < 0 || dhIdx >= dragHandlers.count {
-        print(value: "FAIL: sidebar ResizeHandle dragHandler is missing")
-        return false
+    match parseEndpointUrl(rawUrl: "https://api.individual.githubcopilot.com/v1/") {
+        .Ok(ep) => {
+            if !ep.useTls || ep.host != "api.individual.githubcopilot.com" || ep.port != 443 || ep.basePath != "/v1" {
+                print(value: "FAIL: Copilot URL parse mismatch")
+                return false
+            }
+        },
+        .Err(err) => {
+            print(value: "FAIL: Copilot URL parse error: " + err)
+            return false
+        },
     }
-    let hr = tree.nodes[handleIdx].paintRect
-    let hitRight = hitTest(tree: tree, x: hr.x + hr.width + 3.0, y: 200.0)
-    if hitRight.nodeIndex != handleIdx {
-        print(value: "FAIL: sidebar ResizeHandle expanded hit zone missed")
-        return false
-    }
-
-    let _c1 = update(state: &state, action: (dragHandlers[dhIdx])(320.0), tasks: &tasks)
-    reconcileFull(
-        tree: &tree,
-        root: view(state: state),
-        actions: &actions,
-        changeHandlers: &changeHandlers,
-        dragHandlers: &dragHandlers)
-    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
-    let contentIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
-    if state.sidebarWidth < 319.5 || state.sidebarWidth > 320.5 ||
-        tree.nodes[contentIdx].paintRect.width < 858.0 || tree.nodes[contentIdx].paintRect.width > 860.0 {
-        print(value: "FAIL: sidebar drag resize did not update layout")
-        return false
-    }
-
-    let _c2 = update(state: &state, action: (dragHandlers[dhIdx])(600.0), tasks: &tasks)
-    if state.sidebarWidth != maxSidebarWidth {
-        print(value: "FAIL: sidebar width did not clamp to maxSidebarWidth")
-        return false
-    }
-    let _c3 = update(state: &state, action: (dragHandlers[dhIdx])(140.0), tasks: &tasks)
-    if state.sidebarWidth != minSidebarWidth || !state.sidebarVisible {
-        print(value: "FAIL: sidebar width did not clamp to minSidebarWidth")
-        return false
-    }
-
-    let _c4 = update(state: &state, action: (dragHandlers[dhIdx])(80.0), tasks: &tasks)
-    if state.sidebarVisible || state.sidebarWidth != minSidebarWidth {
-        print(value: "FAIL: dragging past collapse threshold did not collapse cleanly")
-        return false
-    }
-
-    let _c5 = update(state: &state, action: .ResetSidebarWidth, tasks: &tasks)
-    if state.sidebarWidth != defaultSidebarWidth {
-        print(value: "FAIL: ResetSidebarWidth did not restore default width")
+    let sample = PersistedConfig(
+        provider: .GitHubCopilot,
+        attachActiveContext: true,
+        ollamaBaseUrl: "http://127.0.0.1:11434",
+        ollamaModel: "qwen2.5-coder:14b",
+        copilotOAuthToken: "ghu_testtoken",
+        copilotClientId: defaultCopilotClientId,
+        copilotModel: "claude-sonnet-4",
+        mcpPort: 9876,
+        mcpReadOnly: true,
+        lastTargetPath: "sample.jar")
+    let raw = serializeConfigJson(cfg: sample)
+    let roundtrip = deserializeConfigJson(text: raw, defaults: sample)
+    if roundtrip.provider != .GitHubCopilot || roundtrip.ollamaModel != "qwen2.5-coder:14b" ||
+        roundtrip.copilotModel != "claude-sonnet-4" || roundtrip.mcpPort != 9876 || !roundtrip.mcpReadOnly {
+        print(value: "FAIL: Config JSON roundtrip mismatch")
         return false
     }
     return true
 }
 
-func testInspectorPane(tasks: inout AppTasks<AppAction>): Bool {
-    var state = initialAppState()
-    var tree = newRetainedTree()
-    var actions: [AppAction] = []
-    var changeHandlers: [(String): AppAction] = []
-    var dragHandlers: [(Float): AppAction] = []
-
-    // 1. Default 3-pane layout: Sidebar + ResizeHandle + ConversationPane + ResizeHandle + InspectorPane.
-    let root3 = view(state: state)
-    if root3.children.count != 5 {
-        print(value: "FAIL: expected 5 children in 3-pane layout, got \(root3.children.count)")
+func testInProcessMossAndMcp(): Bool {
+    let samplePath = defaultSampleTargetPath()
+    if samplePath.count == 0 {
+        print(value: "FAIL: could not locate Fixtures.jar sample")
         return false
     }
-    reconcileFull(
-        tree: &tree,
-        root: root3,
-        actions: &actions,
-        changeHandlers: &changeHandlers,
-        dragHandlers: &dragHandlers)
-    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1360.0, availableHeight: 820.0)
-
-    let inspIdx = tree.findByIdentity(identity: "root/k:inspector-pane")
-    let convIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
-    let handleIdx = tree.findByIdentity(identity: "root/k:inspector-resize")
-    if inspIdx < 0 || convIdx < 0 || handleIdx < 0 {
-        print(value: "FAIL: 3-pane nodes missing")
-        return false
-    }
-    if !tree.nodes[handleIdx].isResizeHandle || !tree.nodes[handleIdx].resizeFromEnd {
-        print(value: "FAIL: inspector ResizeHandle must have resizeFromEnd = true")
-        return false
-    }
-    let inspW = tree.nodes[inspIdx].paintRect.width
-    let convW = tree.nodes[convIdx].paintRect.width
-    if inspW < 419.0 || inspW > 421.0 || convW < 693.0 || convW > 695.0 {
-        print(value: "FAIL: unexpected 3-pane widths (conv=\(convW), insp=\(inspW))")
+    let ws = openTargetWorkspace(path: samplePath)
+    if ws.errorMessage.count > 0 || ws.entries.count == 0 || ws.bytecodeText.count == 0 {
+        print(value: "FAIL: in-process Moss failed to open sample JAR: " + ws.errorMessage)
         return false
     }
 
-    // 2. InspectorToggleButton keeps exact horizontal position when toggling InspectorPane.
-    let openBtnIdx = tree.findByIdentity(identity: "root/k:inspector-pane/k:inspector-titlebar/k:inspector-toggle")
-    if openBtnIdx < 0 {
-        print(value: "FAIL: inspector toggle button missing when expanded")
-        return false
-    }
-    let openBtnX = tree.nodes[openBtnIdx].paintRect.x
-    let dhIdx = tree.nodes[handleIdx].dragHandlerIndex
-    let _r1 = update(state: &state, action: (dragHandlers[dhIdx])(500.0), tasks: &tasks)
-    if state.inspectorWidth != 500.0 {
-        print(value: "FAIL: inspector resize failed")
-        return false
-    }
-    let _r2 = update(state: &state, action: (dragHandlers[dhIdx])(120.0), tasks: &tasks)
-    if state.inspectorVisible || state.inspectorWidth != 500.0 {
-        print(value: "FAIL: dragging inspector past threshold did not collapse cleanly")
-        return false
-    }
-    reconcileFull(
-        tree: &tree,
-        root: view(state: state),
-        actions: &actions,
-        changeHandlers: &changeHandlers,
-        dragHandlers: &dragHandlers)
-    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1360.0, availableHeight: 820.0)
-    let closedBtnIdx = tree.findByIdentity(identity: "root/k:conversation-pane/k:conversation-titlebar/k:inspector-toggle")
-    if closedBtnIdx < 0 {
-        print(value: "FAIL: inspector toggle button missing when collapsed")
-        return false
-    }
-    let closedBtnX = tree.nodes[closedBtnIdx].paintRect.x
-    if closedBtnX < openBtnX - 1.0 || closedBtnX > openBtnX + 1.0 {
-        print(value: "FAIL: inspector toggle button shifted horizontally (\(openBtnX) -> \(closedBtnX))")
+    var session = newSession()
+    let initRes = dispatchMcpJsonRpc(
+        session: &session,
+        defaultTargetPath: samplePath,
+        defaultClassEntry: ws.selectedEntry,
+        readOnly: false,
+        rawBody: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
+    if !initRes.hasResponse || !containsAsciiCaseInsensitive(haystack: initRes.responseJson, needle: "moss-code") {
+        print(value: "FAIL: MCP initialize failed")
         return false
     }
 
-    // 3. Selecting a tab re-opens InspectorPane on that tab; reset restores default width.
-    let _t1 = update(state: &state, action: .SelectInspectorTab(.Terminal), tasks: &tasks)
-    if !state.inspectorVisible || state.inspectorTab != .Terminal {
-        print(value: "FAIL: SelectInspectorTab did not open Terminal tab")
+    let listRes = dispatchMcpJsonRpc(
+        session: &session,
+        defaultTargetPath: samplePath,
+        defaultClassEntry: ws.selectedEntry,
+        readOnly: false,
+        rawBody: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}")
+    if !listRes.hasResponse || !containsAsciiCaseInsensitive(haystack: listRes.responseJson, needle: "moss_disasm") ||
+        !containsAsciiCaseInsensitive(haystack: listRes.responseJson, needle: "moss_cfg") {
+        print(value: "FAIL: MCP tools/list missing expected Moss tools")
         return false
     }
-    let _r3 = update(state: &state, action: .ResetInspectorWidth, tasks: &tasks)
-    if state.inspectorWidth != defaultInspectorWidth {
-        print(value: "FAIL: ResetInspectorWidth did not restore default width")
+
+    let disasmRes = dispatchMcpJsonRpc(
+        session: &session,
+        defaultTargetPath: samplePath,
+        defaultClassEntry: ws.selectedEntry,
+        readOnly: false,
+        rawBody: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"moss_disasm\",\"arguments\":{\"method_index\":0}}}")
+    if !disasmRes.hasResponse || !containsAsciiCaseInsensitive(haystack: disasmRes.responseJson, needle: "\"isError\":false") {
+        print(value: "FAIL: MCP tools/call moss_disasm failed: " + disasmRes.responseJson)
+        return false
+    }
+
+    let renameRes = dispatchMcpJsonRpc(
+        session: &session,
+        defaultTargetPath: samplePath,
+        defaultClassEntry: ws.selectedEntry,
+        readOnly: false,
+        rawBody: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"moss_propose_rename\",\"arguments\":{\"symbol\":\"a\",\"new_name\":\"computeHash\",\"reason\":\"SHA-256 loop\"}}}")
+    if !renameRes.proposedRename || renameRes.renameNewName != "computeHash" {
+        print(value: "FAIL: MCP tools/call moss_propose_rename did not emit overlay proposal")
         return false
     }
     return true
 }
 
 func runSmokeTest(): Int {
-    var window: Window
-    match openWindow(options: WindowOptions(
-        title: "Moss Code Three-Pane Test",
-        logicalWidth: 1360,
-        logicalHeight: 820,
-        resizable: false,
-        hidden: true,
-        softwareAdapter: true,
-        customTitlebar: true)) {
-        .Ok(w) => { window = consume w },
-        .Err(_) => {
-            print(value: "FAIL: could not create sidebar test window")
-            return 1
-        },
-    }
-    var tasks: AppTasks<AppAction> = newAppTasks(wake: window.wakeHandle())
-    let sidebarPassed = testSidebarToggle(tasks: &tasks)
-    let resizePassed = testSidebarResize(tasks: &tasks)
-    let inspectorPassed = testInspectorPane(tasks: &tasks)
-    consume tasks.shutdown()
-    consume window.close()
-    if !sidebarPassed || !resizePassed || !inspectorPassed { return 1 }
+    if !testConfigAndEndpoints() { return 1 }
+    if !testInProcessMossAndMcp() { return 1 }
 
+    var state = initialAppState(overrideTarget: defaultSampleTargetPath())
+    state.provider = .Demo
     var driver: AppDriver<AppState, AppAction>
     match createAppDriver(
         options: AppOptions(
-            title: "Moss Code (Smoke Test)",
-            width: 1360,
-            height: 820,
+            title: "Moss Code Decompiler (Smoke Test)",
+            width: 1400,
+            height: 860,
             hidden: true,
             softwareAdapter: true,
             customTitlebar: true),
-        initialState: initialAppState(),
+        initialState: consume state,
         initialCommand: .Batch([
-            .Emit(.ToggleSidebar),
-            .Emit(.QuickPrompt("Verify pure-native GPU streaming")),
+            .Emit(.SelectProvider(.Ollama)),
+            .Emit(.SelectProvider(.GitHubCopilot)),
+            .Emit(.SelectProvider(.Demo)),
+            .Emit(.SelectInspectorTab(.Files)),
+            .Emit(.SelectCanvasView(.Cfg)),
+            .Emit(.SelectCanvasView(.Bytecode)),
+            .Emit(.ProposeOverlay(className: "Example25", symbol: "m0", proposedName: "sumInts", reason: "iadd + ireturn")),
+            .Emit(.ToggleSettings),
+            .Emit(.ToggleSettings),
+            .Emit(.QuickPrompt("Decompile the selected method")),
         ]),
         update: update,
         view: view) {
@@ -1346,7 +1863,7 @@ func runSmokeTest(): Int {
 
     var steps = 0
     while steps < 25 && driver.isRunning() {
-        let _ok = &driver.step(nowNs: monotonicNanoseconds())
+        let _ok = &driver.step(nowNs: UI.PlatformHAL.monotonicNanoseconds())
         steps += 1
         if !driver.needsAnimationFrame() && steps >= 2 {
             break
@@ -1354,26 +1871,41 @@ func runSmokeTest(): Int {
         let _w = driver.waitEvents()
     }
     consume driver.shutdown()
-    print(value: "moss-code smoke test passed (\(steps) steps)")
+    print(value: "moss-code MVP smoke test passed (\(steps) steps; Moss in-process + MCP JSON-RPC + Ollama/Copilot config verified)")
     return 0
 }
 
 func main(args: [String]): Int {
+    var mcpStdio = false
+    var mcpReadOnly = false
+    var targetOverride = ""
     var i = 0
     while i < args.count {
         if args[i] == "--smoke-test" {
             return runSmokeTest()
+        } else if args[i] == "--mcp" {
+            mcpStdio = true
+        } else if args[i] == "--read-only" {
+            mcpReadOnly = true
+        } else if args[i] == "--target" && i + 1 < args.count {
+            targetOverride = args[i + 1]
+            i += 1
         }
         i += 1
     }
+
+    if mcpStdio {
+        return runStdioMcpServer(defaultTargetPath: targetOverride, readOnly: mcpReadOnly)
+    }
+
     return match runApp(
         options: AppOptions(
-            title: "Moss Code — Joyeer Native GPU",
-            width: 1360,
-            height: 820,
+            title: "Moss Code — JVM Decompiler & AI Workbench",
+            width: 1400,
+            height: 860,
             customTitlebar: true,
             clearColor: colorRgb8(r: 13, g: 17, b: 23)),
-        initialState: initialAppState(),
+        initialState: initialAppState(overrideTarget: targetOverride),
         update: update,
         view: view) {
         .Ok(()) => 0,
