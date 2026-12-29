@@ -1371,20 +1371,22 @@ int32_t joyeer_ui_atlas_upload(
     return joyeer_ui_internal_atlas_upload(atlas_id, x, y, width, height, pixels, pixels_len);
 }
 
-int32_t joyeer_ui_frame_submit(
+int32_t joyeer_ui_frame_submit_batched(
     int64_t handle,
     float clear_r, float clear_g, float clear_b, float clear_a,
     const uint8_t* quads, int64_t quad_count,
     const uint8_t* shadows, int64_t shadow_count,
     const uint8_t* mono_sprites, int64_t mono_count,
-    const uint8_t* poly_sprites, int64_t poly_count) {
-    if (quad_count < 0 || shadow_count < 0 || mono_count < 0 || poly_count < 0) {
+    const uint8_t* poly_sprites, int64_t poly_count,
+    const uint8_t* batches, int64_t batch_count) {
+    if (quad_count < 0 || shadow_count < 0 || mono_count < 0 || poly_count < 0 || batch_count < 0) {
         return JOYEER_UI_ERR_INVALID_ARGUMENT;
     }
     if ((quad_count > 0 && !quads) ||
         (shadow_count > 0 && !shadows) ||
         (mono_count > 0 && !mono_sprites) ||
-        (poly_count > 0 && !poly_sprites)) {
+        (poly_count > 0 && !poly_sprites) ||
+        (batch_count > 0 && !batches)) {
         return JOYEER_UI_ERR_INVALID_ARGUMENT;
     }
     JoyeerUiWindow* win = joyeer_ui_internal_lookup_window(handle);
@@ -1396,7 +1398,25 @@ int32_t joyeer_ui_frame_submit(
         quads, quad_count,
         shadows, shadow_count,
         mono_sprites, mono_count,
-        poly_sprites, poly_count);
+        poly_sprites, poly_count,
+        batches, batch_count);
+}
+
+int32_t joyeer_ui_frame_submit(
+    int64_t handle,
+    float clear_r, float clear_g, float clear_b, float clear_a,
+    const uint8_t* quads, int64_t quad_count,
+    const uint8_t* shadows, int64_t shadow_count,
+    const uint8_t* mono_sprites, int64_t mono_count,
+    const uint8_t* poly_sprites, int64_t poly_count) {
+    return joyeer_ui_frame_submit_batched(
+        handle,
+        clear_r, clear_g, clear_b, clear_a,
+        quads, quad_count,
+        shadows, shadow_count,
+        mono_sprites, mono_count,
+        poly_sprites, poly_count,
+        NULL, 0);
 }
 
 #endif /* _WIN32 */

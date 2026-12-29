@@ -1,0 +1,793 @@
+import UI
+
+struct DialogPalette {
+    let backdrop: Color
+    let sidebarBg: Color
+    let contentBg: Color
+    let cardBg: Color
+    let cardSelectedBg: Color
+    let cardSelectedBorder: Color
+    let searchBg: Color
+    let navActiveBg: Color
+    let navHoverBg: Color
+    let segTrackBg: Color
+    let segActiveBg: Color
+    let segActiveBorder: Color
+    let border: Color
+    let divider: Color
+    let textPrimary: Color
+    let textSecondary: Color
+    let textMuted: Color
+    let iconColor: Color
+    let iconActive: Color
+    let switchActive: Color
+    let switchInactive: Color
+    let shadow: Color
+}
+
+func lightDialogPalette(): DialogPalette {
+    return DialogPalette(
+        backdrop: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.34),
+        sidebarBg: colorRgb8(r: 245, g: 246, b: 248),
+        contentBg: colorRgb8(r: 255, g: 255, b: 255),
+        cardBg: colorRgb8(r: 255, g: 255, b: 255),
+        cardSelectedBg: colorRgb8(r: 239, g: 246, b: 255),
+        cardSelectedBorder: colorRgb8(r: 96, g: 165, b: 250),
+        searchBg: colorRgb8(r: 236, g: 238, b: 242),
+        navActiveBg: colorRgb8(r: 230, g: 233, b: 239),
+        navHoverBg: colorRgb8(r: 236, g: 239, b: 244),
+        segTrackBg: colorRgb8(r: 241, g: 243, b: 247),
+        segActiveBg: colorRgb8(r: 255, g: 255, b: 255),
+        segActiveBorder: colorRgb8(r: 218, g: 222, b: 230),
+        border: colorRgb8(r: 228, g: 231, b: 237),
+        divider: colorRgb8(r: 234, g: 236, b: 240),
+        textPrimary: colorRgb8(r: 17, g: 24, b: 39),
+        textSecondary: colorRgb8(r: 55, g: 65, b: 81),
+        textMuted: colorRgb8(r: 107, g: 114, b: 128),
+        iconColor: colorRgb8(r: 107, g: 114, b: 128),
+        iconActive: colorRgb8(r: 37, g: 99, b: 235),
+        switchActive: colorRgb8(r: 37, g: 99, b: 235),
+        switchInactive: colorRgb8(r: 203, g: 213, b: 225),
+        shadow: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.28))
+}
+
+func themedDialogPalette(tc: ThemeColors): DialogPalette {
+    return DialogPalette(
+        backdrop: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.54),
+        sidebarBg: tc.sidebarBg,
+        contentBg: tc.windowBg,
+        cardBg: tc.surfaceBg,
+        cardSelectedBg: colorRgba8(r: 59, g: 130, b: 246, a: 32),
+        cardSelectedBorder: tc.accent,
+        searchBg: tc.subtleBg,
+        navActiveBg: tc.surfaceBg,
+        navHoverBg: colorRgba8(r: 255, g: 255, b: 255, a: 14),
+        segTrackBg: tc.subtleBg,
+        segActiveBg: tc.surfaceBg,
+        segActiveBorder: tc.border,
+        border: tc.border,
+        divider: colorRgba8(r: 255, g: 255, b: 255, a: 16),
+        textPrimary: tc.textPrimary,
+        textSecondary: tc.textSecondary,
+        textMuted: tc.textMuted,
+        iconColor: tc.textMuted,
+        iconActive: tc.accentHover,
+        switchActive: tc.accent,
+        switchInactive: colorRgb8(r: 71, g: 85, b: 105),
+        shadow: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.56))
+}
+
+func dialogQueryMatches(query: String, label: String, keywords: String): Bool {
+    if query.count == 0 { return true }
+    let hay = label + " " + keywords
+    return galleryContainsIgnoreCase(haystack: hay, needle: query)
+}
+
+func galleryContainsIgnoreCase(haystack: String, needle: String): Bool {
+    if needle.count == 0 { return true }
+    if needle.count > haystack.count { return false }
+    var i = 0
+    let limit = haystack.count - needle.count
+    while i <= limit {
+        var j = 0
+        var matched = true
+        while j < needle.count {
+            var a = haystack[i + j]
+            var b = needle[j]
+            if a >= 65 && a <= 90 { a = a + 32 }
+            if b >= 65 && b <= 90 { b = b + 32 }
+            if a != b {
+                matched = false
+                break
+            }
+            j += 1
+        }
+        if matched { return true }
+        i += 1
+    }
+    return false
+}
+
+func makeDialogSearchChanged(value: String): GalleryAction {
+    return .DialogSearchChanged(value)
+}
+
+func settingsNavSection(title: String, p: DialogPalette): Element<GalleryAction> {
+    return Text(
+        value: title,
+        styles: [
+            .FontSize(10.0),
+            .FontWeight(.SemiBold),
+            .Color(p.textMuted),
+            .PaddingEdges(Edges(top: 10.0, right: 10.0, bottom: 3.0, left: 10.0)),
+        ])
+}
+
+func settingsNavItem(
+    label: String,
+    icon: LucideIcon,
+    tab: DialogSettingsTab,
+    active: DialogSettingsTab,
+    p: DialogPalette,
+    key: String): Element<GalleryAction> {
+    let isSel = tab == active
+    return View(
+        styles: [
+            .FlexDirection(.Row),
+            .Gap(9.0),
+            .Align(.Center),
+            .PaddingXY(horizontal: 10.0, vertical: 7.0),
+            .CornerRadius(8.0),
+            .Background(if isSel { p.navActiveBg } else { colorTransparent() }),
+            .Transition(ms: 100),
+            .Hover([.Background(if isSel { p.navActiveBg } else { p.navHoverBg })]),
+        ],
+        key: key,
+        onClick: .Some(.SelectDialogTab(tab))) {
+        Icon(
+            name: icon,
+            size: 15.0,
+            color: if isSel { p.textPrimary } else { p.iconColor })
+        Text(
+            value: label,
+            styles: [
+                .FontSize(13.0),
+                .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                .Color(if isSel { p.textPrimary } else { p.textSecondary }),
+            ])
+    }
+}
+
+func settingsSegmentedPair(
+    leftLabel: String,
+    rightLabel: String,
+    leftActive: Bool,
+    onLeft: GalleryAction,
+    onRight: GalleryAction,
+    p: DialogPalette,
+    keyPrefix: String): Element<GalleryAction> {
+    return HStack(
+        gap: 2.0,
+        styles: [
+            .FlexShrink(0.0),
+            .Padding(3.0),
+            .CornerRadius(9.0),
+            .Background(p.segTrackBg),
+        ]) {
+        View(
+            styles: [
+                .PaddingXY(horizontal: 11.0, vertical: 5.0),
+                .CornerRadius(7.0),
+                .Background(if leftActive { p.segActiveBg } else { colorTransparent() }),
+                .Border(width: if leftActive { 1.0 } else { 0.0 }, color: p.segActiveBorder),
+                .Transition(ms: 100),
+            ],
+            key: keyPrefix + "-left",
+            onClick: .Some(onLeft)) {
+            Text(
+                value: leftLabel,
+                styles: [
+                    .FontSize(12.0),
+                    .FontWeight(if leftActive { .SemiBold } else { .Regular }),
+                    .Color(if leftActive { p.textPrimary } else { p.textMuted }),
+                ])
+        }
+        View(
+            styles: [
+                .PaddingXY(horizontal: 11.0, vertical: 5.0),
+                .CornerRadius(7.0),
+                .Background(if !leftActive { p.segActiveBg } else { colorTransparent() }),
+                .Border(width: if !leftActive { 1.0 } else { 0.0 }, color: p.segActiveBorder),
+                .Transition(ms: 100),
+            ],
+            key: keyPrefix + "-right",
+            onClick: .Some(onRight)) {
+            Text(
+                value: rightLabel,
+                styles: [
+                    .FontSize(12.0),
+                    .FontWeight(if !leftActive { .SemiBold } else { .Regular }),
+                    .Color(if !leftActive { p.textPrimary } else { p.textMuted }),
+                ])
+        }
+    }
+}
+
+func settingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Bool,
+    onToggle: GalleryAction,
+    p: DialogPalette,
+    key: String): Element<GalleryAction> {
+    return HStack(
+        gap: 14.0,
+        styles: [
+            .Align(.Center),
+            .PaddingXY(horizontal: 16.0, vertical: 13.0),
+        ]) {
+        VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+            Text(
+                value: title,
+                styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(p.textPrimary)])
+            Paragraph(
+                value: subtitle,
+                styles: [.FontSize(12.0), .LineHeight(1.38), .Color(p.textMuted)],
+                selectable: false)
+        }
+        ToggleSwitch(
+            checked: checked,
+            onToggle: onToggle,
+            activeColor: p.switchActive,
+            inactiveColor: p.switchInactive,
+            key: key)
+    }
+}
+
+func settingsLayoutOptionCard(
+    icon: LucideIcon,
+    title: String,
+    desc: String,
+    selected: Bool,
+    onClick: GalleryAction,
+    p: DialogPalette,
+    key: String): Element<GalleryAction> {
+    return View(
+        styles: [
+            .FlexDirection(.Column),
+            .Gap(7.0),
+            .FlexGrow(1.0),
+            .MinWidth(.Px(0.0)),
+            .Padding(16.0),
+            .CornerRadius(12.0),
+            .Background(if selected { p.cardSelectedBg } else { p.cardBg }),
+            .Border(
+                width: if selected { 1.5 } else { 1.0 },
+                color: if selected { p.cardSelectedBorder } else { p.border }),
+            .Transition(ms: 110),
+        ],
+        key: key,
+        onClick: .Some(onClick)) {
+        Icon(
+            name: icon,
+            size: 17.0,
+            color: if selected { p.iconActive } else { p.iconColor })
+        Text(
+            value: title,
+            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+        Paragraph(
+            value: desc,
+            styles: [.FontSize(12.0), .LineHeight(1.4), .Color(p.textMuted)],
+            selectable: false)
+    }
+}
+
+func settingsTabTitle(tab: DialogSettingsTab): String {
+    return match tab {
+        .General => "General",
+        .Appearance => "Appearance",
+        .Shortcuts => "Keyboard Shortcuts",
+        .Notifications => "Notifications",
+        .Models => "Models",
+        .Permissions => "Permissions",
+        .Environments => "Environments",
+    }
+}
+
+func settingsTabSubtitle(tab: DialogSettingsTab): String {
+    return match tab {
+        .General => "Configure your interface layout, chat input, application behavior, and workspace defaults.",
+        .Appearance => "Switch between light and dark dialog surfaces and customize gallery accent presets.",
+        .Shortcuts => "Review navigation and submission key bindings across native desktop platforms.",
+        .Notifications => "Control desktop alerts for long-running background builds and streaming responses.",
+        .Models => "Manage default local and cloud reasoning models for assistant workflows.",
+        .Permissions => "Inspect sandbox boundaries and tool approval defaults for autonomous actions.",
+        .Environments => "Configure local native toolchains and remote execution targets.",
+    }
+}
+
+func viewSettingsDialogSidebar(state: GalleryState, p: DialogPalette): Element<GalleryAction> {
+    let q = state.dlgSearch
+    let showGeneral = dialogQueryMatches(query: q, label: "General", keywords: "layout input sleep updates version")
+    let showAppearance = dialogQueryMatches(query: q, label: "Appearance", keywords: "theme light dark color")
+    let showShortcuts = dialogQueryMatches(query: q, label: "Keyboard Shortcuts", keywords: "keys enter escape")
+    let showNotifications = dialogQueryMatches(query: q, label: "Notifications", keywords: "alerts sound badge")
+    let showPrefs = showGeneral || showAppearance || showShortcuts || showNotifications
+
+    let showModels = dialogQueryMatches(query: q, label: "Models", keywords: "ai llm copilot ollama")
+    let showPerms = dialogQueryMatches(query: q, label: "Permissions", keywords: "sandbox approvals tools")
+    let showAgent = showModels || showPerms
+
+    let showEnvs = dialogQueryMatches(query: q, label: "Environments", keywords: "local remote toolchain")
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .FlexGrow(1.0),
+            .Height(.Percent(100.0)),
+            .PaddingEdges(Edges(top: 14.0, right: 12.0, bottom: 12.0, left: 12.0)),
+        ]) {
+        // Search box matching reference screenshot
+        HStack(
+            gap: 6.0,
+            styles: [
+                .Align(.Center),
+                .PaddingXY(horizontal: 10.0, vertical: 3.0),
+                .CornerRadius(9.0),
+                .Background(p.searchBg),
+                .FlexShrink(0.0),
+            ]) {
+            Icon(name: .Search, size: 14.0, color: p.iconColor)
+            TextArea(
+                value: state.dlgSearch,
+                placeholder: "Search settings",
+                onChange: makeDialogSearchChanged,
+                onSubmit: nil,
+                styles: [
+                    .FlexGrow(1.0),
+                    .MinHeight(.Px(26.0)),
+                    .PaddingXY(horizontal: 4.0, vertical: 4.0),
+                    .CornerRadius(6.0),
+                    .Background(colorTransparent()),
+                    .Border(width: 0.0, color: colorTransparent()),
+                    .Color(p.textPrimary),
+                    .FontSize(12.5),
+                ],
+                key: "dlg-search-input")
+        }
+
+        ScrollView(
+            styles: [.FlexGrow(1.0), .Gap(2.0), .PaddingEdges(Edges(top: 6.0, right: 0.0, bottom: 8.0, left: 0.0))],
+            key: "dlg-sidebar-scroll") {
+            if showPrefs {
+                settingsNavSection(title: "PREFERENCES", p: p)
+                if showGeneral {
+                    settingsNavItem(label: "General", icon: .Settings, tab: .General, active: state.dlgTab, p: p, key: "dlg-nav-general")
+                }
+                if showAppearance {
+                    settingsNavItem(label: "Appearance", icon: .Palette, tab: .Appearance, active: state.dlgTab, p: p, key: "dlg-nav-appearance")
+                }
+                if showShortcuts {
+                    settingsNavItem(label: "Keyboard Shortcuts", icon: .Type, tab: .Shortcuts, active: state.dlgTab, p: p, key: "dlg-nav-shortcuts")
+                }
+                if showNotifications {
+                    settingsNavItem(label: "Notifications", icon: .Radio, tab: .Notifications, active: state.dlgTab, p: p, key: "dlg-nav-notifications")
+                }
+            }
+            if showAgent {
+                settingsNavSection(title: "AGENT", p: p)
+                if showModels {
+                    settingsNavItem(label: "Models", icon: .Sparkles, tab: .Models, active: state.dlgTab, p: p, key: "dlg-nav-models")
+                }
+                if showPerms {
+                    settingsNavItem(label: "Permissions", icon: .SlidersHorizontal, tab: .Permissions, active: state.dlgTab, p: p, key: "dlg-nav-permissions")
+                }
+            }
+            if showEnvs {
+                settingsNavSection(title: "SYSTEM", p: p)
+                settingsNavItem(label: "Environments", icon: .Terminal, tab: .Environments, active: state.dlgTab, p: p, key: "dlg-nav-environments")
+            }
+            if !showPrefs && !showAgent && !showEnvs {
+                Text(
+                    value: "No matching settings",
+                    styles: [.FontSize(12.0), .Color(p.textMuted), .PaddingXY(horizontal: 10.0, vertical: 14.0)])
+            }
+        }
+
+        Divider(color: p.divider)
+        HStack(
+            gap: 10.0,
+            styles: [
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 10.0, right: 6.0, bottom: 2.0, left: 6.0)),
+                .FlexShrink(0.0),
+            ]) {
+            View(styles: [
+                .Width(.Px(28.0)),
+                .Height(.Px(28.0)),
+                .CornerRadius(14.0),
+                .Background(p.switchActive),
+                .Justify(.Center),
+                .Align(.Center),
+                .FlexShrink(0.0),
+            ]) {
+                Text(value: "J", styles: [.FontSize(12.5), .FontWeight(.Bold), .Color(colorRgb8(r: 255, g: 255, b: 255))])
+            }
+            VStack(gap: 1.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                Text(value: "Joyeer UI", styles: [.FontSize(12.5), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                Text(value: "Native GPU Dialog", styles: [.FontSize(11.0), .Color(p.textMuted)])
+            }
+        }
+    }
+}
+
+func viewSettingsDialogContent(state: GalleryState, p: DialogPalette): Element<GalleryAction> {
+    return VStack(
+        gap: 0.0,
+        styles: [.FlexGrow(1.0), .Height(.Percent(100.0))]) {
+        // Header with title, subtitle, and top-right close button
+        HStack(
+            gap: 12.0,
+            styles: [
+                .Align(.Start),
+                .PaddingEdges(Edges(top: 22.0, right: 20.0, bottom: 14.0, left: 28.0)),
+                .FlexShrink(0.0),
+            ]) {
+            VStack(gap: 4.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                Text(
+                    value: settingsTabTitle(tab: state.dlgTab),
+                    styles: [.FontSize(20.0), .FontWeight(.Bold), .Color(p.textPrimary)])
+                Paragraph(
+                    value: settingsTabSubtitle(tab: state.dlgTab),
+                    styles: [.FontSize(13.0), .LineHeight(1.4), .Color(p.textMuted)],
+                    selectable: false)
+            }
+            View(
+                styles: [
+                    .Width(.Px(28.0)),
+                    .Height(.Px(28.0)),
+                    .CornerRadius(7.0),
+                    .Justify(.Center),
+                    .Align(.Center),
+                    .FlexShrink(0.0),
+                    .Transition(ms: 100),
+                    .Hover([.Background(p.navHoverBg)]),
+                ],
+                key: "dlg-close-btn",
+                onClick: .Some(.CloseDialog)) {
+                Icon(name: .X, size: 15.0, color: p.iconColor)
+            }
+        }
+
+        ScrollView(
+            styles: [
+                .FlexGrow(1.0),
+                .Gap(18.0),
+                .PaddingEdges(Edges(top: 4.0, right: 28.0, bottom: 24.0, left: 28.0)),
+            ],
+            key: "dlg-content-scroll") {
+            if state.dlgTab == .General {
+                // Interface Layout option cards
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Interface Layout",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    HStack(gap: 12.0) {
+                        settingsLayoutOptionCard(
+                            icon: .FileText,
+                            title: "Knowledge Work",
+                            desc: "Simplified interface for research, writing, and everyday tasks.",
+                            selected: !state.dlgSoftwareLayout,
+                            onClick: .SetDialogSoftwareLayout(false),
+                            p: p,
+                            key: "dlg-layout-knowledge")
+                        settingsLayoutOptionCard(
+                            icon: .Code,
+                            title: "Software Engineering",
+                            desc: "Full interface for coding, developer tools, and managing agents.",
+                            selected: state.dlgSoftwareLayout,
+                            onClick: .SetDialogSoftwareLayout(true),
+                            p: p,
+                            key: "dlg-layout-software")
+                    }
+                }
+
+                // Input Box grouped card
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Input Box",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    VStack(
+                        gap: 0.0,
+                        styles: [
+                            .CornerRadius(12.0),
+                            .Background(p.cardBg),
+                            .Border(width: 1.0, color: p.border),
+                        ]) {
+                        HStack(gap: 14.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 13.0)]) {
+                            VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                                Text(value: "Queued messages", styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(p.textPrimary)])
+                                Text(value: "Configure when follow-up messages are sent.", styles: [.FontSize(12.0), .Color(p.textMuted)])
+                            }
+                            settingsSegmentedPair(
+                                leftLabel: "Queue",
+                                rightLabel: "Send Immediately",
+                                leftActive: state.dlgQueueMessages,
+                                onLeft: .SetDialogQueueMessages(true),
+                                onRight: .SetDialogQueueMessages(false),
+                                p: p,
+                                keyPrefix: "dlg-seg-queue")
+                        }
+                        Divider(color: p.divider)
+                        HStack(gap: 14.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 13.0)]) {
+                            VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                                Text(value: "Send message", styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(p.textPrimary)])
+                                Text(value: "Choose which key sends a message in the chat composer.", styles: [.FontSize(12.0), .Color(p.textMuted)])
+                            }
+                            settingsSegmentedPair(
+                                leftLabel: "Enter",
+                                rightLabel: "Ctrl+Enter",
+                                leftActive: state.dlgEnterToSend,
+                                onLeft: .SetDialogEnterToSend(true),
+                                onRight: .SetDialogEnterToSend(false),
+                                p: p,
+                                keyPrefix: "dlg-seg-send")
+                        }
+                    }
+                }
+
+                // Application grouped toggles card
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Application",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    VStack(
+                        gap: 0.0,
+                        styles: [
+                            .CornerRadius(12.0),
+                            .Background(p.cardBg),
+                            .Border(width: 1.0, color: p.border),
+                        ]) {
+                        settingsToggleRow(
+                            title: "Prevent sleep",
+                            subtitle: "Prevent the computer from sleeping while the app is running.",
+                            checked: state.dlgPreventSleep,
+                            onToggle: .ToggleDialogPreventSleep,
+                            p: p,
+                            key: "dlg-sw-sleep")
+                        Divider(color: p.divider)
+                        settingsToggleRow(
+                            title: "Keep in menu bar",
+                            subtitle: "Keep the app accessible from the menu bar and running in the background when all windows are closed.",
+                            checked: state.dlgKeepInMenuBar,
+                            onToggle: .ToggleDialogKeepInMenuBar,
+                            p: p,
+                            key: "dlg-sw-menubar")
+                        Divider(color: p.divider)
+                        settingsToggleRow(
+                            title: "Automatic check for updates",
+                            subtitle: "Automatically prompt you to restart the app when a new update is available.",
+                            checked: state.dlgAutoUpdates,
+                            onToggle: .ToggleDialogAutoUpdates,
+                            p: p,
+                            key: "dlg-sw-updates")
+                    }
+                }
+
+                // Version card
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Version",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    HStack(
+                        gap: 12.0,
+                        styles: [
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 16.0, vertical: 13.0),
+                            .CornerRadius(12.0),
+                            .Background(p.cardBg),
+                            .Border(width: 1.0, color: p.border),
+                        ]) {
+                        Text(value: "App version", styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(p.textPrimary)])
+                        Spacer()
+                        Text(value: "2.43.1", styles: [.FontFamily(.Mono), .FontSize(12.5), .Color(p.textMuted)])
+                    }
+                }
+            } else if state.dlgTab == .Appearance {
+                VStack(gap: 10.0) {
+                    Text(value: "Dialog Surface Mode", styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    HStack(gap: 12.0) {
+                        settingsLayoutOptionCard(
+                            icon: .Sun,
+                            title: "Light Surface",
+                            desc: "Clean bright macOS / Copilot-style settings sheet with soft gray sidebar.",
+                            selected: state.dlgLightSurface,
+                            onClick: .SetDialogLightSurface(true),
+                            p: p,
+                            key: "dlg-surface-light")
+                        settingsLayoutOptionCard(
+                            icon: .Moon,
+                            title: "Match App Theme",
+                            desc: "Inherits the active UI Gallery dark palette (Slate, Indigo, or Warm Graphite).",
+                            selected: !state.dlgLightSurface,
+                            onClick: .SetDialogLightSurface(false),
+                            p: p,
+                            key: "dlg-surface-dark")
+                    }
+                }
+                VStack(gap: 10.0) {
+                    Text(value: "Gallery Theme Preset", styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    HStack(gap: 10.0) {
+                        Button(label: "Slate Dark", onClick: .SelectTheme(.SlateDark), styles: [.Background(if state.theme == .SlateDark { p.switchActive } else { p.switchInactive })])
+                        Button(label: "Midnight Indigo", onClick: .SelectTheme(.MidnightIndigo), styles: [.Background(if state.theme == .MidnightIndigo { p.switchActive } else { p.switchInactive })])
+                        Button(label: "Warm Graphite", onClick: .SelectTheme(.WarmGraphite), styles: [.Background(if state.theme == .WarmGraphite { p.switchActive } else { p.switchInactive })])
+                    }
+                }
+            } else if state.dlgTab == .Shortcuts {
+                VStack(
+                    gap: 0.0,
+                    styles: [.CornerRadius(12.0), .Background(p.cardBg), .Border(width: 1.0, color: p.border)]) {
+                    HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                        Text(value: "Dismiss active modal dialog", styles: [.FontSize(13.0), .Color(p.textPrimary)])
+                        Spacer()
+                        Text(value: "Esc", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(p.textMuted)])
+                    }
+                    Divider(color: p.divider)
+                    HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                        Text(value: "Send message in composer", styles: [.FontSize(13.0), .Color(p.textPrimary)])
+                        Spacer()
+                        Text(value: if state.dlgEnterToSend { "Enter" } else { "Ctrl+Enter" }, styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(p.textMuted)])
+                    }
+                    Divider(color: p.divider)
+                    HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                        Text(value: "Copy / Paste / Select All", styles: [.FontSize(13.0), .Color(p.textPrimary)])
+                        Spacer()
+                        Text(value: "Ctrl/Cmd + C / V / A", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(p.textMuted)])
+                    }
+                }
+            } else {
+                VStack(
+                    gap: 10.0,
+                    styles: [
+                        .Padding(16.0),
+                        .CornerRadius(12.0),
+                        .Background(p.cardBg),
+                        .Border(width: 1.0, color: p.border),
+                    ]) {
+                    Text(
+                        value: settingsTabTitle(tab: state.dlgTab) + " Configuration",
+                        styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                    Paragraph(
+                        value: "This section demonstrates independent left-sidebar navigation inside UI.SplitDialog. Clicking outside on the dimmed backdrop, pressing Esc, or clicking the top-right close icon dismisses the modal cleanly.",
+                        styles: [.FontSize(12.5), .LineHeight(1.48), .Color(p.textMuted)],
+                        selectable: false)
+                }
+            }
+        }
+    }
+}
+
+func viewGalleryModalOverlay(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
+    if state.dlgOpenMode == .SettingsSplit {
+        let p = if state.dlgLightSurface { lightDialogPalette() } else { themedDialogPalette(tc: tc) }
+        return SplitDialog(
+            sidebar: viewSettingsDialogSidebar(state: state, p: p),
+            content: viewSettingsDialogContent(state: state, p: p),
+            onDismiss: .Some(.CloseDialog),
+            sidebarWidth: 224.0,
+            width: .Percent(82.0),
+            maxWidth: .Px(900.0),
+            height: .Percent(84.0),
+            maxHeight: .Px(660.0),
+            cornerRadius: 16.0,
+            backdropColor: p.backdrop,
+            sidebarBackground: p.sidebarBg,
+            contentBackground: p.contentBg,
+            borderColor: p.border,
+            dividerColor: p.divider,
+            shadowColor: p.shadow,
+            key: "gallery-settings-dialog")
+    }
+    return Dialog(
+        onDismiss: .Some(.CloseDialog),
+        width: .Px(440.0),
+        maxWidth: .Percent(90.0),
+        background: tc.surfaceBg,
+        borderColor: tc.border,
+        key: "gallery-confirm-dialog") {
+        VStack(gap: 14.0, styles: [.Padding(22.0)]) {
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                Text(value: "Reset Preferences?", styles: [.FontSize(17.0), .FontWeight(.Bold), .Color(tc.textPrimary)])
+                Spacer()
+                View(
+                    styles: [.Width(.Px(26.0)), .Height(.Px(26.0)), .CornerRadius(6.0), .Justify(.Center), .Align(.Center), .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 18))])],
+                    onClick: .Some(.CloseDialog)) {
+                    Icon(name: .X, size: 15.0, color: tc.textMuted)
+                }
+            }
+            Paragraph(
+                value: "UI.Dialog centers a compact elevated panel over a dimmed modal barrier. Background controls, splitters, and scroll views stay isolated until dismissed.",
+                styles: [.FontSize(13.0), .LineHeight(1.45), .Color(tc.textSecondary)],
+                selectable: false)
+            HStack(gap: 10.0, styles: [.Justify(.End)]) {
+                Button(
+                    label: "Cancel",
+                    onClick: .CloseDialog,
+                    styles: [.Background(colorRgb8(r: 45, g: 55, b: 72)), .Hover([.Background(colorRgb8(r: 60, g: 72, b: 92))])])
+                Button(
+                    label: "Confirm",
+                    onClick: .CloseDialog,
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])])
+            }
+        }
+    }
+}
+
+func viewDialogsPage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
+    let layoutLabel = if state.dlgSoftwareLayout { "Software Engineering" } else { "Knowledge Work" }
+    let queueLabel = if state.dlgQueueMessages { "Queue" } else { "Send Immediately" }
+    let sendLabel = if state.dlgEnterToSend { "Enter" } else { "Ctrl+Enter" }
+
+    return VStack(gap: 16.0) {
+        pageHeader(
+            title: "Dialogs & Split Settings Modal",
+            subtitle: "First-class Modal backdrop isolation, centered Dialog panels, left/right SplitDialog sheets, and pill ToggleSwitch controls.",
+            apiTag: "UI.SplitDialog · UI.Dialog · UI.ToggleSwitch",
+            tc: tc)
+
+        Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            Text(value: "Launch Interactive Modals", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            Paragraph(
+                value: "Click below to open a left/right split Settings dialog over the entire window. Test sidebar search filtering, tab switching, option cards, segmented controls, ToggleSwitch toggles, Esc dismissal, and click-outside backdrop dismissal.",
+                styles: [.FontSize(13.0), .LineHeight(1.45), .Color(tc.textSecondary)])
+            HStack(gap: 10.0) {
+                Button(
+                    label: "Open Settings SplitDialog (Light)",
+                    onClick: .OpenSettingsDialog(lightSurface: true),
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])],
+                    key: "btn-open-split-light")
+                Button(
+                    label: "Open Settings SplitDialog (Dark Theme)",
+                    onClick: .OpenSettingsDialog(lightSurface: false),
+                    styles: [.Background(colorRgb8(r: 42, g: 52, b: 72)), .Hover([.Background(colorRgb8(r: 56, g: 68, b: 92))])],
+                    key: "btn-open-split-dark")
+                Button(
+                    label: "Open Compact Dialog",
+                    onClick: .OpenConfirmDialog,
+                    styles: [.Background(colorRgb8(r: 42, g: 52, b: 72)), .Hover([.Background(colorRgb8(r: 56, g: 68, b: 92))])],
+                    key: "btn-open-confirm")
+            }
+        }
+
+        Card(gap: 12.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                Text(value: "Live Dialog State & ToggleSwitch Preview", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                Spacer()
+                Badge(label: layoutLabel, background: colorRgba8(r: 56, g: 189, b: 248, a: 32), color: colorRgb8(r: 125, g: 211, b: 252))
+            }
+            HStack(gap: 16.0, styles: [.Align(.Center)]) {
+                Text(value: "Queued: \(queueLabel) · Send: \(sendLabel)", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textSecondary)])
+            }
+            Divider(color: tc.border)
+            HStack(gap: 12.0, styles: [.Align(.Center)]) {
+                VStack(gap: 2.0, styles: [.FlexGrow(1.0)]) {
+                    Text(value: "Prevent sleep", styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(tc.textPrimary)])
+                    Text(value: "Bound directly to the same state as the Settings SplitDialog.", styles: [.FontSize(12.0), .Color(tc.textMuted)])
+                }
+                ToggleSwitch(checked: state.dlgPreventSleep, onToggle: .ToggleDialogPreventSleep, activeColor: tc.accent)
+            }
+            Divider(color: tc.border)
+            HStack(gap: 12.0, styles: [.Align(.Center)]) {
+                VStack(gap: 2.0, styles: [.FlexGrow(1.0)]) {
+                    Text(value: "Automatic check for updates", styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(tc.textPrimary)])
+                    Text(value: "Click here or inside the modal to verify synchronized TEA state.", styles: [.FontSize(12.0), .Color(tc.textMuted)])
+                }
+                ToggleSwitch(checked: state.dlgAutoUpdates, onToggle: .ToggleDialogAutoUpdates, activeColor: tc.accent)
+            }
+        }
+
+        codeSnippetCard(
+            code: "SplitDialog(\n    sidebar: viewSettingsSidebar(state: state),\n    content: viewSettingsDetail(state: state),\n    onDismiss: .Some(.CloseDialog),\n    sidebarWidth: 224.0,\n    cornerRadius: 16.0)",
+            tc: tc)
+    }
+}

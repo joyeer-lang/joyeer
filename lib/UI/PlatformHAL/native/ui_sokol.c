@@ -831,13 +831,40 @@ void joyeer_ui_internal_renderer_window_detach(JoyeerUiWindow* win) {
     win->renderer.height = 0;
 }
 
+static bool validate_draw_batches(
+    const uint8_t* batches, int64_t batch_count,
+    int64_t shadow_count, int64_t quad_count,
+    int64_t mono_count, int64_t poly_count) {
+    for (int64_t i = 0; i < batch_count; ++i) {
+        uint32_t kind = 0, start = 0, count = 0;
+        const uint8_t* p = batches + (size_t)i * JOYEER_UI_DRAW_BATCH_BYTES;
+        memcpy(&kind, p, 4);
+        memcpy(&start, p + 4, 4);
+        memcpy(&count, p + 8, 4);
+        if (count == 0u) return false;
+        int64_t limit = 0;
+        size_t stride = 0;
+        switch (kind) {
+            case JOYEER_UI_BATCH_SHADOW: limit = shadow_count; stride = JOYEER_UI_SHADOW_BYTES; break;
+            case JOYEER_UI_BATCH_QUAD:   limit = quad_count;   stride = JOYEER_UI_QUAD_BYTES; break;
+            case JOYEER_UI_BATCH_MONO:   limit = mono_count;   stride = JOYEER_UI_MONO_SPRITE_BYTES; break;
+            case JOYEER_UI_BATCH_POLY:   limit = poly_count;   stride = JOYEER_UI_POLY_SPRITE_BYTES; break;
+            default: return false;
+        }
+        if ((int64_t)start + (int64_t)count > limit) return false;
+        if ((size_t)start > ((size_t)INT32_MAX) / stride) return false;
+    }
+    return true;
+}
+
 int32_t joyeer_ui_internal_renderer_submit(
     JoyeerUiWindow* win,
     float clear_r, float clear_g, float clear_b, float clear_a,
     const uint8_t* quads, int64_t quad_count,
     const uint8_t* shadows, int64_t shadow_count,
     const uint8_t* mono_sprites, int64_t mono_count,
-    const uint8_t* poly_sprites, int64_t poly_count) {
+    const uint8_t* poly_sprites, int64_t poly_count,
+    const uint8_t* batches, int64_t batch_count) {
     if (!g_sg.initialized || !win || !win->swapchain) {
         return JOYEER_UI_ERR_PLATFORM;
     }
@@ -845,6 +872,10 @@ int32_t joyeer_ui_internal_renderer_submit(
         return JOYEER_UI_ERR_INVALID_ARGUMENT;
     }
     if (poly_count > 0 && (!g_sg.atlases[1].active || g_sg.atlases[1].format != JOYEER_UI_ATLAS_FORMAT_BGRA8)) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (batch_count > 0 && !validate_draw_batches(
+            batches, batch_count, shadow_count, quad_count, mono_count, poly_count)) {
         return JOYEER_UI_ERR_INVALID_ARGUMENT;
     }
     // Minimized window has 0x0 client size: succeed without drawing.
@@ -951,52 +982,106 @@ int32_t joyeer_ui_internal_renderer_submit(
 
     sg_begin_pass(&pass);
 
-    if (shadow_count > 0) {
-        sg_bindings bind;
-        memset(&bind, 0, sizeof(bind));
-        bind.vertex_buffers[0] = g_sg.unit_quad_buf;
-        bind.vertex_buffers[1] = g_sg.shadow_inst_buf;
-        sg_apply_pipeline(g_sg.shadow_pip);
-        sg_apply_bindings(&bind);
-        sg_apply_uniforms(0, &vp_range);
-        sg_draw(0, 4, (int)shadow_count);
-    }
+    if (batch_count > 0 && batches != NULL) {
+        uint32_t prev_kind = 0xFFFFFFFFu;
+        for (int64_t i = 0; i < batch_count; ++i) {
+            uint32_t kind = 0, start = 0, count = 0;
+            const uint8_t* p = batches + (size_t)i * JOYEER_UI_DRAW_BATCH_BYTES;
+            memcpy(&kind, p, 4);
+            memcpy(&start, p + 4, 4);
+            memcpy(&count, p + 8, 4);
 
-    if (quad_count > 0) {
-        sg_bindings bind;
-        memset(&bind, 0, sizeof(bind));
-        bind.vertex_buffers[0] = g_sg.unit_quad_buf;
-        bind.vertex_buffers[1] = g_sg.quad_inst_buf;
-        sg_apply_pipeline(g_sg.quad_pip);
-        sg_apply_bindings(&bind);
-        sg_apply_uniforms(0, &vp_range);
-        sg_draw(0, 4, (int)quad_count);
-    }
+            sg_bindings bind;
+            memset(&bind, 0, sizeof(bind));
+            bind.vertex_buffers[0] = g_sg.unit_quad_buf;
+            if (kind == JOYEER_UI_BATCH_SHADOW) {
+                if (prev_kind != kind) {
+                    sg_apply_pipeline(g_sg.shadow_pip);
+                    sg_apply_uniforms(0, &vp_range);
+                    prev_kind = kind;
+                }
+                bind.vertex_buffers[1] = g_sg.shadow_inst_buf;
+                bind.vertex_buffer_offsets[1] = (int)((size_t)start * JOYEER_UI_SHADOW_BYTES);
+            } else if (kind == JOYEER_UI_BATCH_QUAD) {
+                if (prev_kind != kind) {
+                    sg_apply_pipeline(g_sg.quad_pip);
+                    sg_apply_uniforms(0, &vp_range);
+                    prev_kind = kind;
+                }
+                bind.vertex_buffers[1] = g_sg.quad_inst_buf;
+                bind.vertex_buffer_offsets[1] = (int)((size_t)start * JOYEER_UI_QUAD_BYTES);
+            } else if (kind == JOYEER_UI_BATCH_MONO) {
+                if (prev_kind != kind) {
+                    sg_apply_pipeline(g_sg.mono_pip);
+                    sg_apply_uniforms(0, &vp_range);
+                    prev_kind = kind;
+                }
+                bind.vertex_buffers[1] = g_sg.mono_inst_buf;
+                bind.vertex_buffer_offsets[1] = (int)((size_t)start * JOYEER_UI_MONO_SPRITE_BYTES);
+                bind.views[0] = g_sg.atlases[0].view;
+                bind.samplers[0] = g_sg.atlas_smp;
+            } else {
+                if (prev_kind != kind) {
+                    sg_apply_pipeline(g_sg.poly_pip);
+                    sg_apply_uniforms(0, &vp_range);
+                    prev_kind = kind;
+                }
+                bind.vertex_buffers[1] = g_sg.poly_inst_buf;
+                bind.vertex_buffer_offsets[1] = (int)((size_t)start * JOYEER_UI_POLY_SPRITE_BYTES);
+                bind.views[0] = g_sg.atlases[1].view;
+                bind.samplers[0] = g_sg.atlas_smp;
+            }
+            sg_apply_bindings(&bind);
+            sg_draw(0, 4, (int)count);
+        }
+    } else {
+        if (shadow_count > 0) {
+            sg_bindings bind;
+            memset(&bind, 0, sizeof(bind));
+            bind.vertex_buffers[0] = g_sg.unit_quad_buf;
+            bind.vertex_buffers[1] = g_sg.shadow_inst_buf;
+            sg_apply_pipeline(g_sg.shadow_pip);
+            sg_apply_bindings(&bind);
+            sg_apply_uniforms(0, &vp_range);
+            sg_draw(0, 4, (int)shadow_count);
+        }
 
-    if (mono_count > 0) {
-        sg_bindings bind;
-        memset(&bind, 0, sizeof(bind));
-        bind.vertex_buffers[0] = g_sg.unit_quad_buf;
-        bind.vertex_buffers[1] = g_sg.mono_inst_buf;
-        bind.views[0] = g_sg.atlases[0].view;
-        bind.samplers[0] = g_sg.atlas_smp;
-        sg_apply_pipeline(g_sg.mono_pip);
-        sg_apply_bindings(&bind);
-        sg_apply_uniforms(0, &vp_range);
-        sg_draw(0, 4, (int)mono_count);
-    }
+        if (quad_count > 0) {
+            sg_bindings bind;
+            memset(&bind, 0, sizeof(bind));
+            bind.vertex_buffers[0] = g_sg.unit_quad_buf;
+            bind.vertex_buffers[1] = g_sg.quad_inst_buf;
+            sg_apply_pipeline(g_sg.quad_pip);
+            sg_apply_bindings(&bind);
+            sg_apply_uniforms(0, &vp_range);
+            sg_draw(0, 4, (int)quad_count);
+        }
 
-    if (poly_count > 0) {
-        sg_bindings bind;
-        memset(&bind, 0, sizeof(bind));
-        bind.vertex_buffers[0] = g_sg.unit_quad_buf;
-        bind.vertex_buffers[1] = g_sg.poly_inst_buf;
-        bind.views[0] = g_sg.atlases[1].view;
-        bind.samplers[0] = g_sg.atlas_smp;
-        sg_apply_pipeline(g_sg.poly_pip);
-        sg_apply_bindings(&bind);
-        sg_apply_uniforms(0, &vp_range);
-        sg_draw(0, 4, (int)poly_count);
+        if (mono_count > 0) {
+            sg_bindings bind;
+            memset(&bind, 0, sizeof(bind));
+            bind.vertex_buffers[0] = g_sg.unit_quad_buf;
+            bind.vertex_buffers[1] = g_sg.mono_inst_buf;
+            bind.views[0] = g_sg.atlases[0].view;
+            bind.samplers[0] = g_sg.atlas_smp;
+            sg_apply_pipeline(g_sg.mono_pip);
+            sg_apply_bindings(&bind);
+            sg_apply_uniforms(0, &vp_range);
+            sg_draw(0, 4, (int)mono_count);
+        }
+
+        if (poly_count > 0) {
+            sg_bindings bind;
+            memset(&bind, 0, sizeof(bind));
+            bind.vertex_buffers[0] = g_sg.unit_quad_buf;
+            bind.vertex_buffers[1] = g_sg.poly_inst_buf;
+            bind.views[0] = g_sg.atlases[1].view;
+            bind.samplers[0] = g_sg.atlas_smp;
+            sg_apply_pipeline(g_sg.poly_pip);
+            sg_apply_bindings(&bind);
+            sg_apply_uniforms(0, &vp_range);
+            sg_draw(0, 4, (int)poly_count);
+        }
     }
 
     sg_end_pass();

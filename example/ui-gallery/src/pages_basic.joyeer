@@ -147,7 +147,12 @@ func viewHomePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> 
                 tag: "Icons",
                 target: .FontIcons,
                 tc: tc)
-            View(styles: [.FlexGrow(1.0)])
+            galleryTile(
+                title: "Dialogs & Split Settings",
+                desc: "Left/right SplitDialog sheets, compact Dialogs, backdrop isolation, and ToggleSwitch rows.",
+                tag: "Overlays",
+                target: .Dialogs,
+                tc: tc)
             View(styles: [.FlexGrow(1.0)])
         }
     }

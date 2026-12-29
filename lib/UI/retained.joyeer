@@ -44,6 +44,7 @@ public struct RetainedNode {
     public let isScrollView: Bool
     public let isResizeHandle: Bool
     public let resizeFromEnd: Bool
+    public let isModal: Bool
     public let actionIndex: Int
     public let changeHandlerIndex: Int
     public let submitActionIndex: Int
@@ -81,6 +82,7 @@ public struct RetainedTree {
     public var rootIdx: Int
     public var hoveredNode: Int
     public var focusedNode: Int
+    public var topmostModalNode: Int
 
     public func nodeCount(): Int {
         return self.nodes.count
@@ -105,7 +107,8 @@ public func newRetainedTree(): RetainedTree {
         ephemeral: [:],
         rootIdx: -1,
         hoveredNode: -1,
-        focusedNode: -1)
+        focusedNode: -1,
+        topmostModalNode: -1)
 }
 
 func childIdentity(parentPath: String, key: String?, index: Int): String {
@@ -214,6 +217,7 @@ func reconcileElement<A: Copyable>(
     var isScrollView = false
     var isResizeHandle = false
     var resizeFromEnd = false
+    var isModal = false
     var actionIdx: Int = -1
     var changeIdx: Int = -1
     var submitIdx: Int = -1
@@ -303,6 +307,16 @@ func reconcileElement<A: Copyable>(
                 .None => {},
             }
         },
+        .Modal(onDismiss: dismissOpt) => {
+            isModal = true
+            match dismissOpt {
+                .Some(act) => {
+                    actionIdx = actions.count
+                    &actions.append(element: act)
+                },
+                .None => {},
+            }
+        },
     }
 
     if actionIdx < 0 {
@@ -357,6 +371,7 @@ func reconcileElement<A: Copyable>(
         isScrollView: isScrollView,
         isResizeHandle: isResizeHandle,
         resizeFromEnd: resizeFromEnd,
+        isModal: isModal,
         actionIndex: actionIdx,
         changeHandlerIndex: changeIdx,
         submitActionIndex: submitIdx,
@@ -378,6 +393,9 @@ func reconcileElement<A: Copyable>(
 
     if nextEph.focused {
         &tree.focusedNode = nodeIdx
+    }
+    if isModal {
+        &tree.topmostModalNode = nodeIdx
     }
 
     if parentIdx >= 0 {
@@ -440,6 +458,7 @@ public func reconcileFull<A: Copyable>(
     &tree.layoutTree.clear()
     &tree.hoveredNode = -1
     &tree.focusedNode = -1
+    &tree.topmostModalNode = -1
     &actions = []
     &changeHandlers = []
     &dragHandlers = []
@@ -1001,6 +1020,9 @@ func hitTestNode(
     let selfAction = tree.nodes[nodeIdx].actionIndex
 
     // Walk children in reverse paint order via intrusive prevSibling links (zero allocations).
+    // A Modal backdrop captures clicks only outside its children; clicks inside a dialog panel
+    // must never bubble up to the backdrop's onDismiss action.
+    let nodeIsModal = tree.nodes[nodeIdx].isModal
     var c = tree.nodes[nodeIdx].lastChild
     while c >= 0 {
         let hit = hitTestNode(
@@ -1010,7 +1032,7 @@ func hitTestNode(
             y: y,
             ancestorScroll: nextScroll)
         if hit.nodeIndex >= 0 {
-            if hit.actionIndex < 0 && selfAction >= 0 {
+            if hit.actionIndex < 0 && selfAction >= 0 && !nodeIsModal {
                 return HitResult(
                     nodeIndex: hit.nodeIndex,
                     actionIndex: selfAction,
@@ -1030,14 +1052,30 @@ func hitTestNode(
     return emptyHitResult()
 }
 
+func isDescendantOrSelf(tree: RetainedTree, nodeIdx: Int, ancestorIdx: Int): Bool {
+    var cur = nodeIdx
+    while cur >= 0 && cur < tree.nodes.count {
+        if cur == ancestorIdx { return true }
+        cur = tree.nodes[cur].parentIdx
+    }
+    return false
+}
+
 // Performs reverse-paint-order clipped hit testing against `tree`.
+// When a Modal overlay is present, hit testing is isolated to the topmost modal subtree.
 public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
     if tree.rootIdx < 0 { return emptyHitResult() }
+    let hitRoot = if tree.topmostModalNode >= 0 && tree.topmostModalNode < tree.nodes.count {
+        tree.topmostModalNode
+    } else {
+        tree.rootIdx
+    }
     // Give ResizeHandle splitters a generous ±4px grab zone centered on the 1px line
     // so adjacent pane boxes never steal pointer hits from the splitter.
     var i = tree.nodes.count - 1
     while i >= 0 {
-        if tree.nodes[i].isResizeHandle {
+        if tree.nodes[i].isResizeHandle &&
+            (tree.topmostModalNode < 0 || isDescendantOrSelf(tree: tree, nodeIdx: i, ancestorIdx: hitRoot)) {
             let clip = tree.nodes[i].clipRect
             if pointInClip(clip: clip, x: x, y: y) {
                 let r = tree.nodes[i].paintRect
@@ -1053,7 +1091,7 @@ public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
         }
         i -= 1
     }
-    return hitTestNode(tree: tree, nodeIdx: tree.rootIdx, x: x, y: y, ancestorScroll: -1)
+    return hitTestNode(tree: tree, nodeIdx: hitRoot, x: x, y: y, ancestorScroll: -1)
 }
 
 // Updates hovered flags on nodes along the hit chain without firing application Actions.

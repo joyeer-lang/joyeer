@@ -8,6 +8,7 @@ enum GalleryPage {
     Typography,
     FontIcons,
     Surfaces,
+    Dialogs,
     Flexbox,
     ScrollLists,
     AsyncFiles,
@@ -15,6 +16,26 @@ enum GalleryPage {
 }
 
 extension GalleryPage: Equatable {}
+
+enum DialogOpenMode {
+    Closed,
+    SettingsSplit,
+    Confirm,
+}
+
+extension DialogOpenMode: Equatable {}
+
+enum DialogSettingsTab {
+    General,
+    Appearance,
+    Shortcuts,
+    Notifications,
+    Models,
+    Permissions,
+    Environments,
+}
+
+extension DialogSettingsTab: Equatable {}
 
 enum ThemePreset {
     SlateDark,
@@ -81,6 +102,17 @@ struct GalleryState {
     var iconQuery: String
     var iconSize: Float
     var selectedIconIndex: Int
+    // Dialogs & Split Settings modal page
+    var dlgOpenMode: DialogOpenMode
+    var dlgLightSurface: Bool
+    var dlgTab: DialogSettingsTab
+    var dlgSearch: String
+    var dlgSoftwareLayout: Bool
+    var dlgQueueMessages: Bool
+    var dlgEnterToSend: Bool
+    var dlgPreventSleep: Bool
+    var dlgKeepInMenuBar: Bool
+    var dlgAutoUpdates: Bool
 }
 
 enum GalleryAction {
@@ -127,6 +159,19 @@ enum GalleryAction {
     IconSearchChanged(String),
     SetIconSize(Float),
     SelectLucideIcon(Int),
+    // Dialogs & Modals
+    OpenSettingsDialog(lightSurface: Bool),
+    OpenConfirmDialog,
+    CloseDialog,
+    SetDialogLightSurface(Bool),
+    SelectDialogTab(DialogSettingsTab),
+    DialogSearchChanged(String),
+    SetDialogSoftwareLayout(Bool),
+    SetDialogQueueMessages(Bool),
+    SetDialogEnterToSend(Bool),
+    ToggleDialogPreventSleep,
+    ToggleDialogKeepInMenuBar,
+    ToggleDialogAutoUpdates,
 }
 
 func makeDraftChanged(value: String): GalleryAction {
@@ -242,7 +287,17 @@ func initialGalleryState(): GalleryState {
         lucideIcons: icons,
         iconQuery: "",
         iconSize: 24.0,
-        selectedIconIndex: defaultIconIdx)
+        selectedIconIndex: defaultIconIdx,
+        dlgOpenMode: .Closed,
+        dlgLightSurface: true,
+        dlgTab: .General,
+        dlgSearch: "",
+        dlgSoftwareLayout: true,
+        dlgQueueMessages: true,
+        dlgEnterToSend: true,
+        dlgPreventSleep: false,
+        dlgKeepInMenuBar: false,
+        dlgAutoUpdates: true)
 }
 
 // Reusable WinUI-Gallery-style page header.

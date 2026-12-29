@@ -138,6 +138,21 @@ func update(
         .IconSearchChanged(next) => { &state.iconQuery = next },
         .SetIconSize(sz) => { &state.iconSize = sz },
         .SelectLucideIcon(idx) => { &state.selectedIconIndex = idx },
+        .OpenSettingsDialog(lightSurface: isLight) => {
+            &state.dlgLightSurface = isLight
+            &state.dlgOpenMode = .SettingsSplit
+        },
+        .OpenConfirmDialog => { &state.dlgOpenMode = .Confirm },
+        .CloseDialog => { &state.dlgOpenMode = .Closed },
+        .SetDialogLightSurface(isLight) => { &state.dlgLightSurface = isLight },
+        .SelectDialogTab(tab) => { &state.dlgTab = tab },
+        .DialogSearchChanged(q) => { &state.dlgSearch = q },
+        .SetDialogSoftwareLayout(sw) => { &state.dlgSoftwareLayout = sw },
+        .SetDialogQueueMessages(q) => { &state.dlgQueueMessages = q },
+        .SetDialogEnterToSend(ent) => { &state.dlgEnterToSend = ent },
+        .ToggleDialogPreventSleep => { &state.dlgPreventSleep = !state.dlgPreventSleep },
+        .ToggleDialogKeepInMenuBar => { &state.dlgKeepInMenuBar = !state.dlgKeepInMenuBar },
+        .ToggleDialogAutoUpdates => { &state.dlgAutoUpdates = !state.dlgAutoUpdates },
     }
     return commandNone()
 }
@@ -183,6 +198,7 @@ func pageTitle(page: GalleryPage): String {
         .Typography => "Typography & RichText",
         .FontIcons => "FontIcon — Lucide Icons",
         .Surfaces => "Surfaces & Shadows",
+        .Dialogs => "Dialogs & Split Settings",
         .Flexbox => "Flexbox Layout",
         .ScrollLists => "ScrollView & Todo",
         .AsyncFiles => "Async File Viewer",
@@ -238,6 +254,8 @@ func viewSidebar(state: GalleryState, tc: ThemeColors, tb: TitlebarInsets): Elem
                 navSectionHeader(title: "TYPOGRAPHY & GPU", tc: tc)
                 navItem(label: "Typography & RichText", page: .Typography, active: state.page, tc: tc)
                 navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
+                navSectionHeader(title: "OVERLAYS & DIALOGS", tc: tc)
+                navItem(label: "Dialogs & Modals", page: .Dialogs, active: state.page, tc: tc)
                 navSectionHeader(title: "FONT ICON", tc: tc)
                 navItem(label: "Lucide Icons (\(state.lucideIcons.count))", page: .FontIcons, active: state.page, tc: tc)
                 navSectionHeader(title: "LAYOUT & LISTS", tc: tc)
@@ -266,6 +284,7 @@ func viewActivePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction
         .Typography => viewTypographyPage(state: state, tc: tc),
         .FontIcons => viewFontIconsPage(state: state, tc: tc),
         .Surfaces => viewSurfacesPage(state: state, tc: tc),
+        .Dialogs => viewDialogsPage(state: state, tc: tc),
         .Flexbox => viewFlexboxPage(state: state, tc: tc),
         .ScrollLists => viewScrollListsPage(state: state, tc: tc),
         .AsyncFiles => viewAsyncFilesPage(state: state, tc: tc),
@@ -321,6 +340,9 @@ func view(state: GalleryState): Element<GalleryAction> {
                 key: "gallery-content-scroll") {
                 viewActivePage(state: state, tc: tc)
             }
+        }
+        if state.dlgOpenMode != .Closed {
+            viewGalleryModalOverlay(state: state, tc: tc)
         }
     }
 }
@@ -386,6 +408,62 @@ func testSidebarToggle(tasks: inout AppTasks<GalleryAction>): Bool {
     return true
 }
 
+func testSplitDialogModal(tasks: inout AppTasks<GalleryAction>): Bool {
+    var state = initialGalleryState()
+    state.page = .Dialogs
+    state.dlgOpenMode = .SettingsSplit
+    state.dlgLightSurface = true
+
+    var tree = newRetainedTree()
+    var actions: [GalleryAction] = []
+    var changeHandlers: [(String): GalleryAction] = []
+    var dragHandlers: [(Float): GalleryAction] = []
+    reconcileFull(
+        tree: &tree,
+        root: view(state: state),
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1120.0, availableHeight: 740.0)
+
+    if tree.topmostModalNode < 0 {
+        print(value: "FAIL: SplitDialog did not register topmostModalNode")
+        return false
+    }
+    let leftIdx = tree.findByIdentity(identity: "root/k:gallery-settings-dialog/k:split-dialog-surface/k:split-dialog-sidebar")
+    let rightIdx = tree.findByIdentity(identity: "root/k:gallery-settings-dialog/k:split-dialog-surface/k:split-dialog-content")
+    if leftIdx < 0 || rightIdx < 0 {
+        print(value: "FAIL: SplitDialog left/right panes missing")
+        return false
+    }
+    let lr = tree.nodes[leftIdx].paintRect
+    let rr = tree.nodes[rightIdx].paintRect
+    if lr.width < 220.0 || rr.x < lr.x + lr.width {
+        print(value: "FAIL: SplitDialog left/right layout invalid")
+        return false
+    }
+
+    // Clicking empty space inside dialog content must not close it.
+    let insideHit = hitTest(tree: tree, x: rr.x + rr.width - 12.0, y: rr.y + rr.height - 12.0)
+    if insideHit.actionIndex >= 0 {
+        print(value: "FAIL: click inside SplitDialog unexpectedly fired an action")
+        return false
+    }
+
+    // Clicking backdrop outside dialog closes it.
+    let backdropHit = hitTest(tree: tree, x: 8.0, y: 8.0)
+    if backdropHit.actionIndex < 0 || backdropHit.actionIndex >= actions.count {
+        print(value: "FAIL: backdrop click did not hit onDismiss")
+        return false
+    }
+    let _cmd = update(state: &state, action: actions[backdropHit.actionIndex], tasks: &tasks)
+    if state.dlgOpenMode != .Closed {
+        print(value: "FAIL: backdrop click did not close SplitDialog")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     var window: Window
     match openWindow(options: WindowOptions(
@@ -404,9 +482,10 @@ func runSmokeTest(): Int {
     }
     var tasks: AppTasks<GalleryAction> = newAppTasks(wake: window.wakeHandle())
     let sidebarPassed = testSidebarToggle(tasks: &tasks)
+    let dialogPassed = testSplitDialogModal(tasks: &tasks)
     consume tasks.shutdown()
     consume window.close()
-    if !sidebarPassed { return 1 }
+    if !sidebarPassed || !dialogPassed { return 1 }
 
     let catalog = allLucideIconEntries()
     if catalog.count != 2557 {
@@ -436,6 +515,11 @@ func runSmokeTest(): Int {
             .Emit(.IconSearchChanged("")),
             .Emit(.SelectPage(.Buttons)),
             .Emit(.ButtonClicked(label: "Smoke", delta: 3)),
+            .Emit(.SelectPage(.Dialogs)),
+            .Emit(.OpenSettingsDialog(lightSurface: true)),
+            .Emit(.SelectDialogTab(.Appearance)),
+            .Emit(.ToggleDialogPreventSleep),
+            .Emit(.CloseDialog),
             .Emit(.SelectPage(.Streaming)),
             .Emit(.StartStream),
         ]),
