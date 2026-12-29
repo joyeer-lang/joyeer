@@ -8,7 +8,7 @@ public enum ElementKind<A: Copyable> {
     Button(label: String, onClick: A?),
     Checkbox(label: String, checked: Bool, onToggle: A?),
     ScrollView,
-    ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color),
+    ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color, fromEnd: Bool),
 }
 
 public struct Element<A: Copyable> {
@@ -286,19 +286,21 @@ public func VerticalDivider<A: Copyable>(
         children: [])
 }
 
-// Draggable vertical splitter between adjacent panes (e.g., sidebar and main content).
-// Occupies `width` logical px in layout, exposes an expanded grab zone with a horizontal
-// resize cursor, highlights cleanly on hover/drag, and supports double-click reset.
+// Draggable vertical splitter between adjacent panes (e.g., sidebar and main content,
+// or main content and right inspector). When `fromEnd` is false, `onDrag` receives the
+// handle's distance from the left window edge; when `fromEnd` is true, it receives the
+// distance from the right window edge (width of a right-anchored pane).
 public func ResizeHandle<A: Copyable>(
     onDrag: (Float): A,
     onReset: A? = nil,
     color: Color = colorRgba8(r: 255, g: 255, b: 255, a: 22),
     hoverColor: Color = colorRgba8(r: 125, g: 211, b: 252, a: 185),
     width: Float = 1.0,
+    fromEnd: Bool = false,
     key: String? = nil): Element<A> {
     return Element(
         key: key,
-        kind: .ResizeHandle(onDrag: .Some(onDrag), onReset: onReset, activeColor: hoverColor),
+        kind: .ResizeHandle(onDrag: .Some(onDrag), onReset: onReset, activeColor: hoverColor, fromEnd: fromEnd),
         styles: [
             .Width(.Px(width)),
             .Height(.Percent(100.0)),
@@ -333,6 +335,31 @@ public func SidebarToggleButton<A: Copyable>(
         key: key,
         onClick: .Some(onClick)) {
         Icon(name: .PanelLeft, size: 17.0, color: iconColor)
+    }
+}
+
+// Titlebar right-inspector toggle icon button rendered using the built-in Lucide icon font.
+public func InspectorToggleButton<A: Copyable>(
+    expanded: Bool,
+    onClick: A,
+    iconColor: Color = colorRgb8(r: 148, g: 163, b: 184),
+    hoverBackground: Color = colorRgba8(r: 255, g: 255, b: 255, a: 22),
+    key: String? = nil): Element<A> {
+    let _expanded = expanded
+    return View(
+        styles: [
+            .Width(.Px(28.0)),
+            .Height(.Px(26.0)),
+            .CornerRadius(6.0),
+            .Justify(.Center),
+            .Align(.Center),
+            .FlexShrink(0.0),
+            .Transition(ms: 100),
+            .Hover([.Background(hoverBackground)]),
+        ],
+        key: key,
+        onClick: .Some(onClick)) {
+        Icon(name: .PanelRight, size: 17.0, color: iconColor)
     }
 }
 
@@ -381,13 +408,14 @@ public func mapAction<A: Copyable, B: Copyable>(
                 .None => nil,
             }),
         .ScrollView => .ScrollView,
-        .ResizeHandle(onDrag: _, onReset: opt, activeColor: ac) => .ResizeHandle(
+        .ResizeHandle(onDrag: _, onReset: opt, activeColor: ac, fromEnd: fe) => .ResizeHandle(
             onDrag: nil,
             onReset: match opt {
                 .Some(a) => .Some(transform(a)),
                 .None => nil,
             },
-            activeColor: ac),
+            activeColor: ac,
+            fromEnd: fe),
     }
     let mappedClick: B? = match element.onClick {
         .Some(a) => .Some(transform(a)),

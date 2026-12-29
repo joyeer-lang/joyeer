@@ -720,7 +720,12 @@ public struct AppDriver<S, A: Copyable> {
                                     let dhIdx = self.retained.nodes[rIdx].dragHandlerIndex
                                     if dhIdx >= 0 && dhIdx < self.dragHandlers.count {
                                         let targetX = mx - self.dragGrabOffsetX
-                                        let act = (self.dragHandlers[dhIdx])(targetX)
+                                        let value = if self.retained.nodes[rIdx].resizeFromEnd {
+                                            self.lastLogicalWidth - targetX
+                                        } else {
+                                            targetX
+                                        }
+                                        let act = (self.dragHandlers[dhIdx])(value)
                                         &self.pendingActions.append(element: act)
                                     }
                                     if self.lastCursor != .ColResize {

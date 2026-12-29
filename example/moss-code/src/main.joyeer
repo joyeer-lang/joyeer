@@ -21,6 +21,27 @@ func update(
         .ResetSidebarWidth => {
             &state.sidebarWidth = defaultSidebarWidth
         },
+        .ToggleInspector => {
+            &state.inspectorVisible = !state.inspectorVisible
+        },
+        .ResizeInspector(rawWidth) => {
+            if rawWidth < collapseInspectorThreshold {
+                &state.inspectorVisible = false
+            } else {
+                var clamped = rawWidth
+                if clamped < minInspectorWidth { clamped = minInspectorWidth }
+                if clamped > maxInspectorWidth { clamped = maxInspectorWidth }
+                &state.inspectorWidth = clamped
+                &state.inspectorVisible = true
+            }
+        },
+        .ResetInspectorWidth => {
+            &state.inspectorWidth = defaultInspectorWidth
+        },
+        .SelectInspectorTab(tab) => {
+            &state.inspectorTab = tab
+            &state.inspectorVisible = true
+        },
         .ToggleSettings => {
             &state.showSettings = !state.showSettings
         },
@@ -600,103 +621,337 @@ func viewSettings(state: AppState): Element<AppAction> {
         Card(gap: 10.0, styles: [.Background(colorRgb8(r: 22, g: 28, b: 40))]) {
             HStack(gap: 8.0, styles: [.Align(.Center)]) {
                 Text(
-                    value: "Sidebar Width",
+                    value: "Pane Layout",
                     styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
                 Spacer()
                 Text(
-                    value: "\(state.sidebarWidth as Int) px",
+                    value: "Sidebar \(state.sidebarWidth as Int)px · Inspector \(state.inspectorWidth as Int)px",
                     styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
             }
             Paragraph(
-                value: "Drag the divider between the sidebar and chat pane to resize, or double-click it to reset.",
+                value: "Drag either vertical divider to resize Sidebar or InspectorPane, pull past the edge to collapse, or double-click to reset.",
                 styles: [.FontSize(13.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-            Button(
-                label: "Reset Sidebar Width",
-                onClick: .ResetSidebarWidth,
-                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+            HStack(gap: 8.0) {
+                Button(
+                    label: "Reset Sidebar Width",
+                    onClick: .ResetSidebarWidth,
+                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+                Button(
+                    label: "Reset Inspector Width",
+                    onClick: .ResetInspectorWidth,
+                    styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+            }
         }
     }
 }
 
-func view(state: AppState): Element<AppAction> {
-    let tb = defaultTitlebarInsets()
+func inspectorTabButton(
+    label: String,
+    icon: LucideIcon,
+    tab: InspectorTab,
+    active: InspectorTab,
+    key: String): Element<AppAction> {
+    let isSel = tab == active
+    return View(
+        styles: [
+            .FlexDirection(.Row),
+            .Gap(6.0),
+            .Align(.Center),
+            .PaddingXY(horizontal: 9.0, vertical: 5.0),
+            .CornerRadius(6.0),
+            .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+            .Transition(ms: 100),
+            .Hover([.Background(if isSel {
+                colorRgb8(r: 36, g: 48, b: 70)
+            } else {
+                colorRgba8(r: 255, g: 255, b: 255, a: 18)
+            })]),
+        ],
+        key: key,
+        onClick: .Some(.SelectInspectorTab(tab))) {
+        Icon(
+            name: icon,
+            size: 13.5,
+            color: if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
+        Text(
+            value: label,
+            styles: [
+                .FontSize(12.0),
+                .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                .Color(if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) }),
+            ])
+    }
+}
+
+func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let sIdx = activeSessionIndex(state: state)
+    let session = state.sessions[sIdx]
+
+    var diffs: [DiffCard] = []
+    var totalAdd = 0
+    var totalDel = 0
+    var allTools: [ToolCall] = []
+    var bashTools: [ToolCall] = []
+    for msg in session.messages {
+        match msg.diff {
+            .Some(d) => {
+                &diffs.append(element: d)
+                totalAdd += d.additions
+                totalDel += d.deletions
+            },
+            .None => {},
+        }
+        for tc in msg.toolCalls {
+            &allTools.append(element: tc)
+            if tc.name == "Bash" {
+                &bashTools.append(element: tc)
+            }
+        }
+    }
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .Width(.Px(state.inspectorWidth)),
+            .FlexShrink(0.0),
+            .Height(.Percent(100.0)),
+            .Background(colorRgb8(r: 17, g: 22, b: 32)),
+        ],
+        key: "inspector-pane") {
+        // Unified top titlebar strip (right padding reserves space for Win32 caption buttons)
+        HStack(
+            gap: 4.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .FlexShrink(0.0),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 0.0, right: 12.0 + tb.right, bottom: 0.0, left: 10.0)),
+            ],
+            key: "inspector-titlebar") {
+            inspectorTabButton(
+                label: "Review",
+                icon: .Diff,
+                tab: .Review,
+                active: state.inspectorTab,
+                key: "tab-review")
+            inspectorTabButton(
+                label: "Files",
+                icon: .FileCode,
+                tab: .Files,
+                active: state.inspectorTab,
+                key: "tab-files")
+            inspectorTabButton(
+                label: "Terminal",
+                icon: .Terminal,
+                tab: .Terminal,
+                active: state.inspectorTab,
+                key: "tab-terminal")
+            Spacer()
+            InspectorToggleButton(
+                expanded: true,
+                onClick: .ToggleInspector,
+                iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                key: "inspector-toggle")
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+
+        if state.inspectorTab == .Review {
+            // Review summary strip
+            HStack(
+                gap: 8.0,
+                styles: [
+                    .FlexShrink(0.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 14.0, vertical: 8.0),
+                    .Background(colorRgb8(r: 15, g: 20, b: 29)),
+                ]) {
+                Text(
+                    value: if diffs.count == 1 { "1 changed file" } else { "\(diffs.count) changed files" },
+                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                Spacer()
+                if diffs.count > 0 {
+                    Text(
+                        value: "+\(totalAdd)",
+                        styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 74, g: 222, b: 128))])
+                    Text(
+                        value: "-\(totalDel)",
+                        styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 113, b: 113))])
+                }
+            }
+            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 12))
+            ScrollView(
+                styles: [.FlexGrow(1.0), .Gap(12.0), .Padding(14.0)],
+                key: "inspector-review-scroll-\(session.id)") {
+                if diffs.count == 0 {
+                    VStack(gap: 6.0, styles: [.Padding(16.0)]) {
+                        Text(
+                            value: "No changes to review",
+                            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                        Paragraph(
+                            value: "Edits and unified diffs produced by Moss in this session will appear here.",
+                            styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    }
+                } else {
+                    for d in diffs {
+                        viewDiffCard(diff: d)
+                    }
+                }
+            }
+        } else if state.inspectorTab == .Files {
+            ScrollView(
+                styles: [.FlexGrow(1.0), .Gap(8.0), .Padding(14.0)],
+                key: "inspector-files-scroll-\(session.id)") {
+                if allTools.count == 0 {
+                    VStack(gap: 6.0, styles: [.Padding(16.0)]) {
+                        Text(
+                            value: "No files inspected yet",
+                            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                        Paragraph(
+                            value: "Files read, edited, or verified during this session will be listed here.",
+                            styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    }
+                } else {
+                    for tool in allTools {
+                        VStack(
+                            gap: 4.0,
+                            styles: [
+                                .PaddingXY(horizontal: 12.0, vertical: 10.0),
+                                .CornerRadius(8.0),
+                                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+                                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+                            ]) {
+                            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                                Icon(
+                                    name: if tool.name == "Bash" { .Terminal } else { .FileCode },
+                                    size: 13.5,
+                                    color: colorRgb8(r: 217, g: 119, b: 87))
+                                Text(
+                                    value: tool.name,
+                                    styles: [.FontFamily(.Mono), .FontSize(11.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+                                Text(
+                                    value: tool.summary,
+                                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 226, g: 232, b: 240)), .FlexGrow(1.0)])
+                            }
+                            Paragraph(
+                                value: tool.detail,
+                                styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                        }
+                    }
+                }
+            }
+        } else {
+            ScrollView(
+                styles: [.FlexGrow(1.0), .Gap(10.0), .Padding(14.0)],
+                key: "inspector-terminal-scroll-\(session.id)") {
+                if bashTools.count == 0 {
+                    VStack(gap: 6.0, styles: [.Padding(16.0)]) {
+                        Text(
+                            value: "No terminal output yet",
+                            styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                        Paragraph(
+                            value: "Build and test commands executed in this session will stream here.",
+                            styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    }
+                } else {
+                    for cmd in bashTools {
+                        VStack(
+                            gap: 6.0,
+                            styles: [
+                                .Padding(12.0),
+                                .CornerRadius(8.0),
+                                .Background(colorRgb8(r: 10, g: 13, b: 19)),
+                                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+                            ]) {
+                            Paragraph(
+                                value: "$ " + cmd.summary,
+                                styles: [.FontFamily(.Mono), .FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 110, g: 231, b: 183))])
+                            Paragraph(
+                                value: cmd.detail,
+                                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
     let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
     let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
     let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
+    let headerRightPad: Float = if state.inspectorVisible { 16.0 } else { 12.0 + tb.right }
     let sIdx = activeSessionIndex(state: state)
     let session = state.sessions[sIdx]
     let sendLabel = if state.isStreaming { "Streaming..." } else { "Send" }
 
-    return HStack(
+    return VStack(
         gap: 0.0,
-        styles: [
-            .Width(.Percent(100.0)),
-            .Height(.Percent(100.0)),
-            .Background(colorRgb8(r: 13, g: 17, b: 23)),
-        ]) {
-        if state.sidebarVisible {
-            viewSidebar(state: state, tb: tb)
-            ResizeHandle(
-                onDrag: makeResizeSidebar,
-                onReset: .Some(.ResetSidebarWidth),
-                color: colorRgba8(r: 255, g: 255, b: 255, a: 18),
-                hoverColor: colorRgba8(r: 125, g: 211, b: 252, a: 185),
-                key: "sidebar-resize")
-        }
-        VStack(gap: 0.0, styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "main-content") {
-            // Unified top titlebar
-            HStack(
-                gap: 10.0,
-                styles: [
-                    .Height(.Px(tbHeight)),
-                    .FlexShrink(0.0),
-                    .PaddingEdges(Edges(top: 0.0, right: 16.0 + tb.right, bottom: 0.0, left: headerLeftPad)),
-                    .Align(.Center),
-                    .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                ],
-                key: "main-titlebar") {
-                if !state.sidebarVisible {
-                    SidebarToggleButton(
-                        expanded: false,
-                        onClick: .ToggleSidebar,
-                        iconColor: colorRgb8(r: 148, g: 163, b: 184),
-                        hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
-                        key: "sidebar-toggle")
-                }
-                if state.showSettings {
-                    Text(
-                        value: "Settings",
-                        styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
-                    Spacer()
-                    Button(
-                        label: "Back to Chat",
-                        onClick: .ToggleSettings,
-                        styles: [
-                            .PaddingXY(horizontal: 10.0, vertical: 4.0),
-                            .FontSize(12.0),
-                            .AlignSelf(.Center),
-                            .Background(colorRgb8(r: 30, g: 41, b: 59)),
-                            .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
-                        ])
-                } else {
-                    Text(
-                        value: session.title,
-                        styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
-                    Badge(
-                        label: session.branch,
-                        background: colorRgb8(r: 28, g: 38, b: 56),
-                        color: colorRgb8(r: 147, g: 197, b: 253))
-                    Spacer()
-                    Text(
-                        value: "\(session.model) · ~\(session.tokenCount) tok",
-                        styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-                }
+        styles: [.FlexGrow(1.0), .MinWidth(.Px(320.0)), .Height(.Percent(100.0))],
+        key: "conversation-pane") {
+        // Unified top titlebar
+        HStack(
+            gap: 10.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .FlexShrink(0.0),
+                .PaddingEdges(Edges(top: 0.0, right: headerRightPad, bottom: 0.0, left: headerLeftPad)),
+                .Align(.Center),
+                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+            ],
+            key: "conversation-titlebar") {
+            if !state.sidebarVisible {
+                SidebarToggleButton(
+                    expanded: false,
+                    onClick: .ToggleSidebar,
+                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                    key: "sidebar-toggle")
             }
-            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
-
             if state.showSettings {
-                viewSettings(state: state)
+                Text(
+                    value: "Settings",
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Spacer()
+                Button(
+                    label: "Back to Chat",
+                    onClick: .ToggleSettings,
+                    styles: [
+                        .PaddingXY(horizontal: 10.0, vertical: 4.0),
+                        .FontSize(12.0),
+                        .AlignSelf(.Center),
+                        .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
+                    ])
             } else {
+                Text(
+                    value: session.title,
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Badge(
+                    label: session.branch,
+                    background: colorRgb8(r: 28, g: 38, b: 56),
+                    color: colorRgb8(r: 147, g: 197, b: 253))
+                Spacer()
+                Text(
+                    value: "\(session.model) · ~\(session.tokenCount) tok",
+                    styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            }
+            if !state.inspectorVisible {
+                InspectorToggleButton(
+                    expanded: false,
+                    onClick: .ToggleInspector,
+                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                    key: "inspector-toggle")
+            }
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+
+        if state.showSettings {
+            viewSettings(state: state)
+        } else {
             // Scrollable conversation feed
             ScrollView(
                 styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(20.0)],
@@ -763,13 +1018,46 @@ func view(state: AppState): Element<AppAction> {
                         styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
                 }
             }
-            }
+        }
+    }
+}
+
+func view(state: AppState): Element<AppAction> {
+    let tb = defaultTitlebarInsets()
+
+    return HStack(
+        gap: 0.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .Height(.Percent(100.0)),
+            .Background(colorRgb8(r: 13, g: 17, b: 23)),
+        ]) {
+        if state.sidebarVisible {
+            viewSidebar(state: state, tb: tb)
+            ResizeHandle(
+                onDrag: makeResizeSidebar,
+                onReset: .Some(.ResetSidebarWidth),
+                color: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+                hoverColor: colorRgba8(r: 125, g: 211, b: 252, a: 185),
+                key: "sidebar-resize")
+        }
+        viewConversationPane(state: state, tb: tb)
+        if state.inspectorVisible {
+            ResizeHandle(
+                onDrag: makeResizeInspector,
+                onReset: .Some(.ResetInspectorWidth),
+                color: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+                hoverColor: colorRgba8(r: 125, g: 211, b: 252, a: 185),
+                fromEnd: true,
+                key: "inspector-resize")
+            viewInspectorPane(state: state, tb: tb)
         }
     }
 }
 
 func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
     var state = initialAppState()
+    state.inspectorVisible = false
     state.draft = "Keep this draft"
     let sessionId = state.activeSessionId
     let messageCount = state.sessions[0].messages.count
@@ -787,9 +1075,9 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
         }
         reconcileWithInputs(tree: &tree, root: root, actions: &actions, changeHandlers: &changeHandlers)
         layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
-        let contentIdx = tree.findByIdentity(identity: "root/k:main-content")
+        let contentIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
         if contentIdx < 0 {
-            print(value: "FAIL: main content is missing")
+            print(value: "FAIL: conversation-pane is missing")
             return false
         }
         let width = tree.nodes[contentIdx].paintRect.width
@@ -800,7 +1088,7 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
         let toggleIdentity = if visible {
             "root/k:sidebar/0/k:sidebar-toggle"
         } else {
-            "root/k:main-content/k:main-titlebar/k:sidebar-toggle"
+            "root/k:conversation-pane/k:conversation-titlebar/k:sidebar-toggle"
         }
         let toggleIdx = tree.findByIdentity(identity: toggleIdentity)
         if toggleIdx < 0 {
@@ -849,6 +1137,7 @@ func testSidebarToggle(tasks: inout AppTasks<AppAction>): Bool {
 
 func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
     var state = initialAppState()
+    state.inspectorVisible = false
     var tree = newRetainedTree()
     var actions: [AppAction] = []
     var changeHandlers: [(String): AppAction] = []
@@ -872,7 +1161,6 @@ func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
         print(value: "FAIL: sidebar ResizeHandle dragHandler is missing")
         return false
     }
-    // Expanded ±4px grab zone should hit the handle even 3px inside the chat pane.
     let hr = tree.nodes[handleIdx].paintRect
     let hitRight = hitTest(tree: tree, x: hr.x + hr.width + 3.0, y: 200.0)
     if hitRight.nodeIndex != handleIdx {
@@ -880,7 +1168,6 @@ func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
         return false
     }
 
-    // Drag to 320px -> sidebar widens and main content shrinks accordingly.
     let _c1 = update(state: &state, action: (dragHandlers[dhIdx])(320.0), tasks: &tasks)
     reconcileFull(
         tree: &tree,
@@ -889,14 +1176,13 @@ func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
         changeHandlers: &changeHandlers,
         dragHandlers: &dragHandlers)
     layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1180.0, availableHeight: 760.0)
-    let contentIdx = tree.findByIdentity(identity: "root/k:main-content")
+    let contentIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
     if state.sidebarWidth < 319.5 || state.sidebarWidth > 320.5 ||
         tree.nodes[contentIdx].paintRect.width < 858.0 || tree.nodes[contentIdx].paintRect.width > 860.0 {
         print(value: "FAIL: sidebar drag resize did not update layout")
         return false
     }
 
-    // Clamp upper and lower bounds.
     let _c2 = update(state: &state, action: (dragHandlers[dhIdx])(600.0), tasks: &tasks)
     if state.sidebarWidth != maxSidebarWidth {
         print(value: "FAIL: sidebar width did not clamp to maxSidebarWidth")
@@ -908,14 +1194,12 @@ func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
         return false
     }
 
-    // Dragging below collapse threshold collapses sidebar while remembering last width.
     let _c4 = update(state: &state, action: (dragHandlers[dhIdx])(80.0), tasks: &tasks)
     if state.sidebarVisible || state.sidebarWidth != minSidebarWidth {
         print(value: "FAIL: dragging past collapse threshold did not collapse cleanly")
         return false
     }
 
-    // Double-click reset restores default width.
     let _c5 = update(state: &state, action: .ResetSidebarWidth, tasks: &tasks)
     if state.sidebarWidth != defaultSidebarWidth {
         print(value: "FAIL: ResetSidebarWidth did not restore default width")
@@ -924,12 +1208,101 @@ func testSidebarResize(tasks: inout AppTasks<AppAction>): Bool {
     return true
 }
 
+func testInspectorPane(tasks: inout AppTasks<AppAction>): Bool {
+    var state = initialAppState()
+    var tree = newRetainedTree()
+    var actions: [AppAction] = []
+    var changeHandlers: [(String): AppAction] = []
+    var dragHandlers: [(Float): AppAction] = []
+
+    // 1. Default 3-pane layout: Sidebar + ResizeHandle + ConversationPane + ResizeHandle + InspectorPane.
+    let root3 = view(state: state)
+    if root3.children.count != 5 {
+        print(value: "FAIL: expected 5 children in 3-pane layout, got \(root3.children.count)")
+        return false
+    }
+    reconcileFull(
+        tree: &tree,
+        root: root3,
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1360.0, availableHeight: 820.0)
+
+    let inspIdx = tree.findByIdentity(identity: "root/k:inspector-pane")
+    let convIdx = tree.findByIdentity(identity: "root/k:conversation-pane")
+    let handleIdx = tree.findByIdentity(identity: "root/k:inspector-resize")
+    if inspIdx < 0 || convIdx < 0 || handleIdx < 0 {
+        print(value: "FAIL: 3-pane nodes missing")
+        return false
+    }
+    if !tree.nodes[handleIdx].isResizeHandle || !tree.nodes[handleIdx].resizeFromEnd {
+        print(value: "FAIL: inspector ResizeHandle must have resizeFromEnd = true")
+        return false
+    }
+    let inspW = tree.nodes[inspIdx].paintRect.width
+    let convW = tree.nodes[convIdx].paintRect.width
+    if inspW < 419.0 || inspW > 421.0 || convW < 693.0 || convW > 695.0 {
+        print(value: "FAIL: unexpected 3-pane widths (conv=\(convW), insp=\(inspW))")
+        return false
+    }
+
+    // 2. InspectorToggleButton keeps exact horizontal position when toggling InspectorPane.
+    let openBtnIdx = tree.findByIdentity(identity: "root/k:inspector-pane/k:inspector-titlebar/k:inspector-toggle")
+    if openBtnIdx < 0 {
+        print(value: "FAIL: inspector toggle button missing when expanded")
+        return false
+    }
+    let openBtnX = tree.nodes[openBtnIdx].paintRect.x
+    let dhIdx = tree.nodes[handleIdx].dragHandlerIndex
+    let _r1 = update(state: &state, action: (dragHandlers[dhIdx])(500.0), tasks: &tasks)
+    if state.inspectorWidth != 500.0 {
+        print(value: "FAIL: inspector resize failed")
+        return false
+    }
+    let _r2 = update(state: &state, action: (dragHandlers[dhIdx])(120.0), tasks: &tasks)
+    if state.inspectorVisible || state.inspectorWidth != 500.0 {
+        print(value: "FAIL: dragging inspector past threshold did not collapse cleanly")
+        return false
+    }
+    reconcileFull(
+        tree: &tree,
+        root: view(state: state),
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1360.0, availableHeight: 820.0)
+    let closedBtnIdx = tree.findByIdentity(identity: "root/k:conversation-pane/k:conversation-titlebar/k:inspector-toggle")
+    if closedBtnIdx < 0 {
+        print(value: "FAIL: inspector toggle button missing when collapsed")
+        return false
+    }
+    let closedBtnX = tree.nodes[closedBtnIdx].paintRect.x
+    if closedBtnX < openBtnX - 1.0 || closedBtnX > openBtnX + 1.0 {
+        print(value: "FAIL: inspector toggle button shifted horizontally (\(openBtnX) -> \(closedBtnX))")
+        return false
+    }
+
+    // 3. Selecting a tab re-opens InspectorPane on that tab; reset restores default width.
+    let _t1 = update(state: &state, action: .SelectInspectorTab(.Terminal), tasks: &tasks)
+    if !state.inspectorVisible || state.inspectorTab != .Terminal {
+        print(value: "FAIL: SelectInspectorTab did not open Terminal tab")
+        return false
+    }
+    let _r3 = update(state: &state, action: .ResetInspectorWidth, tasks: &tasks)
+    if state.inspectorWidth != defaultInspectorWidth {
+        print(value: "FAIL: ResetInspectorWidth did not restore default width")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     var window: Window
     match openWindow(options: WindowOptions(
-        title: "Moss Code Sidebar Test",
-        logicalWidth: 1180,
-        logicalHeight: 760,
+        title: "Moss Code Three-Pane Test",
+        logicalWidth: 1360,
+        logicalHeight: 820,
         resizable: false,
         hidden: true,
         softwareAdapter: true,
@@ -943,16 +1316,17 @@ func runSmokeTest(): Int {
     var tasks: AppTasks<AppAction> = newAppTasks(wake: window.wakeHandle())
     let sidebarPassed = testSidebarToggle(tasks: &tasks)
     let resizePassed = testSidebarResize(tasks: &tasks)
+    let inspectorPassed = testInspectorPane(tasks: &tasks)
     consume tasks.shutdown()
     consume window.close()
-    if !sidebarPassed || !resizePassed { return 1 }
+    if !sidebarPassed || !resizePassed || !inspectorPassed { return 1 }
 
     var driver: AppDriver<AppState, AppAction>
     match createAppDriver(
         options: AppOptions(
             title: "Moss Code (Smoke Test)",
-            width: 1180,
-            height: 760,
+            width: 1360,
+            height: 820,
             hidden: true,
             softwareAdapter: true,
             customTitlebar: true),
@@ -995,8 +1369,8 @@ func main(args: [String]): Int {
     return match runApp(
         options: AppOptions(
             title: "Moss Code — Joyeer Native GPU",
-            width: 1200,
-            height: 780,
+            width: 1360,
+            height: 820,
             customTitlebar: true,
             clearColor: colorRgb8(r: 13, g: 17, b: 23)),
         initialState: initialAppState(),

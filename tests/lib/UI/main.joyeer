@@ -1315,6 +1315,12 @@ func testResizeHandleHitTestAndOverlay(): Result<Void, String> {
             onReset: .Some(.ItemClick(999)),
             key: "splitter")
         UI.View(styles: [.FlexGrow(1.0), .Height(.Percent(100.0))], key: "right")
+        UI.ResizeHandle(
+            onDrag: makeResizeTestAction,
+            onReset: .Some(.ItemClick(888)),
+            fromEnd: true,
+            key: "right-splitter")
+        UI.InspectorToggleButton(expanded: true, onClick: .ItemClick(777), key: "insp-btn")
     }
     var tree = UI.newRetainedTree()
     var actions: [M2TestAction] = []
@@ -1329,11 +1335,19 @@ func testResizeHandleHitTestAndOverlay(): Result<Void, String> {
     UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 400.0, availableHeight: 200.0)
 
     let sIdx = tree.findByIdentity(identity: "root/k:splitter")
-    if sIdx < 0 || !tree.nodes[sIdx].isResizeHandle {
-        return .Err("ResizeHandle node missing after reconcileFull")
+    let rsIdx = tree.findByIdentity(identity: "root/k:right-splitter")
+    let ibIdx = tree.findByIdentity(identity: "root/k:insp-btn")
+    if sIdx < 0 || !tree.nodes[sIdx].isResizeHandle || tree.nodes[sIdx].resizeFromEnd {
+        return .Err("ResizeHandle node missing or unexpected resizeFromEnd after reconcileFull")
     }
-    if dragHandlers.count != 1 || tree.nodes[sIdx].dragHandlerIndex != 0 {
-        return .Err("expected 1 ResizeHandle dragHandler")
+    if rsIdx < 0 || !tree.nodes[rsIdx].isResizeHandle || !tree.nodes[rsIdx].resizeFromEnd {
+        return .Err("right ResizeHandle missing or resizeFromEnd != true")
+    }
+    if ibIdx < 0 {
+        return .Err("InspectorToggleButton missing")
+    }
+    if dragHandlers.count != 2 || tree.nodes[sIdx].dragHandlerIndex != 0 {
+        return .Err("expected 2 ResizeHandle dragHandlers")
     }
     if tree.nodes[sIdx].actionIndex < 0 || actions[tree.nodes[sIdx].actionIndex] != .ItemClick(999) {
         return .Err("expected ResizeHandle onReset action")

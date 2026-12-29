@@ -67,9 +67,25 @@ let minSidebarWidth: Float = 180.0
 let maxSidebarWidth: Float = 440.0
 let collapseSidebarThreshold: Float = 100.0
 
+let defaultInspectorWidth: Float = 420.0
+let minInspectorWidth: Float = 280.0
+let maxInspectorWidth: Float = 640.0
+let collapseInspectorThreshold: Float = 160.0
+
+enum InspectorTab {
+    Review,
+    Files,
+    Terminal,
+}
+
+extension InspectorTab: Equatable {}
+
 struct AppState {
     var sidebarVisible: Bool
     var sidebarWidth: Float
+    var inspectorVisible: Bool
+    var inspectorWidth: Float
+    var inspectorTab: InspectorTab
     var showSettings: Bool
     var defaultModel: String
     var sessions: [Session]
@@ -85,6 +101,10 @@ enum AppAction {
     ToggleSidebar,
     ResizeSidebar(Float),
     ResetSidebarWidth,
+    ToggleInspector,
+    ResizeInspector(Float),
+    ResetInspectorWidth,
+    SelectInspectorTab(InspectorTab),
     ToggleSettings,
     SelectModel(String),
     SelectSession(Int),
@@ -105,6 +125,10 @@ func makeDraftChanged(value: String): AppAction {
 
 func makeResizeSidebar(width: Float): AppAction {
     return .ResizeSidebar(width)
+}
+
+func makeResizeInspector(width: Float): AppAction {
+    return .ResizeInspector(width)
 }
 
 func detectApiKey(): String {
@@ -167,6 +191,19 @@ func initialAppState(): AppState {
             streaming: false),
     ]
 
+    let llvmDiff = DiffCard(
+        filePath: "CMakeLists.txt",
+        additions: 2,
+        deletions: 2,
+        lines: [
+            DiffLine(kind: .Context, text: " # Pin the LLVM/LLD development SDK used by JoyeerBackend."),
+            DiffLine(kind: .Removed, text: "-set(JOYEER_LLVM_VERSION \"22.1.8\")"),
+            DiffLine(kind: .Added, text: "+set(JOYEER_LLVM_VERSION \"23.1.8\")"),
+            DiffLine(kind: .Context, text: " find_package(LLVM ${JOYEER_LLVM_VERSION} REQUIRED CONFIG)"),
+            DiffLine(kind: .Removed, text: "-find_package(LLD 22.1.8 REQUIRED CONFIG)"),
+            DiffLine(kind: .Added, text: "+find_package(LLD 23.1.8 REQUIRED CONFIG)"),
+        ])
+
     let session2Messages: [ChatMessage] = [
         ChatMessage(
             id: 3,
@@ -182,19 +219,29 @@ func initialAppState(): AppState {
             toolCalls: [
                 ToolCall(
                     id: 1,
+                    name: "Edit",
+                    summary: "CMakeLists.txt (+2 / -2)",
+                    detail: "Updated JOYEER_LLVM_VERSION and LLD version requirement from 22.1.8 to 23.1.8.",
+                    status: .Done,
+                    expanded: false),
+                ToolCall(
+                    id: 2,
                     name: "Bash",
                     summary: "cmake --build out/build/macos-debug --target joyeer fern JoyeerUI",
                     detail: "Built cleanly against Homebrew LLVM 23.1.8 (/opt/homebrew/opt/llvm).",
                     status: .Done,
                     expanded: false),
             ],
-            diff: nil,
+            diff: .Some(llvmDiff),
             streaming: false),
     ]
 
     return AppState(
         sidebarVisible: true,
         sidebarWidth: defaultSidebarWidth,
+        inspectorVisible: true,
+        inspectorWidth: defaultInspectorWidth,
+        inspectorTab: .Review,
         showSettings: false,
         defaultModel: "moss-coder-1",
         sessions: [

@@ -43,6 +43,7 @@ public struct RetainedNode {
     public let isChecked: Bool
     public let isScrollView: Bool
     public let isResizeHandle: Bool
+    public let resizeFromEnd: Bool
     public let actionIndex: Int
     public let changeHandlerIndex: Int
     public let submitActionIndex: Int
@@ -212,6 +213,7 @@ func reconcileElement<A: Copyable>(
     var isChecked = false
     var isScrollView = false
     var isResizeHandle = false
+    var resizeFromEnd = false
     var actionIdx: Int = -1
     var changeIdx: Int = -1
     var submitIdx: Int = -1
@@ -282,8 +284,9 @@ func reconcileElement<A: Copyable>(
         .ScrollView => {
             isScrollView = true
         },
-        .ResizeHandle(onDrag: dragOpt, onReset: resetOpt, activeColor: ac) => {
+        .ResizeHandle(onDrag: dragOpt, onReset: resetOpt, activeColor: ac, fromEnd: fe) => {
             isResizeHandle = true
+            resizeFromEnd = fe
             activeColor = ac
             match dragOpt {
                 .Some(fn) => {
@@ -353,6 +356,7 @@ func reconcileElement<A: Copyable>(
         isChecked: isChecked,
         isScrollView: isScrollView,
         isResizeHandle: isResizeHandle,
+        resizeFromEnd: resizeFromEnd,
         actionIndex: actionIdx,
         changeHandlerIndex: changeIdx,
         submitActionIndex: submitIdx,
