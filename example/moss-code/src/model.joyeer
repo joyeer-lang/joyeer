@@ -51,7 +51,7 @@ struct ToolCall {
     let id: Int
     let name: String
     let summary: String
-    let detail: String
+    var detail: String
     var status: ToolStatus
     var expanded: Bool
 }
@@ -147,10 +147,18 @@ struct McpServerConfig {
     var statusText: String
 }
 
+struct HistoryTurn {
+    let role: Role
+    let content: String
+}
+
 struct ChatMessage {
     let id: Int
     let role: Role
+    var modelLabel: String
     var content: String
+    var thinking: String
+    var thinkingExpanded: Bool
     var toolCalls: [ToolCall]
     let diff: DiffCard?
     var streaming: Bool
@@ -158,7 +166,7 @@ struct ChatMessage {
 
 struct ChatSession {
     let id: Int
-    let title: String
+    var title: String
     var targetLabel: String
     var model: String
     var messages: [ChatMessage]
@@ -202,6 +210,8 @@ struct AppState {
     var activeSessionId: Int
     var draft: String
     var isStreaming: Bool
+    var activeStreamMessageId: Int
+    var composerModelMenuOpen: Bool
     var nextMessageId: Int
     var nextSessionId: Int
     var settingsNotice: String
@@ -268,9 +278,18 @@ enum AppAction {
     NewSession,
     DraftChanged(String),
     SubmitPrompt,
+    StopStreaming,
     QuickPrompt(String),
+    ToggleComposerModelMenu,
+    CloseComposerModelMenu,
+    SwitchComposerModel(providerId: Int, model: String),
+    ToggleThinking(messageId: Int),
+    CopyText(String),
     ToggleToolCall(messageId: Int, toolId: Int),
+    StreamThinkingChunk(sessionId: Int, messageId: Int, delta: String),
     StreamChunk(sessionId: Int, messageId: Int, delta: String),
+    StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String),
+    StreamToolFinish(sessionId: Int, messageId: Int, callId: Int, detail: String, status: ToolStatus),
     StreamToolCall(sessionId: Int, messageId: Int, name: String, summary: String, detail: String, status: ToolStatus),
     StreamDecompiledCode(code: String),
     StreamDone(sessionId: Int, messageId: Int),

@@ -33,18 +33,6 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         emptyWorkspace()
     }
 
-    let welcomeMsg = ChatMessage(
-        id: 1,
-        role: .Assistant,
-        content: "Welcome to **Moss Code** — native GPU UI + in-process Moss JVM engine + MCP server.\n\n" +
-            "### Quick Start\n" +
-            "- Browse `.jar`, `.apk`, or `.class` structure in the right **Files** tab, and inspect `Bytecode / CFG / Decompiled` in **Canvas**.\n" +
-            "- Open **Settings → Model providers** (or click the model pill in the top bar) to add **Ollama (Local)** or **GitHub Copilot** providers.\n" +
-            "- Enable **Live MCP** (or run `moss-code --mcp` over stdio) so **Claude Code / Cursor** can inspect bytecode, CFG, and propose symbol renames.",
-        toolCalls: [],
-        diff: nil,
-        streaming: false)
-
     let activeIdx = findProviderIndex(providers: cfg.providers, id: cfg.activeProviderId)
     let modelLabel = if activeIdx >= 0 {
         cfg.providers[activeIdx].model
@@ -85,15 +73,17 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         sessions: [
             ChatSession(
                 id: 1,
-                title: "Decompile Session",
+                title: "New Session",
                 targetLabel: activeContextSummary(ws: ws),
                 model: modelLabel,
-                messages: [welcomeMsg],
-                tokenCount: 120),
+                messages: [],
+                tokenCount: 0),
         ],
         activeSessionId: 1,
         draft: "",
         isStreaming: false,
+        activeStreamMessageId: -1,
+        composerModelMenuOpen: false,
         nextMessageId: 10,
         nextSessionId: 2,
         settingsNotice: "")
@@ -194,6 +184,7 @@ func update(
             &state.showSettings = true
             &state.settingsTab = tab
             &state.showAddProviderMenu = false
+            &state.composerModelMenuOpen = false
             &state.providerPickerSearch = ""
             &state.settingsNotice = ""
             if tab == .ModelProviders {
@@ -571,39 +562,167 @@ func update(
             &state.draft = ""
         },
         .DraftChanged(next) => { &state.draft = next },
+        .ToggleComposerModelMenu => {
+            &state.composerModelMenuOpen = !state.composerModelMenuOpen
+            if state.composerModelMenuOpen {
+                return buildAutoDiscoverOllamaCommand(state: state)
+            }
+        },
+        .CloseComposerModelMenu => {
+            &state.composerModelMenuOpen = false
+        },
+        .SwitchComposerModel(providerId: pid, model: m) => {
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx >= 0 {
+                &state.providers[idx].model = m
+                &state.activeProviderId = pid
+                &state.composerModelMenuOpen = false
+                updateActiveSessionLabels(state: &state)
+            }
+        },
+        .ToggleThinking(messageId: targetMsg) => {
+            let sIdx = activeSessionIndex(state: state)
+            var mi = 0
+            while mi < state.sessions[sIdx].messages.count {
+                if state.sessions[sIdx].messages[mi].id == targetMsg {
+                    let cur = state.sessions[sIdx].messages[mi].thinkingExpanded
+                    &state.sessions[sIdx].messages[mi].thinkingExpanded = !cur
+                }
+                mi += 1
+            }
+        },
+        .CopyText(txt) => {
+            if txt.count > 0 {
+                let _c = UI.clipboardWrite(text: txt)
+            }
+        },
+        .StopStreaming => {
+            if state.isStreaming {
+                let stopMid = state.activeStreamMessageId
+                let sIdx = activeSessionIndex(state: state)
+                var mi = 0
+                while mi < state.sessions[sIdx].messages.count {
+                    if state.sessions[sIdx].messages[mi].id == stopMid {
+                        &state.sessions[sIdx].messages[mi].streaming = false
+                        if state.sessions[sIdx].messages[mi].content.count > 0 {
+                            &state.sessions[sIdx].messages[mi].content = state.sessions[sIdx].messages[mi].content + "\n\n*(stopped)*"
+                        } else {
+                            &state.sessions[sIdx].messages[mi].content = "*(stopped)*"
+                        }
+                    }
+                    mi += 1
+                }
+                &state.isStreaming = false
+                &state.activeStreamMessageId = -1
+            }
+        },
         .QuickPrompt(prompt) => {
             &state.draft = prompt
             &state.showSettings = false
+            &state.composerModelMenuOpen = false
             return commandEmit(action: .SubmitPrompt)
         },
         .SubmitPrompt => {
-            if state.isStreaming || state.draft.count == 0 {
+            if state.isStreaming {
                 return commandNone()
             }
-            let prompt = state.draft
+            let rawPrompt = trimAsciiSpaces(text: state.draft)
+            if rawPrompt.count == 0 {
+                return commandNone()
+            }
             &state.draft = ""
+            &state.composerModelMenuOpen = false
             let sIdx = activeSessionIndex(state: state)
+
+            // Handle Claude Code-style slash commands locally.
+            if rawPrompt == "/clear" {
+                &state.sessions[sIdx].messages = []
+                &state.sessions[sIdx].tokenCount = 0
+                &state.sessions[sIdx].title = "New Session"
+                return commandNone()
+            }
+            if rawPrompt == "/models" || rawPrompt == "/model" {
+                return commandEmit(action: .OpenSettingsTab(.ModelProviders))
+            }
+            if rawPrompt == "/help" {
+                let helpId = state.nextMessageId
+                &state.nextMessageId += 1
+                let helpText = "### Slash Commands\n" +
+                    "- `/decompile` — Reconstruct clean Java strictly from the active method's bytecode & CFG.\n" +
+                    "- `/cfg` — Analyze basic blocks, dominators, loops, and exception edges.\n" +
+                    "- `/rename` — Inspect obfuscated symbols and propose Moss Overlay renames.\n" +
+                    "- `/models` — Open **Settings → Model providers** (or use the model dropdown in the composer).\n" +
+                    "- `/clear` — Clear the current conversation session.\n\n" +
+                    "Tip: Click the **`@Context`** chip at the top-left of the composer to toggle attaching active bytecode & CFG on or off for general Ollama chat."
+                &state.sessions[sIdx].messages.append(element: ChatMessage(
+                    id: helpId,
+                    role: .Assistant,
+                    modelLabel: "command",
+                    content: helpText,
+                    thinking: "",
+                    thinkingExpanded: false,
+                    toolCalls: [],
+                    diff: nil,
+                    streaming: false))
+                return commandNone()
+            }
+
+            let prompt = if rawPrompt == "/decompile" {
+                "Decompile the currently selected method into clean Java source based strictly on its bytecode and CFG. Output the code in a ```java block and explain key logic."
+            } else if rawPrompt == "/cfg" {
+                "Explain the control-flow graph, loops, exception edges, and branching conditions of the selected method."
+            } else if rawPrompt == "/rename" {
+                "Identify any unclear or obfuscated method/variable names in the active class and call moss_propose_rename with evidence-backed names."
+            } else {
+                rawPrompt
+            }
+
+            // Collect prior turns for multi-turn conversation memory before appending the new turn.
+            var history: [HistoryTurn] = []
+            var hi = 0
+            while hi < state.sessions[sIdx].messages.count {
+                let m = state.sessions[sIdx].messages[hi]
+                if m.modelLabel != "command" && m.content.count > 0 {
+                    &history.append(element: HistoryTurn(role: m.role, content: m.content))
+                }
+                hi += 1
+            }
+
+            // Auto-title session from the first user prompt (Claude Code style).
+            if state.sessions[sIdx].messages.count == 0 {
+                let shortTitle = truncateText(text: rawPrompt, maxBytes: 34)
+                &state.sessions[sIdx].title = shortTitle
+            }
+
             let sessionId = state.sessions[sIdx].id
             let userMsgId = state.nextMessageId
             let asstMsgId = state.nextMessageId + 1
             &state.nextMessageId += 2
+            let modelForTurn = activeModelDisplayLabel(state: state)
 
             &state.sessions[sIdx].messages.append(element: ChatMessage(
                 id: userMsgId,
                 role: .User,
-                content: prompt,
+                modelLabel: "",
+                content: rawPrompt,
+                thinking: "",
+                thinkingExpanded: false,
                 toolCalls: [],
                 diff: nil,
                 streaming: false))
             &state.sessions[sIdx].messages.append(element: ChatMessage(
                 id: asstMsgId,
                 role: .Assistant,
+                modelLabel: modelForTurn,
                 content: "",
+                thinking: "",
+                thinkingExpanded: false,
                 toolCalls: [],
                 diff: nil,
                 streaming: true))
             &state.sessions[sIdx].tokenCount += prompt.count
             &state.isStreaming = true
+            &state.activeStreamMessageId = asstMsgId
 
             var activeProvId = 0
             var activeKind: ProviderKind = .Demo
@@ -641,6 +760,7 @@ func update(
                 classDisplayName: state.workspace.classDisplayName,
                 activeBytecode: state.workspace.bytecodeText,
                 activeCfg: state.workspace.cfgText,
+                history: history,
                 prompt: prompt,
                 stream: consume stream)
             let handle = spawn(function: streamAgentReplyWorker, input: consume req)
@@ -663,7 +783,24 @@ func update(
                 mi += 1
             }
         },
+        .StreamThinkingChunk(sessionId: sid, messageId: mid, delta: delta) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            &state.sessions[si].messages[mi].thinking = state.sessions[si].messages[mi].thinking + delta
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
         .StreamChunk(sessionId: sid, messageId: mid, delta: delta) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
             var si = 0
             while si < state.sessions.count {
                 if state.sessions[si].id == sid {
@@ -679,14 +816,60 @@ func update(
                 si += 1
             }
         },
-        .StreamToolCall(sessionId: sid, messageId: mid, name: tname, summary: tsum, detail: tdet, status: tstat) => {
+        .StreamToolStart(sessionId: sid, messageId: mid, callId: cid, name: tname, summary: tsum) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
             var si = 0
             while si < state.sessions.count {
                 if state.sessions[si].id == sid {
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            let nextTid = state.sessions[si].messages[mi].toolCalls.count + 1
+                            &state.sessions[si].messages[mi].toolCalls.append(element: ToolCall(
+                                id: cid,
+                                name: tname,
+                                summary: tsum,
+                                detail: "",
+                                status: .Running,
+                                expanded: false))
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamToolFinish(sessionId: sid, messageId: mid, callId: cid, detail: tdet, status: tstat) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            var ti = 0
+                            while ti < state.sessions[si].messages[mi].toolCalls.count {
+                                if state.sessions[si].messages[mi].toolCalls[ti].id == cid {
+                                    &state.sessions[si].messages[mi].toolCalls[ti].detail = tdet
+                                    &state.sessions[si].messages[mi].toolCalls[ti].status = tstat
+                                }
+                                ti += 1
+                            }
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamToolCall(sessionId: sid, messageId: mid, name: tname, summary: tsum, detail: tdet, status: tstat) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            let nextTid = state.sessions[si].messages[mi].toolCalls.count + 100
                             &state.sessions[si].messages[mi].toolCalls.append(element: ToolCall(
                                 id: nextTid,
                                 name: tname,
@@ -707,6 +890,7 @@ func update(
             &state.inspectorTab = .Canvas
         },
         .StreamDone(sessionId: sid, messageId: mid) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
             var si = 0
             while si < state.sessions.count {
                 if state.sessions[si].id == sid {
@@ -721,8 +905,10 @@ func update(
                 si += 1
             }
             &state.isStreaming = false
+            &state.activeStreamMessageId = -1
         },
         .StreamError(sessionId: sid, messageId: mid, error: errText) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
             var si = 0
             while si < state.sessions.count {
                 if state.sessions[si].id == sid {
@@ -738,186 +924,10 @@ func update(
                 si += 1
             }
             &state.isStreaming = false
+            &state.activeStreamMessageId = -1
         },
     }
     return commandNone()
-}
-
-// =========================================================================
-// Shared Visual Components
-// =========================================================================
-
-func viewToolCallCard(messageId: Int, tool: ToolCall): Element<AppAction> {
-    let badgeBg = match tool.status {
-        .Done => colorRgb8(r: 22, g: 68, b: 48),
-        .Running => colorRgb8(r: 82, g: 56, b: 22),
-        .Error => colorRgb8(r: 92, g: 28, b: 34),
-    }
-    let badgeFg = match tool.status {
-        .Done => colorRgb8(r: 110, g: 231, b: 183),
-        .Running => colorRgb8(r: 253, g: 224, b: 71),
-        .Error => colorRgb8(r: 252, g: 165, b: 165),
-    }
-    let statusLabel = match tool.status {
-        .Done => "DONE",
-        .Running => "RUN",
-        .Error => "ERR",
-    }
-    let chevron = if tool.expanded { "v" } else { ">" }
-
-    return View(
-        styles: [
-            .FlexDirection(.Column),
-            .Gap(6.0),
-            .PaddingXY(horizontal: 12.0, vertical: 8.0),
-            .CornerRadius(8.0),
-            .Background(colorRgb8(r: 18, g: 23, b: 33)),
-            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 22)),
-            .Transition(ms: 100),
-            .Hover([.Background(colorRgb8(r: 24, g: 31, b: 44))]),
-        ],
-        key: "tool-\(messageId)-\(tool.id)",
-        onClick: .Some(.ToggleToolCall(messageId: messageId, toolId: tool.id))) {
-        HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            Text(
-                value: chevron,
-                styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-            Text(
-                value: tool.name,
-                styles: [
-                    .FontFamily(.Mono),
-                    .FontSize(12.0),
-                    .FontWeight(.SemiBold),
-                    .Color(colorRgb8(r: 217, g: 119, b: 87)),
-                ])
-            Text(
-                value: tool.summary,
-                styles: [
-                    .FontFamily(.Mono),
-                    .FontSize(12.0),
-                    .Color(colorRgb8(r: 203, g: 213, b: 225)),
-                    .FlexGrow(1.0),
-                ])
-            Badge(label: statusLabel, background: badgeBg, color: badgeFg)
-        }
-        if tool.expanded {
-            Paragraph(
-                value: tool.detail,
-                styles: [
-                    .FontFamily(.Mono),
-                    .FontSize(11.5),
-                    .Color(colorRgb8(r: 148, g: 163, b: 184)),
-                    .PaddingXY(horizontal: 10.0, vertical: 6.0),
-                    .CornerRadius(6.0),
-                    .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                ])
-        }
-    }
-}
-
-func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
-    let bodyColor = colorRgb8(r: 226, g: 232, b: 240)
-    return match block {
-        .Heading(level: lvl, text: txt) => Paragraph(
-            value: txt,
-            styles: [
-                .FontSize(if lvl <= 2 { 16.0 } else { 14.5 }),
-                .FontWeight(.SemiBold),
-                .Color(colorRgb8(r: 248, g: 250, b: 252)),
-            ]),
-        .Paragraph(text: txt) => RichText(
-            spans: parseInlineSpans(text: txt, baseColor: bodyColor),
-            styles: [.FontSize(13.5), .LineHeight(1.5), .Color(bodyColor)]),
-        .Bullet(text: txt) => HStack(gap: 8.0, styles: [.Align(.Start)]) {
-            Text(
-                value: "•",
-                styles: [.FontSize(13.5), .Color(colorRgb8(r: 217, g: 119, b: 87))])
-            RichText(
-                spans: parseInlineSpans(text: txt, baseColor: bodyColor),
-                styles: [.FontSize(13.5), .LineHeight(1.45), .Color(bodyColor), .FlexGrow(1.0)])
-        },
-        .CodeBlock(lang: lang, lines: codeLines) => VStack(
-            gap: 2.0,
-            styles: [
-                .Padding(12.0),
-                .CornerRadius(8.0),
-                .Background(colorRgb8(r: 13, g: 17, b: 23)),
-                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
-            ]) {
-            if lang.count > 0 {
-                Text(
-                    value: lang,
-                    styles: [
-                        .FontFamily(.Mono),
-                        .FontSize(11.0),
-                        .FontWeight(.SemiBold),
-                        .Color(colorRgb8(r: 100, g: 116, b: 139)),
-                    ])
-            }
-            for codeLine in codeLines {
-                RichText(
-                    spans: highlightCodeLine(line: codeLine),
-                    styles: [.FontFamily(.Mono), .FontSize(12.0), .LineHeight(1.4)])
-            }
-        },
-    }
-}
-
-func viewMessage(msg: ChatMessage): Element<AppAction> {
-    if msg.role == .User {
-        return HStack(gap: 0.0, styles: [.Justify(.End)]) {
-            VStack(
-                gap: 6.0,
-                styles: [
-                    .PaddingXY(horizontal: 14.0, vertical: 10.0),
-                    .CornerRadius(12.0),
-                    .Background(colorRgb8(r: 36, g: 45, b: 64)),
-                    .Border(width: 1.0, color: colorRgba8(r: 148, g: 163, b: 184, a: 36)),
-                    .MaxWidth(.Percent(82.0)),
-                ],
-                key: "msg-\(msg.id)") {
-                Text(
-                    value: "You",
-                    styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-                Paragraph(
-                    value: msg.content,
-                    styles: [.FontSize(13.5), .LineHeight(1.45), .Color(colorRgb8(r: 248, g: 250, b: 252))])
-            }
-        }
-    }
-
-    let blocks = parseMarkdownBlocks(text: msg.content)
-    return VStack(
-        gap: 10.0,
-        styles: [
-            .Padding(16.0),
-            .CornerRadius(12.0),
-            .Background(colorRgb8(r: 22, g: 28, b: 40)),
-            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
-        ],
-        key: "msg-\(msg.id)") {
-        HStack(gap: 8.0, styles: [.Align(.Center)]) {
-            Text(
-                value: "Moss Code",
-                styles: [
-                    .FontSize(12.0),
-                    .FontWeight(.Bold),
-                    .Color(colorRgb8(r: 217, g: 119, b: 87)),
-                ])
-            if msg.streaming {
-                Badge(
-                    label: "STREAMING",
-                    background: colorRgb8(r: 72, g: 42, b: 28),
-                    color: colorRgb8(r: 251, g: 191, b: 36))
-            }
-        }
-        for tool in msg.toolCalls {
-            viewToolCallCard(messageId: msg.id, tool: tool)
-        }
-        for blk in blocks {
-            viewMarkdownBlock(block: blk)
-        }
-    }
 }
 
 // =========================================================================
@@ -1504,131 +1514,6 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
     }
 }
 
-// =========================================================================
-// Center Conversation Pane
-// =========================================================================
-
-func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
-    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
-    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
-    let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
-    let headerRightPad: Float = if state.inspectorVisible { 16.0 } else { 12.0 + tb.right }
-    let sIdx = activeSessionIndex(state: state)
-    let session = state.sessions[sIdx]
-    let sendLabel = if state.isStreaming { "Streaming..." } else { "Send" }
-
-    return VStack(
-        gap: 0.0,
-        styles: [.FlexGrow(1.0), .MinWidth(.Px(320.0)), .Height(.Percent(100.0))],
-        key: "conversation-pane") {
-        HStack(
-            gap: 10.0,
-            styles: [
-                .Height(.Px(tbHeight)),
-                .FlexShrink(0.0),
-                .PaddingEdges(Edges(top: 0.0, right: headerRightPad, bottom: 0.0, left: headerLeftPad)),
-                .Align(.Center),
-                .Background(colorRgb8(r: 13, g: 17, b: 23)),
-            ],
-            key: "conversation-titlebar") {
-            if !state.sidebarVisible {
-                SidebarToggleButton(
-                    expanded: false,
-                    onClick: .ToggleSidebar,
-                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
-                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
-                    key: "sidebar-toggle")
-            }
-            Text(
-                value: session.title,
-                styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
-            Badge(
-                label: activeContextSummary(ws: state.workspace),
-                background: colorRgb8(r: 28, g: 38, b: 56),
-                color: colorRgb8(r: 147, g: 197, b: 253))
-            Spacer()
-            View(
-                styles: [
-                    .FlexDirection(.Row),
-                    .Gap(6.0),
-                    .Align(.Center),
-                    .PaddingXY(horizontal: 9.0, vertical: 4.0),
-                    .CornerRadius(7.0),
-                    .Background(colorRgb8(r: 20, g: 26, b: 38)),
-                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
-                    .Transition(ms: 100),
-                    .Hover([.Background(colorRgb8(r: 28, g: 37, b: 54))]),
-                ],
-                key: "titlebar-provider-pill",
-                onClick: .Some(.OpenSettingsTab(.ModelProviders))) {
-                Icon(name: .LayoutGrid, size: 12.5, color: colorRgb8(r: 147, g: 197, b: 253))
-                Text(
-                    value: "\(activeProviderName(state: state)) · \(activeModelDisplayLabel(state: state))",
-                    styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 203, g: 213, b: 225))])
-            }
-            if !state.inspectorVisible {
-                InspectorToggleButton(
-                    expanded: false,
-                    onClick: .ToggleInspector,
-                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
-                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
-                    key: "inspector-toggle")
-            }
-        }
-        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
-
-        ScrollView(
-            styles: [.FlexGrow(1.0), .Gap(14.0), .Padding(18.0)],
-            key: "chat-feed-\(session.id)") {
-            for msg in session.messages {
-                viewMessage(msg: msg)
-            }
-        }
-
-        // Bottom composer + quick decompile actions
-        VStack(
-            gap: 8.0,
-            styles: [
-                .FlexShrink(0.0),
-                .PaddingXY(horizontal: 18.0, vertical: 12.0),
-                .Background(colorRgb8(r: 17, g: 22, b: 32)),
-                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 16)),
-            ]) {
-            HStack(gap: 6.0) {
-                Button(
-                    label: "Decompile Method",
-                    onClick: .QuickPrompt("Decompile the currently selected method into clean Java source based strictly on its bytecode and CFG. Output the code in a ```java block and explain key logic."),
-                    styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
-                Button(
-                    label: "Explain CFG",
-                    onClick: .QuickPrompt("Explain the control-flow graph, loops, exception edges, and branching conditions of the selected method."),
-                    styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
-                Button(
-                    label: "Deobfuscate Names",
-                    onClick: .QuickPrompt("Identify any unclear or obfuscated method/variable names in the active class and call moss_propose_rename with evidence-backed names."),
-                    styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 5.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
-            }
-            HStack(gap: 10.0, styles: [.Align(.End)]) {
-                TextArea(
-                    value: state.draft,
-                    placeholder: "Ask Moss Code to decompile, trace calls, or explain bytecode...",
-                    onChange: makeDraftChanged,
-                    onSubmit: .Some(.SubmitPrompt),
-                    styles: [.FlexGrow(1.0), .MinHeight(.Px(44.0))],
-                    key: "prompt-composer")
-                Button(
-                    label: sendLabel,
-                    onClick: .SubmitPrompt,
-                    styles: [
-                        .PaddingXY(horizontal: 18.0, vertical: 11.0),
-                        .Background(colorRgb8(r: 217, g: 119, b: 87)),
-                        .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
-                    ])
-            }
-        }
-    }
-}
-
 func view(state: AppState): Element<AppAction> {
     let tb = defaultTitlebarInsets()
 
@@ -1743,6 +1628,18 @@ func testConfigAndEndpoints(): Bool {
             return false
         },
     }
+    // Verify <think>...</think> streaming splitter across partial tag chunk boundaries.
+    var tf = newThinkStreamFilter()
+    let t1 = feedThinkFilter(filter: &tf, chunk: "<thi")
+    let t2 = feedThinkFilter(filter: &tf, chunk: "nk>plan step 1</th")
+    let t3 = feedThinkFilter(filter: &tf, chunk: "ink>\nFinal answer!")
+    let t4 = flushThinkFilter(filter: &tf)
+    let allThink = t1.thinkingDelta + t2.thinkingDelta + t3.thinkingDelta + t4.thinkingDelta
+    let allVis = t1.visibleDelta + t2.visibleDelta + t3.visibleDelta + t4.visibleDelta
+    if allThink != "plan step 1" || allVis != "Final answer!" {
+        print(value: "FAIL: ThinkStreamFilter mismatch think='\(allThink)' vis='\(allVis)'")
+        return false
+    }
     return true
 }
 
@@ -1801,6 +1698,18 @@ func testInProcessMossAndMcp(): Bool {
         rawBody: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"moss_propose_rename\",\"arguments\":{\"symbol\":\"a\",\"new_name\":\"computeHash\",\"reason\":\"SHA-256 loop\"}}}")
     if !renameRes.proposedRename || renameRes.renameNewName != "computeHash" {
         print(value: "FAIL: MCP tools/call moss_propose_rename did not emit overlay proposal")
+        return false
+    }
+    // Verify <think>...</think> streaming splitter across partial tag chunk boundaries.
+    var tf = newThinkStreamFilter()
+    let t1 = feedThinkFilter(filter: &tf, chunk: "<thi")
+    let t2 = feedThinkFilter(filter: &tf, chunk: "nk>plan step 1</th")
+    let t3 = feedThinkFilter(filter: &tf, chunk: "ink>\nFinal answer!")
+    let t4 = flushThinkFilter(filter: &tf)
+    let allThink = t1.thinkingDelta + t2.thinkingDelta + t3.thinkingDelta + t4.thinkingDelta
+    let allVis = t1.visibleDelta + t2.visibleDelta + t3.visibleDelta + t4.visibleDelta
+    if allThink != "plan step 1" || allVis != "Final answer!" {
+        print(value: "FAIL: ThinkStreamFilter mismatch think='\(allThink)' vis='\(allVis)'")
         return false
     }
     return true
@@ -1915,6 +1824,74 @@ func testSettingsSplitDialog(): Bool {
             return false
         }
     }
+    // Verify <think>...</think> streaming splitter across partial tag chunk boundaries.
+    var tf = newThinkStreamFilter()
+    let t1 = feedThinkFilter(filter: &tf, chunk: "<thi")
+    let t2 = feedThinkFilter(filter: &tf, chunk: "nk>plan step 1</th")
+    let t3 = feedThinkFilter(filter: &tf, chunk: "ink>\nFinal answer!")
+    let t4 = flushThinkFilter(filter: &tf)
+    let allThink = t1.thinkingDelta + t2.thinkingDelta + t3.thinkingDelta + t4.thinkingDelta
+    let allVis = t1.visibleDelta + t2.visibleDelta + t3.visibleDelta + t4.visibleDelta
+    if allThink != "plan step 1" || allVis != "Final answer!" {
+        print(value: "FAIL: ThinkStreamFilter mismatch think='\(allThink)' vis='\(allVis)'")
+        return false
+    }
+    return true
+}
+
+func testSlashCommandsAndComposer(): Bool {
+    var state = initialAppState(overrideTarget: defaultSampleTargetPath())
+    state.autoDiscoverProviders = false
+    state.composerModelMenuOpen = true
+
+    // Verify composer upward DropdownButton model picker renders and registers topmostPopoverNode.
+    var tree = newRetainedTree()
+    var actions: [AppAction] = []
+    reconcile(tree: &tree, root: view(state: state), actions: &actions)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1400.0, availableHeight: 860.0)
+    if tree.topmostPopoverNode < 0 {
+        print(value: "FAIL: composer model picker DropdownButton did not open popover")
+        return false
+    }
+    let popR = tree.nodes[tree.topmostPopoverNode].paintRect
+    let trigR = tree.nodes[tree.nodes[tree.topmostPopoverNode].parentIdx].paintRect
+    if popR.y + popR.height > trigR.y + 1.0 {
+        print(value: "FAIL: composer model picker did not open upward above composer")
+        return false
+    }
+
+    // Verify /help and /clear slash commands work deterministically.
+    var win: Window
+    match openWindow(options: WindowOptions(
+        title: "Slash Command Test",
+        logicalWidth: 640,
+        logicalHeight: 480,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { win = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not open window for slash command test")
+            return false
+        },
+    }
+    var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
+    state.draft = "/help"
+    let _c1 = update(state: &state, action: .SubmitPrompt, tasks: &tasks)
+    if state.sessions[0].messages.count != 1 || state.sessions[0].messages[0].modelLabel != "command" {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: /help slash command did not insert help message")
+        return false
+    }
+    state.draft = "/clear"
+    let _c2 = update(state: &state, action: .SubmitPrompt, tasks: &tasks)
+    consume tasks.shutdown()
+    consume win.close()
+    if state.sessions[0].messages.count != 0 {
+        print(value: "FAIL: /clear slash command did not clear session messages")
+        return false
+    }
     return true
 }
 
@@ -1922,6 +1899,7 @@ func runSmokeTest(): Int {
     if !testConfigAndEndpoints() { return 1 }
     if !testInProcessMossAndMcp() { return 1 }
     if !testSettingsSplitDialog() { return 1 }
+    if !testSlashCommandsAndComposer() { return 1 }
 
     var state = initialAppState(overrideTarget: defaultSampleTargetPath())
     state.autoDiscoverProviders = false
@@ -1955,6 +1933,8 @@ func runSmokeTest(): Int {
             .Emit(.SelectSettingsTab(.Mcp)),
             .Emit(.SelectSettingsTab(.General)),
             .Emit(.CloseSettings),
+            .Emit(.ToggleComposerModelMenu),
+            .Emit(.CloseComposerModelMenu),
             .Emit(.SetActiveProvider(demoId)),
             .Emit(.QuickPrompt("Decompile the selected method")),
         ]),
