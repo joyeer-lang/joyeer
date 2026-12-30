@@ -45,6 +45,9 @@ public struct RetainedNode {
     public let isResizeHandle: Bool
     public let resizeFromEnd: Bool
     public let isModal: Bool
+    public let isPopover: Bool
+    public let popoverPlacement: PopoverPlacement
+    public let popoverOffset: Float
     public let actionIndex: Int
     public let changeHandlerIndex: Int
     public let submitActionIndex: Int
@@ -83,6 +86,9 @@ public struct RetainedTree {
     public var hoveredNode: Int
     public var focusedNode: Int
     public var topmostModalNode: Int
+    public var topmostPopoverNode: Int
+    var lastViewportWidth: Float
+    var lastViewportHeight: Float
 
     public func nodeCount(): Int {
         return self.nodes.count
@@ -108,7 +114,10 @@ public func newRetainedTree(): RetainedTree {
         rootIdx: -1,
         hoveredNode: -1,
         focusedNode: -1,
-        topmostModalNode: -1)
+        topmostModalNode: -1,
+        topmostPopoverNode: -1,
+        lastViewportWidth: 0.0,
+        lastViewportHeight: 0.0)
 }
 
 func childIdentity(parentPath: String, key: String?, index: Int): String {
@@ -218,6 +227,9 @@ func reconcileElement<A: Copyable>(
     var isResizeHandle = false
     var resizeFromEnd = false
     var isModal = false
+    var isPopover = false
+    var popoverPlacement: PopoverPlacement = .BottomStart
+    var popoverOffset: Float = 6.0
     var actionIdx: Int = -1
     var changeIdx: Int = -1
     var submitIdx: Int = -1
@@ -317,6 +329,18 @@ func reconcileElement<A: Copyable>(
                 .None => {},
             }
         },
+        .Popover(placement: pl, offset: off, onDismiss: dismissOpt) => {
+            isPopover = true
+            popoverPlacement = pl
+            popoverOffset = off
+            match dismissOpt {
+                .Some(act) => {
+                    actionIdx = actions.count
+                    &actions.append(element: act)
+                },
+                .None => {},
+            }
+        },
     }
 
     if actionIdx < 0 {
@@ -372,6 +396,9 @@ func reconcileElement<A: Copyable>(
         isResizeHandle: isResizeHandle,
         resizeFromEnd: resizeFromEnd,
         isModal: isModal,
+        isPopover: isPopover,
+        popoverPlacement: popoverPlacement,
+        popoverOffset: popoverOffset,
         actionIndex: actionIdx,
         changeHandlerIndex: changeIdx,
         submitActionIndex: submitIdx,
@@ -396,6 +423,9 @@ func reconcileElement<A: Copyable>(
     }
     if isModal {
         &tree.topmostModalNode = nodeIdx
+    }
+    if isPopover {
+        &tree.topmostPopoverNode = nodeIdx
     }
 
     if parentIdx >= 0 {
@@ -459,6 +489,7 @@ public func reconcileFull<A: Copyable>(
     &tree.hoveredNode = -1
     &tree.focusedNode = -1
     &tree.topmostModalNode = -1
+    &tree.topmostPopoverNode = -1
     &actions = []
     &changeHandlers = []
     &dragHandlers = []
@@ -480,6 +511,11 @@ public func reconcileFull<A: Copyable>(
         parentIdx: -1)
     &tree.rootIdx = rootIdx
     &tree.ephemeral = nextEphemeral
+    if tree.topmostModalNode >= 0 && tree.topmostPopoverNode >= 0 {
+        if !isDescendantOrSelf(tree: tree, nodeIdx: tree.topmostPopoverNode, ancestorIdx: tree.topmostModalNode) {
+            &tree.topmostPopoverNode = -1
+        }
+    }
 }
 
 public func reconcileWithInputs<A: Copyable>(
@@ -749,13 +785,17 @@ extension PrecomputedMeasurer: LayoutMeasurer {
     }
 }
 
-func updatePaintGeometry(
+func updatePaintGeometryNode(
     tree: inout RetainedTree,
     nodeIdx: Int,
     offsetX: Float,
     offsetY: Float,
     scrollOffsetY: Float,
-    clipRect: Rect): Void {
+    clipRect: Rect,
+    allowPopoverRoot: Bool): Void {
+    if !allowPopoverRoot && tree.nodes[nodeIdx].isPopover {
+        return
+    }
     let raw = tree.layoutTree.layoutOf(node: tree.nodes[nodeIdx].layoutId).toRect()
     let shifted = Rect(
         x: raw.x + offsetX,
@@ -772,9 +812,11 @@ func updatePaintGeometry(
         var maxBottom: Float = raw.y + tree.nodes[nodeIdx].style.flex.padding.top
         var c = tree.nodes[nodeIdx].firstChild
         while c >= 0 {
-            let cr = tree.layoutTree.layoutOf(node: tree.nodes[c].layoutId)
-            let cb = cr.y + cr.height + tree.nodes[c].style.flex.margin.bottom
-            if cb > maxBottom { maxBottom = cb }
+            if !tree.nodes[c].isPopover {
+                let cr = tree.layoutTree.layoutOf(node: tree.nodes[c].layoutId)
+                let cb = cr.y + cr.height + tree.nodes[c].style.flex.margin.bottom
+                if cb > maxBottom { maxBottom = cb }
+            }
             c = tree.nodes[c].nextSibling
         }
         let contentH = (maxBottom - raw.y) + tree.nodes[nodeIdx].style.flex.padding.bottom
@@ -790,15 +832,110 @@ func updatePaintGeometry(
 
     var child = tree.nodes[nodeIdx].firstChild
     while child >= 0 {
-        updatePaintGeometry(
+        updatePaintGeometryNode(
             tree: &tree,
             nodeIdx: child,
             offsetX: offsetX,
             offsetY: offsetY,
             scrollOffsetY: childScrollY,
-            clipRect: childClip)
+            clipRect: childClip,
+            allowPopoverRoot: false)
         child = tree.nodes[child].nextSibling
     }
+}
+
+func positionPopovers(tree: inout RetainedTree): Void {
+    let vpW = tree.lastViewportWidth
+    let vpH = tree.lastViewportHeight
+    let margin: Float = 8.0
+    var i = 0
+    while i < tree.nodes.count {
+        if tree.nodes[i].isPopover {
+            let pIdx = tree.nodes[i].parentIdx
+            let anchor = if pIdx >= 0 && pIdx < tree.nodes.count {
+                tree.nodes[pIdx].paintRect
+            } else {
+                unclippedRect()
+            }
+            let raw = tree.layoutTree.layoutOf(node: tree.nodes[i].layoutId).toRect()
+            let pw = raw.width
+            let ph = raw.height
+            let off = tree.nodes[i].popoverOffset
+            let pl = tree.nodes[i].popoverPlacement
+
+            var tx = anchor.x
+            var ty = anchor.y + anchor.height + off
+            match pl {
+                .BottomStart => {
+                    tx = anchor.x
+                    ty = anchor.y + anchor.height + off
+                },
+                .BottomEnd => {
+                    tx = anchor.x + anchor.width - pw
+                    ty = anchor.y + anchor.height + off
+                },
+                .TopStart => {
+                    tx = anchor.x
+                    ty = anchor.y - ph - off
+                },
+                .TopEnd => {
+                    tx = anchor.x + anchor.width - pw
+                    ty = anchor.y - ph - off
+                },
+            }
+
+            if vpH > 0.0 {
+                let isBottom = pl == .BottomStart || pl == .BottomEnd
+                if isBottom && ty + ph > vpH - margin {
+                    let altY = anchor.y - ph - off
+                    if altY >= margin {
+                        ty = altY
+                    }
+                } else if !isBottom && ty < margin {
+                    let altY = anchor.y + anchor.height + off
+                    if altY + ph <= vpH - margin {
+                        ty = altY
+                    }
+                }
+                let maxY = maxFloat(a: margin, b: vpH - ph - margin)
+                if ty > maxY { ty = maxY }
+                if ty < margin { ty = margin }
+            }
+            if vpW > 0.0 {
+                let maxX = maxFloat(a: margin, b: vpW - pw - margin)
+                if tx > maxX { tx = maxX }
+                if tx < margin { tx = margin }
+            }
+
+            updatePaintGeometryNode(
+                tree: &tree,
+                nodeIdx: i,
+                offsetX: tx - raw.x,
+                offsetY: ty - raw.y,
+                scrollOffsetY: 0.0,
+                clipRect: unclippedRect(),
+                allowPopoverRoot: true)
+        }
+        i += 1
+    }
+}
+
+func updatePaintGeometry(
+    tree: inout RetainedTree,
+    nodeIdx: Int,
+    offsetX: Float,
+    offsetY: Float,
+    scrollOffsetY: Float,
+    clipRect: Rect): Void {
+    updatePaintGeometryNode(
+        tree: &tree,
+        nodeIdx: nodeIdx,
+        offsetX: offsetX,
+        offsetY: offsetY,
+        scrollOffsetY: scrollOffsetY,
+        clipRect: clipRect,
+        allowPopoverRoot: false)
+    positionPopovers(tree: &tree)
 }
 
 // Computes Flexbox layout and ScrollView paint/clip geometry headlessly (no GPU/text engine needed).
@@ -809,6 +946,8 @@ public func layoutRetainedTreeHeadless(
     dpiScale: Float = 1.0,
     safeArea: Edges = zeroEdges()): Void {
     if tree.rootIdx < 0 { return }
+    &tree.lastViewportWidth = availableWidth
+    &tree.lastViewportHeight = availableHeight
     let innerW = maxFloat(a: 0.0, b: availableWidth - safeArea.left - safeArea.right)
     let innerH = maxFloat(a: 0.0, b: availableHeight - safeArea.top - safeArea.bottom)
     var measurer = HeadlessLeafMeasurer(nodes: tree.nodes)
@@ -840,6 +979,8 @@ public func layoutRetainedTree(
     dpiScale: Float = 1.0,
     safeArea: Edges = zeroEdges()): Void {
     if tree.rootIdx < 0 { return }
+    &tree.lastViewportWidth = availableWidth
+    &tree.lastViewportHeight = availableHeight
     let innerW = maxFloat(a: 0.0, b: availableWidth - safeArea.left - safeArea.right)
     let innerH = maxFloat(a: 0.0, b: availableHeight - safeArea.top - safeArea.bottom)
     var measurer = newPrecomputedMeasurer(count: tree.layoutTree.nodeCount())
@@ -997,7 +1138,11 @@ func hitTestNode(
     nodeIdx: Int,
     x: Float,
     y: Float,
-    ancestorScroll: Int): HitResult {
+    ancestorScroll: Int,
+    allowPopoverRoot: Bool): HitResult {
+    if !allowPopoverRoot && tree.nodes[nodeIdx].isPopover {
+        return emptyHitResult()
+    }
     let clip = tree.nodes[nodeIdx].clipRect
     if !pointInClip(clip: clip, x: x, y: y) {
         return emptyHitResult()
@@ -1020,9 +1165,11 @@ func hitTestNode(
     let selfAction = tree.nodes[nodeIdx].actionIndex
 
     // Walk children in reverse paint order via intrusive prevSibling links (zero allocations).
-    // A Modal backdrop captures clicks only outside its children; clicks inside a dialog panel
-    // must never bubble up to the backdrop's onDismiss action.
+    // Modal backdrops and Popover surfaces isolate clicks: clicks inside their children
+    // must never bubble up to the overlay's onDismiss action.
     let nodeIsModal = tree.nodes[nodeIdx].isModal
+    let nodeIsPopover = tree.nodes[nodeIdx].isPopover
+    let isolatesDismiss = nodeIsModal || nodeIsPopover
     var c = tree.nodes[nodeIdx].lastChild
     while c >= 0 {
         let hit = hitTestNode(
@@ -1030,9 +1177,10 @@ func hitTestNode(
             nodeIdx: c,
             x: x,
             y: y,
-            ancestorScroll: nextScroll)
+            ancestorScroll: nextScroll,
+            allowPopoverRoot: false)
         if hit.nodeIndex >= 0 {
-            if hit.actionIndex < 0 && selfAction >= 0 && !nodeIsModal {
+            if hit.actionIndex < 0 && selfAction >= 0 && !isolatesDismiss {
                 return HitResult(
                     nodeIndex: hit.nodeIndex,
                     actionIndex: selfAction,
@@ -1044,6 +1192,12 @@ func hitTestNode(
     }
 
     if insideSelf {
+        if nodeIsPopover {
+            return HitResult(
+                nodeIndex: nodeIdx,
+                actionIndex: -1,
+                scrollNodeIndex: nextScroll)
+        }
         return HitResult(
             nodeIndex: nodeIdx,
             actionIndex: selfAction,
@@ -1062,9 +1216,26 @@ func isDescendantOrSelf(tree: RetainedTree, nodeIdx: Int, ancestorIdx: Int): Boo
 }
 
 // Performs reverse-paint-order clipped hit testing against `tree`.
-// When a Modal overlay is present, hit testing is isolated to the topmost modal subtree.
+// When a Popover or Modal overlay is present, hit testing is isolated to the topmost overlay.
 public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
     if tree.rootIdx < 0 { return emptyHitResult() }
+    if tree.topmostPopoverNode >= 0 && tree.topmostPopoverNode < tree.nodes.count {
+        let popIdx = tree.topmostPopoverNode
+        let insidePop = hitTestNode(
+            tree: tree,
+            nodeIdx: popIdx,
+            x: x,
+            y: y,
+            ancestorScroll: -1,
+            allowPopoverRoot: true)
+        if insidePop.nodeIndex >= 0 {
+            return insidePop
+        }
+        return HitResult(
+            nodeIndex: popIdx,
+            actionIndex: tree.nodes[popIdx].actionIndex,
+            scrollNodeIndex: -1)
+    }
     let hitRoot = if tree.topmostModalNode >= 0 && tree.topmostModalNode < tree.nodes.count {
         tree.topmostModalNode
     } else {
@@ -1091,7 +1262,7 @@ public func hitTest(tree: RetainedTree, x: Float, y: Float): HitResult {
         }
         i -= 1
     }
-    return hitTestNode(tree: tree, nodeIdx: hitRoot, x: x, y: y, ancestorScroll: -1)
+    return hitTestNode(tree: tree, nodeIdx: hitRoot, x: x, y: y, ancestorScroll: -1, allowPopoverRoot: false)
 }
 
 // Updates hovered flags on nodes along the hit chain without firing application Actions.
@@ -1670,7 +1841,11 @@ func paintNode(
     textSys: inout TextSystem,
     fonts: FontPalette,
     scene: inout Scene,
-    dpiScale: Float): Void {
+    dpiScale: Float,
+    allowPopoverRoot: Bool): Void {
+    if !allowPopoverRoot && tree.nodes[nodeIdx].isPopover {
+        return
+    }
     let rect = tree.nodes[nodeIdx].paintRect
     let clip = tree.nodes[nodeIdx].clipRect
 
@@ -1942,7 +2117,8 @@ func paintNode(
             textSys: &textSys,
             fonts: fonts,
             scene: &scene,
-            dpiScale: dpiScale)
+            dpiScale: dpiScale,
+            allowPopoverRoot: false)
         child = tree.nodes[child].nextSibling
     }
 
@@ -1981,7 +2157,8 @@ public func paintRetainedTree(
         textSys: &textSys,
         fonts: fonts,
         scene: &scene,
-        dpiScale: dpiScale)
+        dpiScale: dpiScale,
+        allowPopoverRoot: false)
 
     // Paint active/hovered ResizeHandle highlight bars on top of adjacent panes so
     // neither side's background occludes the centered 3px resize indicator.
@@ -2021,5 +2198,24 @@ public func paintRetainedTree(
             }
         }
         i += 1
+    }
+
+    // Paint anchored Popover overlays in the topmost pass so ancestor ScrollViews
+    // and sibling containers never clip or occlude open dropdown menus.
+    var pi = 0
+    while pi < tree.nodes.count {
+        if tree.nodes[pi].isPopover &&
+            (tree.topmostModalNode < 0 || isDescendantOrSelf(tree: tree, nodeIdx: pi, ancestorIdx: tree.topmostModalNode)) {
+            paintNode(
+                tree: tree,
+                nodeIdx: pi,
+                window: window,
+                textSys: &textSys,
+                fonts: fonts,
+                scene: &scene,
+                dpiScale: dpiScale,
+                allowPopoverRoot: true)
+        }
+        pi += 1
     }
 }

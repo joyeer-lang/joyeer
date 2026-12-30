@@ -1,0 +1,773 @@
+import UI
+
+// =========================================================================
+// Claude Code-Style Conversation Feed, Markdown/Code Blocks, & Composer
+// =========================================================================
+
+func joinCodeLines(lines: borrowing [String]): String {
+    var out = ""
+    var i = 0
+    while i < lines.count {
+        if i > 0 { out = out + "\n" }
+        out = out + lines[i]
+        i += 1
+    }
+    return out
+}
+
+func viewToolCallCard(messageId: Int, tool: ToolCall): Element<AppAction> {
+    let dotColor = match tool.status {
+        .Done => colorRgb8(r: 52, g: 211, b: 153),
+        .Running => colorRgb8(r: 251, g: 191, b: 36),
+        .Error => colorRgb8(r: 248, g: 113, b: 113),
+    }
+    let statusText = match tool.status {
+        .Done => "done",
+        .Running => "running...",
+        .Error => "error",
+    }
+
+    return View(
+        styles: [
+            .FlexDirection(.Column),
+            .Gap(6.0),
+            .PaddingXY(horizontal: 11.0, vertical: 7.0),
+            .CornerRadius(8.0),
+            .Background(colorRgb8(r: 17, g: 22, b: 32)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+            .Transition(ms: 100),
+            .Hover([.Background(colorRgb8(r: 22, g: 29, b: 42))]),
+        ],
+        key: "tool-\(messageId)-\(tool.id)",
+        onClick: .Some(.ToggleToolCall(messageId: messageId, toolId: tool.id))) {
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            View(styles: [
+                .Width(.Px(7.0)),
+                .Height(.Px(7.0)),
+                .CornerRadius(4.0),
+                .Background(dotColor),
+                .FlexShrink(0.0),
+            ])
+            Text(
+                value: tool.name,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.0),
+                    .FontWeight(.SemiBold),
+                    .Color(colorRgb8(r: 232, g: 140, b: 108)),
+                ])
+            if tool.summary.count > 0 {
+                Text(
+                    value: tool.summary,
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.5),
+                        .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                        .FlexGrow(1.0),
+                        .MinWidth(.Px(0.0)),
+                    ])
+            } else {
+                Spacer()
+            }
+            Text(
+                value: statusText,
+                styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(dotColor)])
+            Icon(
+                name: if tool.expanded { .ChevronUp } else { .ChevronDown },
+                size: 13.0,
+                color: colorRgb8(r: 100, g: 116, b: 139))
+        }
+        if tool.expanded && tool.detail.count > 0 {
+            Paragraph(
+                value: tool.detail,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(11.5),
+                    .LineHeight(1.42),
+                    .Color(colorRgb8(r: 168, g: 180, b: 198)),
+                    .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                    .CornerRadius(6.0),
+                    .Background(colorRgb8(r: 11, g: 15, b: 21)),
+                ])
+        }
+    }
+}
+
+func viewThinkingBlock(msg: ChatMessage): Element<AppAction> {
+    let isActiveThinking = msg.streaming && msg.content.count == 0
+    let label = if isActiveThinking { "Thinking..." } else { "Thought process" }
+
+    return VStack(
+        gap: 6.0,
+        styles: [
+            .PaddingXY(horizontal: 11.0, vertical: 7.0),
+            .CornerRadius(8.0),
+            .Background(colorRgb8(r: 16, g: 21, b: 31)),
+            .Border(width: 1.0, color: colorRgba8(r: 148, g: 163, b: 184, a: 22)),
+        ],
+        key: "think-\(msg.id)") {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(7.0),
+                .Align(.Center),
+            ],
+            key: "think-toggle-\(msg.id)",
+            onClick: .Some(.ToggleThinking(messageId: msg.id))) {
+            Icon(
+                name: if msg.thinkingExpanded { .ChevronDown } else { .ChevronRight },
+                size: 13.0,
+                color: colorRgb8(r: 148, g: 163, b: 184))
+            Icon(
+                name: .Sparkles,
+                size: 12.5,
+                color: if isActiveThinking { colorRgb8(r: 251, g: 191, b: 36) } else { colorRgb8(r: 148, g: 163, b: 184) })
+            Text(
+                value: label,
+                styles: [
+                    .FontSize(12.0),
+                    .FontWeight(.Medium),
+                    .Color(if isActiveThinking { colorRgb8(r: 253, g: 224, b: 71) } else { colorRgb8(r: 148, g: 163, b: 184) }),
+                ])
+            Spacer()
+            Text(
+                value: if msg.thinkingExpanded { "Hide" } else { "Show" },
+                styles: [.FontSize(11.0), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+        }
+        if msg.thinkingExpanded {
+            Paragraph(
+                value: msg.thinking,
+                styles: [
+                    .FontSize(12.0),
+                    .LineHeight(1.48),
+                    .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                    .PaddingEdges(Edges(top: 4.0, right: 4.0, bottom: 2.0, left: 10.0)),
+                ])
+        }
+    }
+}
+
+func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
+    let bodyColor = colorRgb8(r: 226, g: 232, b: 240)
+    return match block {
+        .Heading(level: lvl, text: txt) => Paragraph(
+            value: txt,
+            styles: [
+                .FontSize(if lvl <= 2 { 15.5 } else { 14.0 }),
+                .FontWeight(.SemiBold),
+                .Color(colorRgb8(r: 248, g: 250, b: 252)),
+                .PaddingEdges(Edges(top: 4.0, right: 0.0, bottom: 0.0, left: 0.0)),
+            ]),
+        .Paragraph(text: txt) => RichText(
+            spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+            styles: [.FontSize(13.5), .LineHeight(1.55), .Color(bodyColor)]),
+        .Bullet(text: txt) => HStack(gap: 8.0, styles: [.Align(.Start)]) {
+            Text(
+                value: "•",
+                styles: [.FontSize(13.5), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+            RichText(
+                spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+                styles: [.FontSize(13.5), .LineHeight(1.5), .Color(bodyColor), .FlexGrow(1.0)])
+        },
+        .CodeBlock(lang: lang, lines: codeLines) => {
+            let rawCode = joinCodeLines(lines: codeLines)
+            let langLabel = if lang.count > 0 { lang } else { "code" }
+            return VStack(
+                gap: 0.0,
+                styles: [
+                    .Padding(1.0),
+                    .CornerRadius(10.0),
+                    .Background(colorRgb8(r: 11, g: 15, b: 21)),
+                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 22)),
+                ]) {
+                HStack(
+                    gap: 8.0,
+                    styles: [
+                        .Align(.Center),
+                        .PaddingXY(horizontal: 12.0, vertical: 6.0),
+                        .Background(colorRgb8(r: 17, g: 22, b: 32)),
+                        .CornerRadii(Corners(topLeft: 9.0, topRight: 9.0, bottomRight: 0.0, bottomLeft: 0.0)),
+                    ]) {
+                    Text(
+                        value: langLabel,
+                        styles: [
+                            .FontFamily(.Mono),
+                            .FontSize(11.0),
+                            .FontWeight(.SemiBold),
+                            .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                        ])
+                    Spacer()
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(5.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 7.0, vertical: 3.0),
+                            .CornerRadius(5.0),
+                            .Transition(ms: 90),
+                            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
+                        ],
+                        onClick: .Some(.CopyText(rawCode))) {
+                        Icon(name: .Copy, size: 11.5, color: colorRgb8(r: 148, g: 163, b: 184))
+                        Text(value: "Copy", styles: [.FontSize(11.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                    }
+                }
+                Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 14))
+                VStack(gap: 2.0, styles: [.Padding(12.0)]) {
+                    for codeLine in codeLines {
+                        RichText(
+                            spans: highlightCodeLine(line: codeLine),
+                            styles: [.FontFamily(.Mono), .FontSize(12.0), .LineHeight(1.45)])
+                    }
+                }
+            }
+        },
+    }
+}
+
+func viewMessage(msg: ChatMessage): Element<AppAction> {
+    if msg.role == .User {
+        return HStack(
+            gap: 10.0,
+            styles: [
+                .Align(.Start),
+                .PaddingXY(horizontal: 14.0, vertical: 11.0),
+                .CornerRadius(11.0),
+                .Background(colorRgb8(r: 24, g: 31, b: 44)),
+                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+            ],
+            key: "msg-\(msg.id)") {
+            Text(
+                value: ">",
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(13.5),
+                    .FontWeight(.Bold),
+                    .Color(colorRgb8(r: 217, g: 119, b: 87)),
+                    .FlexShrink(0.0),
+                ])
+            Paragraph(
+                value: msg.content,
+                styles: [
+                    .FontSize(13.5),
+                    .LineHeight(1.5),
+                    .Color(colorRgb8(r: 248, g: 250, b: 252)),
+                    .FlexGrow(1.0),
+                ])
+        }
+    }
+
+    let blocks = parseMarkdownBlocks(text: msg.content)
+    return VStack(
+        gap: 10.0,
+        styles: [
+            .PaddingEdges(Edges(top: 4.0, right: 6.0, bottom: 8.0, left: 6.0)),
+        ],
+        key: "msg-\(msg.id)") {
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            View(styles: [
+                .Width(.Px(20.0)),
+                .Height(.Px(20.0)),
+                .CornerRadius(6.0),
+                .Background(colorRgba8(r: 217, g: 119, b: 87, a: 36)),
+                .Justify(.Center),
+                .Align(.Center),
+                .FlexShrink(0.0),
+            ]) {
+                Icon(name: .Sparkles, size: 12.0, color: colorRgb8(r: 232, g: 140, b: 108))
+            }
+            Text(
+                value: "Moss Code",
+                styles: [
+                    .FontSize(12.5),
+                    .FontWeight(.SemiBold),
+                    .Color(colorRgb8(r: 241, g: 245, b: 249)),
+                ])
+            if msg.modelLabel.count > 0 {
+                Text(
+                    value: msg.modelLabel,
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.0),
+                        .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                        .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                        .CornerRadius(5.0),
+                        .Background(colorRgb8(r: 20, g: 26, b: 38)),
+                    ])
+            }
+            if msg.streaming {
+                Text(
+                    value: if msg.content.count == 0 && msg.thinking.count == 0 && msg.toolCalls.count == 0 {
+                        "Thinking..."
+                    } else {
+                        "Streaming..."
+                    },
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.0),
+                        .FontWeight(.Medium),
+                        .Color(colorRgb8(r: 251, g: 191, b: 36)),
+                    ])
+            }
+        }
+        if msg.thinking.count > 0 {
+            viewThinkingBlock(msg: msg)
+        }
+        for tool in msg.toolCalls {
+            viewToolCallCard(messageId: msg.id, tool: tool)
+        }
+        for blk in blocks {
+            viewMarkdownBlock(block: blk)
+        }
+        if msg.streaming && msg.content.count == 0 && msg.thinking.count == 0 && msg.toolCalls.count == 0 {
+            Text(
+                value: "Waiting for response from " + (if msg.modelLabel.count > 0 { msg.modelLabel } else { "model" }) + "...",
+                styles: [.FontSize(12.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+        }
+    }
+}
+
+func viewStarterPromptCard(
+    icon: LucideIcon,
+    title: String,
+    subtitle: String,
+    prompt: String,
+    key: String): Element<AppAction> {
+    return View(
+        styles: [
+            .FlexDirection(.Column),
+            .Gap(5.0),
+            .FlexGrow(1.0),
+            .MinWidth(.Px(0.0)),
+            .Padding(12.0),
+            .CornerRadius(10.0),
+            .Background(colorRgb8(r: 18, g: 23, b: 34)),
+            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+            .Transition(ms: 100),
+            .Hover([.Background(colorRgb8(r: 25, g: 32, b: 47))]),
+        ],
+        key: key,
+        onClick: .Some(.QuickPrompt(prompt))) {
+        HStack(gap: 6.0, styles: [.Align(.Center)]) {
+            Icon(name: icon, size: 13.5, color: colorRgb8(r: 232, g: 140, b: 108))
+            Text(value: title, styles: [.FontSize(12.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+        }
+        Paragraph(
+            value: subtitle,
+            styles: [.FontSize(11.5), .LineHeight(1.38), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+            selectable: false)
+    }
+}
+
+func viewEmptySessionWelcome(state: AppState): Element<AppAction> {
+    return VStack(
+        gap: 18.0,
+        styles: [
+            .PaddingEdges(Edges(top: 32.0, right: 12.0, bottom: 16.0, left: 12.0)),
+        ]) {
+        VStack(gap: 8.0) {
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                View(styles: [
+                    .Width(.Px(32.0)),
+                    .Height(.Px(32.0)),
+                    .CornerRadius(9.0),
+                    .Background(colorRgba8(r: 217, g: 119, b: 87, a: 36)),
+                    .Justify(.Center),
+                    .Align(.Center),
+                ]) {
+                    Icon(name: .Sparkles, size: 17.0, color: colorRgb8(r: 232, g: 140, b: 108))
+                }
+                VStack(gap: 2.0) {
+                    Text(
+                        value: "Moss Code",
+                        styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    Text(
+                        value: activeProviderName(state: state) + " · " + activeModelDisplayLabel(state: state),
+                        styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                }
+            }
+            Paragraph(
+                value: "Ask anything directly, or decompile and inspect the active JVM binary using local Ollama models or GitHub Copilot. Try `/help` for slash commands.",
+                styles: [.FontSize(13.0), .LineHeight(1.5), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                selectable: false)
+        }
+
+        HStack(gap: 10.0) {
+            viewStarterPromptCard(
+                icon: .FileCode,
+                title: "Decompile Method",
+                subtitle: "Reconstruct clean Java strictly from active bytecode & CFG.",
+                prompt: "Decompile the currently selected method into clean Java source based strictly on its bytecode and CFG. Output the code in a ```java block and explain key logic.",
+                key: "starter-decompile")
+            viewStarterPromptCard(
+                icon: .GitBranch,
+                title: "Explain Control Flow",
+                subtitle: "Analyze basic blocks, dominators, loops, and branches.",
+                prompt: "Explain the control-flow graph, loops, exception edges, and branching conditions of the selected method.",
+                key: "starter-cfg")
+            viewStarterPromptCard(
+                icon: .Layers,
+                title: "Deobfuscate Names",
+                subtitle: "Propose evidence-backed symbol renames via Moss overlay.",
+                prompt: "Identify any unclear or obfuscated method/variable names in the active class and call moss_propose_rename with evidence-backed names.",
+                key: "starter-rename")
+        }
+    }
+}
+
+func viewComposerModelPicker(state: AppState): Element<AppAction> {
+    let activeIdx = activeProviderIndex(state: state)
+    let activeId = if activeIdx >= 0 { state.providers[activeIdx].id } else { -1 }
+    let activeModel = activeModelName(state: state)
+    let pillLabel = activeModelDisplayLabel(state: state)
+
+    return DropdownButton(
+        label: pillLabel,
+        open: state.composerModelMenuOpen,
+        onToggle: .ToggleComposerModelMenu,
+        onDismiss: .CloseComposerModelMenu,
+        icon: .Some(.Sparkles),
+        showChevron: true,
+        placement: .TopStart,
+        offset: 8.0,
+        menuWidth: 320.0,
+        buttonBackground: colorRgb8(r: 26, g: 33, b: 48),
+        buttonHoverBackground: colorRgb8(r: 34, g: 43, b: 62),
+        buttonActiveBackground: colorRgb8(r: 36, g: 46, b: 66),
+        buttonBorder: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+        buttonActiveBorder: colorRgb8(r: 217, g: 119, b: 87),
+        buttonTextColor: colorRgb8(r: 241, g: 245, b: 249),
+        buttonIconColor: colorRgb8(r: 232, g: 140, b: 108),
+        buttonStyles: [.PaddingXY(horizontal: 10.0, vertical: 5.5), .CornerRadius(8.0)],
+        key: "composer-model-picker") {
+        VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+            var pi = 0
+            while pi < state.providers.count {
+                let p = state.providers[pi]
+                if p.kind == .Ollama {
+                    Text(
+                        value: p.name + " (" + p.baseUrl + ")",
+                        styles: [
+                            .FontSize(10.5),
+                            .FontWeight(.SemiBold),
+                            .Color(colorRgb8(r: 100, g: 116, b: 139)),
+                            .PaddingEdges(Edges(top: 4.0, right: 8.0, bottom: 2.0, left: 8.0)),
+                        ])
+                    if p.discoveredModels.count > 0 {
+                        for m in p.discoveredModels {
+                            let isSel = p.id == activeId && activeModel == m.name
+                            let meta = ollamaModelMetaLabel(m: m)
+                            DropdownMenuItem(
+                                title: m.name,
+                                onClick: .SwitchComposerModel(providerId: p.id, model: m.name),
+                                icon: .Some(.Terminal),
+                                iconColor: providerIconFg(kind: .Ollama),
+                                iconBackground: providerIconBg(kind: .Ollama),
+                                badge: meta,
+                                badgeColor: colorRgb8(r: 148, g: 163, b: 184),
+                                badgeBackground: colorRgb8(r: 28, g: 36, b: 52),
+                                selected: isSel,
+                                key: "cmp-ollama-\(p.id)-" + m.name)
+                        }
+                    } else {
+                        DropdownMenuItem(
+                            title: if p.busy { "Scanning local Ollama..." } else { "Refresh local Ollama models" },
+                            onClick: .FetchOllamaModels(providerId: p.id),
+                            description: if p.ollamaReachable {
+                                "No models installed yet — run `ollama pull <model>`."
+                            } else {
+                                "Click to query " + p.baseUrl + "/api/tags"
+                            },
+                            icon: .Some(.RefreshCw),
+                            iconColor: providerIconFg(kind: .Ollama),
+                            iconBackground: providerIconBg(kind: .Ollama),
+                            key: "cmp-ollama-refresh-\(p.id)")
+                    }
+                } else if p.kind == .GitHubCopilot {
+                    let isSel = p.id == activeId
+                    let sub = if p.accountLogin.count > 0 { "@" + p.accountLogin } else { "GitHub Copilot" }
+                    DropdownMenuItem(
+                        title: p.model,
+                        onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
+                        icon: .Some(.Sparkles),
+                        iconColor: providerIconFg(kind: .GitHubCopilot),
+                        iconBackground: providerIconBg(kind: .GitHubCopilot),
+                        badge: sub,
+                        badgeColor: providerIconFg(kind: .GitHubCopilot),
+                        badgeBackground: providerIconBg(kind: .GitHubCopilot),
+                        selected: isSel,
+                        key: "cmp-copilot-\(p.id)")
+                } else {
+                    let isSel = p.id == activeId
+                    DropdownMenuItem(
+                        title: "Offline Demo",
+                        onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
+                        icon: .Some(.Code),
+                        iconColor: providerIconFg(kind: .Demo),
+                        iconBackground: providerIconBg(kind: .Demo),
+                        selected: isSel,
+                        key: "cmp-demo-\(p.id)")
+                }
+                pi += 1
+            }
+            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+            DropdownMenuItem(
+                title: "Manage model providers...",
+                onClick: .OpenSettingsTab(.ModelProviders),
+                icon: .Some(.Settings),
+                iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                key: "cmp-manage-providers")
+        }
+    }
+}
+
+func viewSlashChip(label: String, command: String, key: String): Element<AppAction> {
+    return View(
+        styles: [
+            .PaddingXY(horizontal: 7.0, vertical: 3.0),
+            .CornerRadius(6.0),
+            .Background(colorRgb8(r: 24, g: 31, b: 45)),
+            .Transition(ms: 90),
+            .Hover([.Background(colorRgb8(r: 34, g: 44, b: 64))]),
+        ],
+        key: key,
+        onClick: .Some(.QuickPrompt(command))) {
+        Text(
+            value: label,
+            styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+    }
+}
+
+func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
+    let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
+    let headerRightPad: Float = if state.inspectorVisible { 16.0 } else { 12.0 + tb.right }
+    let sIdx = activeSessionIndex(state: state)
+    let session = state.sessions[sIdx]
+    let canSend = !state.isStreaming && trimAsciiSpaces(text: state.draft).count > 0
+    let ctxSummary = activeContextSummary(ws: state.workspace)
+
+    return VStack(
+        gap: 0.0,
+        styles: [.FlexGrow(1.0), .MinWidth(.Px(320.0)), .Height(.Percent(100.0))],
+        key: "conversation-pane") {
+        // Minimal Claude Code-style top bar
+        HStack(
+            gap: 10.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .FlexShrink(0.0),
+                .PaddingEdges(Edges(top: 0.0, right: headerRightPad, bottom: 0.0, left: headerLeftPad)),
+                .Align(.Center),
+                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+            ],
+            key: "conversation-titlebar") {
+            if !state.sidebarVisible {
+                SidebarToggleButton(
+                    expanded: false,
+                    onClick: .ToggleSidebar,
+                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                    key: "sidebar-toggle")
+            }
+            Text(
+                value: session.title,
+                styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+            Spacer()
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(6.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 9.0, vertical: 4.0),
+                    .CornerRadius(7.0),
+                    .Background(colorRgb8(r: 20, g: 26, b: 38)),
+                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+                    .Transition(ms: 100),
+                    .Hover([.Background(colorRgb8(r: 28, g: 37, b: 54))]),
+                ],
+                key: "titlebar-provider-pill",
+                onClick: .Some(.OpenSettingsTab(.ModelProviders))) {
+                Icon(name: .LayoutGrid, size: 12.5, color: colorRgb8(r: 147, g: 197, b: 253))
+                Text(
+                    value: "\(activeProviderName(state: state)) · \(activeModelDisplayLabel(state: state))",
+                    styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+            }
+            if !state.inspectorVisible {
+                InspectorToggleButton(
+                    expanded: false,
+                    onClick: .ToggleInspector,
+                    iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                    hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                    key: "inspector-toggle")
+            }
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 14))
+
+        // Scrollable centered conversation feed
+        ScrollView(
+            styles: [
+                .FlexGrow(1.0),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 16.0, right: 20.0, bottom: 16.0, left: 20.0)),
+            ],
+            key: "chat-feed-\(session.id)") {
+            VStack(
+                gap: 16.0,
+                styles: [.Width(.Percent(100.0)), .MaxWidth(.Px(820.0))]) {
+                if session.messages.count == 0 {
+                    viewEmptySessionWelcome(state: state)
+                } else {
+                    for msg in session.messages {
+                        viewMessage(msg: msg)
+                    }
+                }
+            }
+        }
+
+        // Elevated Claude Code-style composer dock (centered, max-width 820px)
+        VStack(
+            gap: 0.0,
+            styles: [
+                .FlexShrink(0.0),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 4.0, right: 20.0, bottom: 16.0, left: 20.0)),
+                .Background(colorRgb8(r: 13, g: 17, b: 23)),
+            ]) {
+            VStack(
+                gap: 8.0,
+                styles: [
+                    .Width(.Percent(100.0)),
+                    .MaxWidth(.Px(820.0)),
+                    .PaddingEdges(Edges(top: 10.0, right: 12.0, bottom: 10.0, left: 12.0)),
+                    .CornerRadius(14.0),
+                    .Background(colorRgb8(r: 20, g: 26, b: 37)),
+                    .Border(
+                        width: 1.0,
+                        color: if state.isStreaming {
+                            colorRgba8(r: 217, g: 119, b: 87, a: 110)
+                        } else {
+                            colorRgba8(r: 255, g: 255, b: 255, a: 26)
+                        }),
+                    .Shadow(blur: 20.0, offsetY: 6.0, color: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.34)),
+                ],
+                key: "composer-card") {
+                // Top context & slash-command strip
+                HStack(gap: 6.0, styles: [.Align(.Center)]) {
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(5.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 8.0, vertical: 3.5),
+                            .CornerRadius(6.0),
+                            .Background(if state.attachActiveContext {
+                                colorRgba8(r: 56, g: 189, b: 248, a: 26)
+                            } else {
+                                colorRgb8(r: 24, g: 31, b: 45)
+                            }),
+                            .Border(
+                                width: 1.0,
+                                color: if state.attachActiveContext {
+                                    colorRgba8(r: 56, g: 189, b: 248, a: 68)
+                                } else {
+                                    colorRgba8(r: 255, g: 255, b: 255, a: 16)
+                                }),
+                            .Transition(ms: 90),
+                        ],
+                        key: "composer-ctx-chip",
+                        onClick: .Some(.ToggleAttachContext)) {
+                        Icon(
+                            name: .FileCode,
+                            size: 11.5,
+                            color: if state.attachActiveContext { colorRgb8(r: 125, g: 211, b: 252) } else { colorRgb8(r: 100, g: 116, b: 139) })
+                        Text(
+                            value: if state.attachActiveContext { "@" + ctxSummary } else { "Context OFF" },
+                            styles: [
+                                .FontFamily(.Mono),
+                                .FontSize(11.0),
+                                .Color(if state.attachActiveContext { colorRgb8(r: 186, g: 230, b: 253) } else { colorRgb8(r: 100, g: 116, b: 139) }),
+                            ])
+                    }
+                    Spacer()
+                    viewSlashChip(label: "/decompile", command: "/decompile", key: "slash-decompile")
+                    viewSlashChip(label: "/cfg", command: "/cfg", key: "slash-cfg")
+                    viewSlashChip(label: "/rename", command: "/rename", key: "slash-rename")
+                    viewSlashChip(label: "/clear", command: "/clear", key: "slash-clear")
+                }
+
+                // Multi-line borderless prompt input
+                TextArea(
+                    value: state.draft,
+                    placeholder: "Ask Moss Code anything... (Enter to send, Shift+Enter for newline, /help)",
+                    onChange: makeDraftChanged,
+                    onSubmit: .Some(.SubmitPrompt),
+                    styles: [
+                        .Width(.Percent(100.0)),
+                        .MinHeight(.Px(44.0)),
+                        .PaddingXY(horizontal: 4.0, vertical: 4.0),
+                        .Background(colorTransparent()),
+                        .Border(width: 0.0, color: colorTransparent()),
+                        .Color(colorRgb8(r: 248, g: 250, b: 252)),
+                        .FontSize(13.5),
+                    ],
+                    key: "prompt-composer")
+
+                // Bottom toolbar inside composer: model switcher + Send/Stop button
+                HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    viewComposerModelPicker(state: state)
+                    Spacer()
+                    Text(
+                        value: if state.isStreaming { "Streaming response..." } else { "Enter ↵ · Shift+Enter newline" },
+                        styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
+                    if state.isStreaming {
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(5.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 11.0, vertical: 6.5),
+                                .CornerRadius(8.0),
+                                .Background(colorRgb8(r: 127, g: 29, b: 29)),
+                                .Border(width: 1.0, color: colorRgba8(r: 248, g: 113, b: 113, a: 80)),
+                                .Transition(ms: 100),
+                                .Hover([.Background(colorRgb8(r: 153, g: 38, b: 38))]),
+                            ],
+                            key: "btn-stop-stream",
+                            onClick: .Some(.StopStreaming)) {
+                            Icon(name: .Square, size: 12.0, color: colorRgb8(r: 254, g: 202, b: 202))
+                            Text(value: "Stop", styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 254, g: 226, b: 226))])
+                        }
+                    } else {
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(5.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 12.0, vertical: 6.5),
+                                .CornerRadius(8.0),
+                                .Background(if canSend { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 36, g: 44, b: 58) }),
+                                .Transition(ms: 100),
+                                .Hover([.Background(if canSend { colorRgb8(r: 232, g: 136, b: 103) } else { colorRgb8(r: 42, g: 51, b: 68) })]),
+                            ],
+                            key: "btn-send-prompt",
+                            onClick: .Some(.SubmitPrompt)) {
+                            Icon(
+                                name: .Send,
+                                size: 12.5,
+                                color: if canSend { colorRgb8(r: 255, g: 255, b: 255) } else { colorRgb8(r: 100, g: 116, b: 139) })
+                            Text(
+                                value: "Send",
+                                styles: [
+                                    .FontSize(12.0),
+                                    .FontWeight(.SemiBold),
+                                    .Color(if canSend { colorRgb8(r: 255, g: 255, b: 255) } else { colorRgb8(r: 100, g: 116, b: 139) }),
+                                ])
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

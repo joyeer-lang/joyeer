@@ -3,7 +3,6 @@ import System
 
 let defaultCopilotClientId: String = "Iv1.b507a08c87ecfe98"
 let defaultOllamaUrl: String = "http://127.0.0.1:11434"
-let defaultOllamaModel: String = "qwen2.5-coder:7b"
 let defaultCopilotModel: String = "gpt-4o"
 let defaultMcpPort: Int = 9741
 
@@ -14,14 +13,15 @@ struct ParsedEndpoint {
     let basePath: String
 }
 
+struct DetectedCopilotAccount {
+    let oauthToken: String
+    let user: String
+}
+
 struct PersistedConfig {
-    let provider: ProviderKind
+    let activeProviderId: Int
+    let providers: [ConfiguredProvider]
     let attachActiveContext: Bool
-    let ollamaBaseUrl: String
-    let ollamaModel: String
-    let copilotOAuthToken: String
-    let copilotClientId: String
-    let copilotModel: String
     let mcpPort: Int
     let mcpReadOnly: Bool
     let lastTargetPath: String
@@ -160,39 +160,65 @@ func ensureParentDirExists(filePath: borrowing String): Void {
     }
 }
 
-// Recursively scans a parsed GitHub Copilot hosts.json / apps.json object for an "oauth_token" string.
-func extractOAuthTokenFromJson(value: borrowing JsonValue): String {
-    return match value {
+func appendUniqueCopilotAccount(
+    accounts: inout [DetectedCopilotAccount],
+    oauthToken: borrowing String,
+    user: borrowing String): Void {
+    if oauthToken.count == 0 { return }
+    var i = 0
+    while i < accounts.count {
+        if accounts[i].oauthToken == oauthToken {
+            return
+        }
+        i += 1
+    }
+    &accounts.append(element: DetectedCopilotAccount(oauthToken: oauthToken, user: user))
+}
+
+// Recursively scans a parsed GitHub Copilot hosts.json / apps.json object for oauth_token + user entries.
+func collectCopilotAccountsFromJson(value: borrowing JsonValue, out: inout [DetectedCopilotAccount]): Void {
+    match value {
         .ObjectVal(fields) => {
+            var foundTok = ""
+            var foundUser = ""
             var i = 0
             while i < fields.count {
                 if fields[i].key == "oauth_token" {
                     match jsonAsString(value: fields[i].value) {
-                        .Some(tok) => {
-                            if tok.count > 0 { return tok }
-                        },
+                        .Some(tok) => { if tok.count > 0 { foundTok = tok } },
+                        .None => {},
+                    }
+                } else if fields[i].key == "user" {
+                    match jsonAsString(value: fields[i].value) {
+                        .Some(u) => { if u.count > 0 { foundUser = u } },
                         .None => {},
                     }
                 }
                 i += 1
             }
+            if foundTok.count > 0 {
+                appendUniqueCopilotAccount(accounts: &out, oauthToken: foundTok, user: foundUser)
+            }
             var j = 0
             while j < fields.count {
-                let nested = extractOAuthTokenFromJson(value: fields[j].value)
-                if nested.count > 0 { return nested }
+                collectCopilotAccountsFromJson(value: fields[j].value, out: &out)
                 j += 1
             }
-            return ""
         },
-        _ => "",
+        _ => {},
     }
 }
 
-func detectLocalCopilotToken(): String {
+func detectLocalCopilotAccounts(): [DetectedCopilotAccount] {
+    var accounts: [DetectedCopilotAccount] = []
     let envTok = envOrEmpty(name: "GITHUB_COPILOT_TOKEN")
-    if envTok.count > 0 { return envTok }
+    if envTok.count > 0 {
+        appendUniqueCopilotAccount(accounts: &accounts, oauthToken: envTok, user: "")
+    }
     let ghTok = envOrEmpty(name: "GH_COPILOT_TOKEN")
-    if ghTok.count > 0 { return ghTok }
+    if ghTok.count > 0 {
+        appendUniqueCopilotAccount(accounts: &accounts, oauthToken: ghTok, user: "")
+    }
 
     var candidates: [String] = []
     if isWindows() {
@@ -220,8 +246,7 @@ func detectLocalCopilotToken(): String {
             .Ok(text) => {
                 match parseJson(input: text) {
                     .Ok(doc) => {
-                        let found = extractOAuthTokenFromJson(value: doc)
-                        if found.count > 0 { return found }
+                        collectCopilotAccountsFromJson(value: doc, out: &accounts)
                     },
                     .Err(_) => {},
                 }
@@ -230,7 +255,7 @@ func detectLocalCopilotToken(): String {
         }
         i += 1
     }
-    return ""
+    return accounts
 }
 
 func providerToConfigString(provider: ProviderKind): String {
@@ -247,15 +272,92 @@ func providerFromConfigString(text: borrowing String): ProviderKind {
     return .Demo
 }
 
+func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
+    return match kind {
+        .Ollama => ConfiguredProvider(
+            id: id,
+            kind: .Ollama,
+            name: "Ollama (Local)",
+            model: "",
+            baseUrl: defaultOllamaUrl,
+            discoveredModels: [],
+            ollamaReachable: false,
+            autoFetched: false,
+            oauthToken: "",
+            clientId: defaultCopilotClientId,
+            accountLogin: "",
+            sessionToken: "",
+            sessionEndpoint: "",
+            sessionExpiresAt: 0,
+            deviceUserCode: "",
+            deviceVerificationUri: "",
+            statusText: "Auto-discovering local models from Ollama...",
+            busy: false),
+        .GitHubCopilot => ConfiguredProvider(
+            id: id,
+            kind: .GitHubCopilot,
+            name: "GitHub Copilot",
+            model: defaultCopilotModel,
+            baseUrl: "",
+            discoveredModels: [],
+            ollamaReachable: false,
+            autoFetched: false,
+            oauthToken: "",
+            clientId: defaultCopilotClientId,
+            accountLogin: "",
+            sessionToken: "",
+            sessionEndpoint: "",
+            sessionExpiresAt: 0,
+            deviceUserCode: "",
+            deviceVerificationUri: "",
+            statusText: "Sign in with GitHub Device Flow, auto-detect a local token, or paste an OAuth token.",
+            busy: false),
+        .Demo => ConfiguredProvider(
+            id: id,
+            kind: .Demo,
+            name: "Offline Demo",
+            model: "moss-local-demo",
+            baseUrl: "",
+            discoveredModels: [],
+            ollamaReachable: false,
+            autoFetched: false,
+            oauthToken: "",
+            clientId: defaultCopilotClientId,
+            accountLogin: "",
+            sessionToken: "",
+            sessionEndpoint: "",
+            sessionExpiresAt: 0,
+            deviceUserCode: "",
+            deviceVerificationUri: "",
+            statusText: "Zero-network local preview powered by in-process Moss disassembly.",
+            busy: false),
+    }
+}
+
+func serializeProviderJson(p: borrowing ConfiguredProvider): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "id", value: .IntVal(p.id)),
+        JsonField(key: "kind", value: .StringVal(providerToConfigString(provider: p.kind))),
+        JsonField(key: "name", value: .StringVal(p.name)),
+        JsonField(key: "model", value: .StringVal(p.model)),
+        JsonField(key: "base_url", value: .StringVal(p.baseUrl)),
+        JsonField(key: "oauth_token", value: .StringVal(p.oauthToken)),
+        JsonField(key: "client_id", value: .StringVal(p.clientId)),
+        JsonField(key: "account_login", value: .StringVal(p.accountLogin)),
+    ])
+}
+
 func serializeConfigJson(cfg: borrowing PersistedConfig): String {
+    var provArr: [JsonValue] = []
+    var i = 0
+    while i < cfg.providers.count {
+        &provArr.append(element: serializeProviderJson(p: cfg.providers[i]))
+        i += 1
+    }
     let root = JsonValue.ObjectVal([
-        JsonField(key: "provider", value: .StringVal(providerToConfigString(provider: cfg.provider))),
+        JsonField(key: "active_provider_id", value: .IntVal(cfg.activeProviderId)),
+        JsonField(key: "providers", value: .ArrayVal(provArr)),
         JsonField(key: "attach_active_context", value: .BoolVal(cfg.attachActiveContext)),
-        JsonField(key: "ollama_base_url", value: .StringVal(cfg.ollamaBaseUrl)),
-        JsonField(key: "ollama_model", value: .StringVal(cfg.ollamaModel)),
-        JsonField(key: "copilot_oauth_token", value: .StringVal(cfg.copilotOAuthToken)),
-        JsonField(key: "copilot_client_id", value: .StringVal(cfg.copilotClientId)),
-        JsonField(key: "copilot_model", value: .StringVal(cfg.copilotModel)),
         JsonField(key: "mcp_port", value: .IntVal(cfg.mcpPort)),
         JsonField(key: "mcp_read_only", value: .BoolVal(cfg.mcpReadOnly)),
         JsonField(key: "last_target_path", value: .StringVal(cfg.lastTargetPath)),
@@ -293,30 +395,119 @@ func jsonIntOrDefault(obj: borrowing JsonValue, key: String, fallback: Int): Int
     }
 }
 
+func deserializeProviderJson(item: borrowing JsonValue, fallbackId: Int): ConfiguredProvider {
+    let id = jsonIntOrDefault(obj: item, key: "id", fallback: fallbackId)
+    let kind = providerFromConfigString(
+        text: jsonStringOrDefault(obj: item, key: "kind", fallback: "ollama"))
+    var p = makeDefaultProvider(id: if id > 0 { id } else { fallbackId }, kind: kind)
+    let name = jsonStringOrDefault(obj: item, key: "name", fallback: p.name)
+    let model = jsonStringOrDefault(obj: item, key: "model", fallback: p.model)
+    let baseUrl = jsonStringOrDefault(obj: item, key: "base_url", fallback: p.baseUrl)
+    let tok = jsonStringOrDefault(obj: item, key: "oauth_token", fallback: "")
+    let cid = jsonStringOrDefault(obj: item, key: "client_id", fallback: defaultCopilotClientId)
+    let login = jsonStringOrDefault(obj: item, key: "account_login", fallback: "")
+    p.name = if name.count > 0 { name } else { providerDisplayName(provider: kind) }
+    p.model = if model.count > 0 { model } else { p.model }
+    if kind == .Ollama {
+        p.baseUrl = if baseUrl.count > 0 { baseUrl } else { defaultOllamaUrl }
+    } else {
+        p.baseUrl = baseUrl
+    }
+    p.oauthToken = tok
+    p.clientId = if cid.count > 0 { cid } else { defaultCopilotClientId }
+    p.accountLogin = login
+    if kind == .GitHubCopilot && tok.count > 0 {
+        p.statusText = if login.count > 0 {
+            "Signed in as @" + login + " (ready to exchange session token)."
+        } else {
+            "OAuth token configured (click 'Test & Verify' to check subscription)."
+        }
+    }
+    return p
+}
+
 func deserializeConfigJson(text: borrowing String, defaults: borrowing PersistedConfig): PersistedConfig {
     let doc = match parseJson(input: text) {
         .Ok(v) => v,
         .Err(_) => { return defaults },
     }
-    let prov = providerFromConfigString(
-        text: jsonStringOrDefault(obj: doc, key: "provider", fallback: providerToConfigString(provider: defaults.provider)))
     let attach = jsonBoolOrDefault(obj: doc, key: "attach_active_context", fallback: defaults.attachActiveContext)
-    let ollamaUrl = jsonStringOrDefault(obj: doc, key: "ollama_base_url", fallback: defaults.ollamaBaseUrl)
-    let ollamaModel = jsonStringOrDefault(obj: doc, key: "ollama_model", fallback: defaults.ollamaModel)
-    let copilotTok = jsonStringOrDefault(obj: doc, key: "copilot_oauth_token", fallback: defaults.copilotOAuthToken)
-    let copilotClient = jsonStringOrDefault(obj: doc, key: "copilot_client_id", fallback: defaults.copilotClientId)
-    let copilotModel = jsonStringOrDefault(obj: doc, key: "copilot_model", fallback: defaults.copilotModel)
     let mcpPort = jsonIntOrDefault(obj: doc, key: "mcp_port", fallback: defaults.mcpPort)
     let mcpReadOnly = jsonBoolOrDefault(obj: doc, key: "mcp_read_only", fallback: defaults.mcpReadOnly)
     let lastTarget = jsonStringOrDefault(obj: doc, key: "last_target_path", fallback: defaults.lastTargetPath)
+
+    // New multi-provider array schema
+    match jsonObjectGet(value: doc, key: "providers") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    var parsedProviders: [ConfiguredProvider] = []
+                    var i = 0
+                    while i < items.count {
+                        &parsedProviders.append(element: deserializeProviderJson(item: items[i], fallbackId: i + 1))
+                        i += 1
+                    }
+                    let reqActive = jsonIntOrDefault(obj: doc, key: "active_provider_id", fallback: defaults.activeProviderId)
+                    let activeId = if findProviderIndex(providers: parsedProviders, id: reqActive) >= 0 {
+                        reqActive
+                    } else if parsedProviders.count > 0 {
+                        parsedProviders[0].id
+                    } else {
+                        0
+                    }
+                    return PersistedConfig(
+                        activeProviderId: activeId,
+                        providers: parsedProviders,
+                        attachActiveContext: attach,
+                        mcpPort: if mcpPort > 0 && mcpPort <= 65535 { mcpPort } else { defaultMcpPort },
+                        mcpReadOnly: mcpReadOnly,
+                        lastTargetPath: lastTarget)
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+
+    // Legacy single-provider config.json migration
+    let legacyProv = providerFromConfigString(
+        text: jsonStringOrDefault(obj: doc, key: "provider", fallback: "ollama"))
+    let ollamaUrl = jsonStringOrDefault(obj: doc, key: "ollama_base_url", fallback: defaultOllamaUrl)
+    let ollamaModel = jsonStringOrDefault(obj: doc, key: "ollama_model", fallback: "")
+    let copilotTok = jsonStringOrDefault(obj: doc, key: "copilot_oauth_token", fallback: "")
+    let copilotClient = jsonStringOrDefault(obj: doc, key: "copilot_client_id", fallback: defaultCopilotClientId)
+    let copilotModel = jsonStringOrDefault(obj: doc, key: "copilot_model", fallback: defaultCopilotModel)
+
+    var migrated: [ConfiguredProvider] = []
+    var ollamaEntry = makeDefaultProvider(id: 1, kind: .Ollama)
+    ollamaEntry.baseUrl = if ollamaUrl.count > 0 { ollamaUrl } else { defaultOllamaUrl }
+    ollamaEntry.model = ollamaModel
+    &migrated.append(element: ollamaEntry)
+
+    var activeId = 1
+    if copilotTok.count > 0 || legacyProv == .GitHubCopilot {
+        var copilotEntry = makeDefaultProvider(id: 2, kind: .GitHubCopilot)
+        copilotEntry.oauthToken = copilotTok
+        copilotEntry.clientId = if copilotClient.count > 0 { copilotClient } else { defaultCopilotClientId }
+        copilotEntry.model = if copilotModel.count > 0 { copilotModel } else { defaultCopilotModel }
+        if copilotTok.count > 0 {
+            copilotEntry.statusText = "OAuth token configured (ready to exchange session token)."
+        }
+        &migrated.append(element: copilotEntry)
+        if legacyProv == .GitHubCopilot {
+            activeId = 2
+        }
+    }
+    if legacyProv == .Demo {
+        let demoId = migrated.count + 1
+        &migrated.append(element: makeDefaultProvider(id: demoId, kind: .Demo))
+        activeId = demoId
+    }
+
     return PersistedConfig(
-        provider: prov,
+        activeProviderId: activeId,
+        providers: migrated,
         attachActiveContext: attach,
-        ollamaBaseUrl: if ollamaUrl.count > 0 { ollamaUrl } else { defaultOllamaUrl },
-        ollamaModel: if ollamaModel.count > 0 { ollamaModel } else { defaultOllamaModel },
-        copilotOAuthToken: copilotTok,
-        copilotClientId: if copilotClient.count > 0 { copilotClient } else { defaultCopilotClientId },
-        copilotModel: if copilotModel.count > 0 { copilotModel } else { defaultCopilotModel },
         mcpPort: if mcpPort > 0 && mcpPort <= 65535 { mcpPort } else { defaultMcpPort },
         mcpReadOnly: mcpReadOnly,
         lastTargetPath: lastTarget)
@@ -343,23 +534,43 @@ func defaultSampleTargetPath(): String {
 func loadPersistedConfig(): PersistedConfig {
     let envOllamaUrl = envOrEmpty(name: "OLLAMA_HOST")
     let envOllamaModel = envOrEmpty(name: "OLLAMA_MODEL")
-    let detectedCopilot = detectLocalCopilotToken()
     let envClientId = envOrEmpty(name: "GITHUB_COPILOT_CLIENT_ID")
-    let initialProvider: ProviderKind = if detectedCopilot.count > 0 {
-        .GitHubCopilot
-    } else if envOllamaUrl.count > 0 || envOllamaModel.count > 0 {
-        .Ollama
-    } else {
-        .Ollama
+    let detectedCopilot = detectLocalCopilotAccounts()
+
+    var initialProviders: [ConfiguredProvider] = []
+    var nextId = 1
+
+    var ollamaEntry = makeDefaultProvider(id: nextId, kind: .Ollama)
+    nextId += 1
+    if envOllamaUrl.count > 0 { ollamaEntry.baseUrl = envOllamaUrl }
+    if envOllamaModel.count > 0 { ollamaEntry.model = envOllamaModel }
+    &initialProviders.append(element: ollamaEntry)
+
+    var activeId = ollamaEntry.id
+    var ci = 0
+    while ci < detectedCopilot.count {
+        let acct = detectedCopilot[ci]
+        var copilotEntry = makeDefaultProvider(id: nextId, kind: .GitHubCopilot)
+        nextId += 1
+        copilotEntry.oauthToken = acct.oauthToken
+        copilotEntry.accountLogin = acct.user
+        if envClientId.count > 0 { copilotEntry.clientId = envClientId }
+        copilotEntry.statusText = if acct.user.count > 0 {
+            "Auto-detected GitHub Copilot token for @" + acct.user + "."
+        } else {
+            "Auto-detected local GitHub Copilot OAuth token."
+        }
+        if ci == 0 {
+            activeId = copilotEntry.id
+        }
+        &initialProviders.append(element: copilotEntry)
+        ci += 1
     }
+
     let defaults = PersistedConfig(
-        provider: initialProvider,
+        activeProviderId: activeId,
+        providers: initialProviders,
         attachActiveContext: true,
-        ollamaBaseUrl: if envOllamaUrl.count > 0 { envOllamaUrl } else { defaultOllamaUrl },
-        ollamaModel: if envOllamaModel.count > 0 { envOllamaModel } else { defaultOllamaModel },
-        copilotOAuthToken: detectedCopilot,
-        copilotClientId: if envClientId.count > 0 { envClientId } else { defaultCopilotClientId },
-        copilotModel: defaultCopilotModel,
         mcpPort: defaultMcpPort,
         mcpReadOnly: false,
         lastTargetPath: defaultSampleTargetPath())

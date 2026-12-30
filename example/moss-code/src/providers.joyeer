@@ -138,8 +138,67 @@ func sleepMillis(ms: Int): Void {
 // =========================================================================
 
 struct OllamaFetchJob {
+    let providerId: Int
     let baseUrl: String
     var reply: TaskReply<AppAction>
+}
+
+func formatModelSizeBytes(bytes: Int): String {
+    if bytes <= 0 { return "" }
+    let mb = bytes / (1024 * 1024)
+    if mb >= 1024 {
+        let tenths = (bytes * 10) / (1024 * 1024 * 1024)
+        let whole = tenths / 10
+        let frac = tenths % 10
+        return "\(whole).\(frac) GB"
+    }
+    if mb > 0 {
+        return "\(mb) MB"
+    }
+    let kb = bytes / 1024
+    return "\(kb) KB"
+}
+
+func parseOllamaTagsJson(body: borrowing String): Result<[OllamaModelInfo], String> {
+    let doc = match parseJson(input: body) {
+        .Ok(v) => v,
+        .Err(err) => { return .Err("Failed to parse Ollama /api/tags JSON: " + err) },
+    }
+    var models: [OllamaModelInfo] = []
+    match jsonObjectGet(value: doc, key: "models") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    var i = 0
+                    while i < items.count {
+                        let item = items[i]
+                        let name = jsonStringOrDefault(obj: item, key: "name", fallback: "")
+                        if name.count > 0 {
+                            let sizeBytes = jsonIntOrDefault(obj: item, key: "size", fallback: 0)
+                            var paramSize = ""
+                            var quant = ""
+                            match jsonObjectGet(value: item, key: "details") {
+                                .Some(detObj) => {
+                                    paramSize = jsonStringOrDefault(obj: detObj, key: "parameter_size", fallback: "")
+                                    quant = jsonStringOrDefault(obj: detObj, key: "quantization_level", fallback: "")
+                                },
+                                .None => {},
+                            }
+                            &models.append(element: OllamaModelInfo(
+                                name: name,
+                                parameterSize: paramSize,
+                                quantization: quant,
+                                sizeLabel: formatModelSizeBytes(bytes: sizeBytes)))
+                        }
+                        i += 1
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    return .Ok(models)
 }
 
 func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
@@ -147,6 +206,7 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
         .Ok(v) => v,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
                 status: "Invalid Ollama URL: " + err))
@@ -162,11 +222,12 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
         path: path,
         headers: "Accept: application/json\r\n",
         body: [],
-        timeoutMs: 8000,
+        timeoutMs: 3000,
         userAgent: "MossCode/0.1.0") {
         .Ok(r) => r,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
                 status: "Cannot reach Ollama at \(job.baseUrl): " + err))
@@ -175,46 +236,30 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
     }
     if resp.statusCode < 200 || resp.statusCode >= 300 {
         let _s = consume job.reply.send(action: .OllamaModelsFetched(
+            providerId: job.providerId,
             ok: false,
             models: [],
             status: "Ollama HTTP \(resp.statusCode): " + truncateText(text: resp.body, maxBytes: 240)))
         return
     }
-    let doc = match parseJson(input: resp.body) {
-        .Ok(v) => v,
+    let models = match parseOllamaTagsJson(body: resp.body) {
+        .Ok(list) => list,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
-                status: "Failed to parse Ollama /api/tags JSON: " + err))
+                status: err))
             return
         },
     }
-    var models: [String] = []
-    match jsonObjectGet(value: doc, key: "models") {
-        .Some(arrVal) => {
-            match jsonAsArray(value: arrVal) {
-                .Some(items) => {
-                    var i = 0
-                    while i < items.count {
-                        let name = jsonStringOrDefault(obj: items[i], key: "name", fallback: "")
-                        if name.count > 0 {
-                            &models.append(element: name)
-                        }
-                        i += 1
-                    }
-                },
-                .None => {},
-            }
-        },
-        .None => {},
-    }
     let msg = if models.count > 0 {
-        "Connected to Ollama (\(models.count) local models found)."
+        "Connected to local Ollama (\(models.count) installed model(s) loaded from /api/tags)."
     } else {
-        "Connected to Ollama, but no local models are installed yet (run `ollama pull qwen2.5-coder:7b`)."
+        "Connected to Ollama, but no local models are installed yet (run `ollama pull <model>`)."
     }
     let _s = consume job.reply.send(action: .OllamaModelsFetched(
+        providerId: job.providerId,
         ok: true,
         models: models,
         status: msg))
@@ -228,6 +273,31 @@ struct CopilotSessionInfo {
     let token: String
     let endpoint: String
     let expiresAt: Int
+}
+
+func fetchGitHubAccountLogin(oauthToken: borrowing String): String {
+    if oauthToken.count == 0 { return "" }
+    let headers = "Authorization: token " + oauthToken + "\r\nAccept: application/json\r\n"
+    let resp = match httpRequest(
+        method: "GET",
+        useTls: true,
+        host: "api.github.com",
+        port: 443,
+        path: "/user",
+        headers: headers,
+        body: [],
+        timeoutMs: 8000,
+        userAgent: "MossCode/0.1.0") {
+        .Ok(r) => r,
+        .Err(_) => { return "" },
+    }
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        return ""
+    }
+    return match parseJson(input: resp.body) {
+        .Ok(doc) => jsonStringOrDefault(obj: doc, key: "login", fallback: ""),
+        .Err(_) => "",
+    }
 }
 
 func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSessionInfo, String> {
@@ -271,32 +341,40 @@ func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSe
 }
 
 struct CopilotTestJob {
+    let providerId: Int
     let oauthToken: String
     var reply: TaskReply<AppAction>
 }
 
 func testCopilotWorker(job: consuming CopilotTestJob): Void {
+    let login = fetchGitHubAccountLogin(oauthToken: job.oauthToken)
     match exchangeCopilotSessionToken(oauthToken: job.oauthToken) {
         .Ok(info) => {
+            let acctPart = if login.count > 0 { " for @" + login } else { "" }
             let _s = consume job.reply.send(action: .CopilotSessionReady(
+                providerId: job.providerId,
                 ok: true,
                 sessionToken: info.token,
                 endpoint: info.endpoint,
                 expiresAt: info.expiresAt,
-                status: "Copilot subscription verified (" + info.endpoint + ")."))
+                accountLogin: login,
+                status: "Copilot subscription verified" + acctPart + " (" + info.endpoint + ")."))
         },
         .Err(err) => {
             let _s = consume job.reply.send(action: .CopilotSessionReady(
+                providerId: job.providerId,
                 ok: false,
                 sessionToken: "",
                 endpoint: "",
                 expiresAt: 0,
+                accountLogin: login,
                 status: err))
         },
     }
 }
 
 struct CopilotDeviceFlowJob {
+    let providerId: Int
     let clientId: String
     var stream: StreamSender<AppAction>
 }
@@ -320,8 +398,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Ok(r) => r,
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
+                providerId: job.providerId,
                 ok: false,
                 oauthToken: "",
+                accountLogin: "",
                 status: "Failed to start GitHub Device Flow: " + err))
             consume job.stream.finish()
             return
@@ -329,8 +409,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     }
     if initResp.statusCode < 200 || initResp.statusCode >= 300 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
+            providerId: job.providerId,
             ok: false,
             oauthToken: "",
+            accountLogin: "",
             status: "GitHub Device Flow HTTP \(initResp.statusCode): " + truncateText(text: initResp.body, maxBytes: 240)))
         consume job.stream.finish()
         return
@@ -339,8 +421,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Ok(v) => v,
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
+                providerId: job.providerId,
                 ok: false,
                 oauthToken: "",
+                accountLogin: "",
                 status: "Invalid JSON from GitHub Device Flow: " + err))
             consume job.stream.finish()
             return
@@ -353,14 +437,17 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     if intervalSec < 5 { intervalSec = 5 }
     if deviceCode.count == 0 || userCode.count == 0 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
+            providerId: job.providerId,
             ok: false,
             oauthToken: "",
+            accountLogin: "",
             status: "GitHub Device Flow response missing device_code/user_code."))
         consume job.stream.finish()
         return
     }
 
     let okReady = job.stream.emit(action: .CopilotDeviceCodeReady(
+        providerId: job.providerId,
         userCode: userCode,
         verificationUri: verifyUri,
         status: "Open \(verifyUri) in your browser and enter code \(userCode). Waiting for authorization..."))
@@ -398,10 +485,14 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
             .Ok(doc) => {
                 let tok = jsonStringOrDefault(obj: doc, key: "access_token", fallback: "")
                 if tok.count > 0 {
+                    let login = fetchGitHubAccountLogin(oauthToken: tok)
+                    let acctPart = if login.count > 0 { " as @" + login } else { "" }
                     let _ok = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
                         ok: true,
                         oauthToken: tok,
-                        status: "Signed in to GitHub Copilot! Click 'Test Copilot' or start chatting."))
+                        accountLogin: login,
+                        status: "Signed in to GitHub Copilot" + acctPart + "! Click 'Test & Verify' or start chatting."))
                     consume job.stream.finish()
                     return
                 }
@@ -413,8 +504,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
                     continue
                 } else if errCode.count > 0 {
                     let _e = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
                         ok: false,
                         oauthToken: "",
+                        accountLogin: "",
                         status: "GitHub Device Flow stopped: " + errCode))
                     consume job.stream.finish()
                     return
@@ -424,8 +517,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         }
     }
     let _e = job.stream.emit(action: .CopilotAuthComplete(
+        providerId: job.providerId,
         ok: false,
         oauthToken: "",
+        accountLogin: "",
         status: "GitHub Device Flow timed out. Please try signing in again."))
     consume job.stream.finish()
 }
@@ -451,6 +546,7 @@ struct TurnStreamOutcome {
 struct AgentStreamRequest {
     let sessionId: Int
     let messageId: Int
+    let providerId: Int
     let provider: ProviderKind
     let model: String
     let ollamaBaseUrl: String
@@ -463,16 +559,121 @@ struct AgentStreamRequest {
     let classDisplayName: String
     let activeBytecode: String
     let activeCfg: String
+    let history: [HistoryTurn]
     let prompt: String
     var stream: StreamSender<AppAction>
 }
 
+// Incremental splitter for models that emit `<think>...</think>` inline inside `delta.content`.
+struct ThinkStreamFilter {
+    var inThink: Bool
+    var pending: String
+}
+
+struct ThinkFilterOut {
+    let visibleDelta: String
+    let thinkingDelta: String
+}
+
+func newThinkStreamFilter(): ThinkStreamFilter {
+    return ThinkStreamFilter(inThink: false, pending: "")
+}
+
+func findTagIndex(text: borrowing String, tag: borrowing String): Int {
+    if tag.count == 0 || text.count < tag.count { return -1 }
+    var i = 0
+    while i + tag.count <= text.count {
+        if substring(text: text, start: i, end: i + tag.count) == tag {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Returns length of the longest suffix of `text` that is a proper prefix of `tag`.
+func partialTagSuffixLen(text: borrowing String, tag: borrowing String): Int {
+    var maxLen = tag.count - 1
+    if maxLen > text.count { maxLen = text.count }
+    var len = maxLen
+    while len > 0 {
+        let suf = substring(text: text, start: text.count - len, end: text.count)
+        let pre = substring(text: tag, start: 0, end: len)
+        if suf == pre { return len }
+        len -= 1
+    }
+    return 0
+}
+
+func feedThinkFilter(filter: inout ThinkStreamFilter, chunk: borrowing String): ThinkFilterOut {
+    var buf = filter.pending + chunk
+    &filter.pending = ""
+    var vis = ""
+    var thk = ""
+    var running = true
+    while running && buf.count > 0 {
+        if !filter.inThink {
+            let openPos = findTagIndex(text: buf, tag: "<think>")
+            if openPos >= 0 {
+                if openPos > 0 {
+                    vis = vis + substring(text: buf, start: 0, end: openPos)
+                }
+                buf = substring(text: buf, start: openPos + 7, end: buf.count)
+                &filter.inThink = true
+            } else {
+                let hold = partialTagSuffixLen(text: buf, tag: "<think>")
+                if hold > 0 {
+                    vis = vis + substring(text: buf, start: 0, end: buf.count - hold)
+                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
+                } else {
+                    vis = vis + buf
+                }
+                running = false
+            }
+        } else {
+            let closePos = findTagIndex(text: buf, tag: "</think>")
+            if closePos >= 0 {
+                if closePos > 0 {
+                    thk = thk + substring(text: buf, start: 0, end: closePos)
+                }
+                buf = substring(text: buf, start: closePos + 8, end: buf.count)
+                &filter.inThink = false
+                // Trim leading newlines immediately after </think>
+                while buf.count > 0 && (buf[0] == 10 || buf[0] == 13) {
+                    buf = substring(text: buf, start: 1, end: buf.count)
+                }
+            } else {
+                let hold = partialTagSuffixLen(text: buf, tag: "</think>")
+                if hold > 0 {
+                    thk = thk + substring(text: buf, start: 0, end: buf.count - hold)
+                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
+                } else {
+                    thk = thk + buf
+                }
+                running = false
+            }
+        }
+    }
+    return ThinkFilterOut(visibleDelta: vis, thinkingDelta: thk)
+}
+
+func flushThinkFilter(filter: inout ThinkStreamFilter): ThinkFilterOut {
+    let rem = filter.pending
+    &filter.pending = ""
+    if rem.count == 0 {
+        return ThinkFilterOut(visibleDelta: "", thinkingDelta: "")
+    }
+    if filter.inThink {
+        return ThinkFilterOut(visibleDelta: "", thinkingDelta: rem)
+    }
+    return ThinkFilterOut(visibleDelta: rem, thinkingDelta: "")
+}
+
 func buildDecompilerSystemPrompt(req: borrowing AgentStreamRequest): String {
-    var text = "You are Moss Code, an expert JVM reverse-engineering and decompilation assistant.\n" +
-        "Core rule: Bytecode and CFG are evidence, not guesswork. Never invent behavior absent from the instructions.\n" +
-        "When asked to decompile a method or class, produce clean, idiomatic Java inside a ```java code block, " +
-        "and clearly note any uncertainty or obfuscated symbols. Use moss_* tools when you need to inspect other classes, methods, or control-flow graphs, " +
-        "and call moss_propose_rename to suggest semantic names for obfuscated symbols.\n"
+    var text = "You are Moss Code, a concise, capable AI coding and JVM reverse-engineering assistant.\n" +
+        "Respond directly and clearly in the user's language, using clean Markdown and fenced code blocks.\n" +
+        "When inspecting or decompiling JVM bytecode/CFG, treat bytecode and CFG as strict ground truth—never invent behavior absent from the instructions. " +
+        "When asked to decompile, output clean Java inside a ```java block, and use moss_* tools whenever you need to inspect other classes, methods, or control-flow graphs or propose renames.\n"
     if req.targetPath.count > 0 {
         text = text + "\nActive binary target: " + req.targetPath
         if req.classDisplayName.count > 0 {
@@ -566,6 +767,7 @@ func streamOpenAiCompatTurn(
 
     var textAcc = ""
     var toolCalls: [PendingToolCall] = []
+    var thinkFilter = newThinkStreamFilter()
     var reading = true
     while reading {
         match &httpStream.readNextLine() {
@@ -581,13 +783,32 @@ func streamOpenAiCompatTurn(
                                                 if choices.count > 0 {
                                                     match jsonObjectGet(value: choices[0], key: "delta") {
                                                         .Some(deltaObj) => {
-                                                            let piece = jsonStringOrDefault(obj: deltaObj, key: "content", fallback: "")
-                                                            if piece.count > 0 {
-                                                                textAcc = textAcc + piece
-                                                                let _ok = stream.emit(action: .StreamChunk(
+                                                            // Capture native reasoning fields (Ollama qwen3 / deepseek-r1 / OpenAI-compat)
+                                                            let reasonA = jsonStringOrDefault(obj: deltaObj, key: "reasoning", fallback: "")
+                                                            let reasonB = jsonStringOrDefault(obj: deltaObj, key: "reasoning_content", fallback: "")
+                                                            let reasonPiece = if reasonA.count > 0 { reasonA } else { reasonB }
+                                                            if reasonPiece.count > 0 {
+                                                                let _rok = stream.emit(action: .StreamThinkingChunk(
                                                                     sessionId: sessionId,
                                                                     messageId: messageId,
-                                                                    delta: piece))
+                                                                    delta: reasonPiece))
+                                                            }
+                                                            let piece = jsonStringOrDefault(obj: deltaObj, key: "content", fallback: "")
+                                                            if piece.count > 0 {
+                                                                let filtered = feedThinkFilter(filter: &thinkFilter, chunk: piece)
+                                                                if filtered.thinkingDelta.count > 0 {
+                                                                    let _tok = stream.emit(action: .StreamThinkingChunk(
+                                                                        sessionId: sessionId,
+                                                                        messageId: messageId,
+                                                                        delta: filtered.thinkingDelta))
+                                                                }
+                                                                if filtered.visibleDelta.count > 0 {
+                                                                    textAcc = textAcc + filtered.visibleDelta
+                                                                    let _ok = stream.emit(action: .StreamChunk(
+                                                                        sessionId: sessionId,
+                                                                        messageId: messageId,
+                                                                        delta: filtered.visibleDelta))
+                                                                }
                                                             }
                                                             // Accumulate OpenAI streaming tool_calls deltas
                                                             match jsonObjectGet(value: deltaObj, key: "tool_calls") {
@@ -655,6 +876,20 @@ func streamOpenAiCompatTurn(
             },
         }
     }
+    let tail = flushThinkFilter(filter: &thinkFilter)
+    if tail.thinkingDelta.count > 0 {
+        let _tok2 = stream.emit(action: .StreamThinkingChunk(
+            sessionId: sessionId,
+            messageId: messageId,
+            delta: tail.thinkingDelta))
+    }
+    if tail.visibleDelta.count > 0 {
+        textAcc = textAcc + tail.visibleDelta
+        let _ok2 = stream.emit(action: .StreamChunk(
+            sessionId: sessionId,
+            messageId: messageId,
+            delta: tail.visibleDelta))
+    }
     return TurnStreamOutcome(
         ok: true,
         retryWithoutTools: false,
@@ -663,25 +898,48 @@ func streamOpenAiCompatTurn(
         errorMessage: "")
 }
 
-func runAgentLoop(
-    req: borrowing AgentStreamRequest,
-    ep: borrowing ParsedEndpoint,
-    path: borrowing String,
-    headers: borrowing String): Bool {
+func buildConversationMessagesJson(req: borrowing AgentStreamRequest): [JsonValue] {
     var messages: [JsonValue] = [
         .ObjectVal([
             JsonField(key: "role", value: .StringVal("system")),
             JsonField(key: "content", value: .StringVal(buildDecompilerSystemPrompt(req: req))),
         ]),
-        .ObjectVal([
-            JsonField(key: "role", value: .StringVal("user")),
-            JsonField(key: "content", value: .StringVal(buildInitialUserMessage(req: req))),
-        ]),
     ]
+    // Replay up to the last 16 turns for multi-turn context continuity.
+    let startIdx = if req.history.count > 16 { req.history.count - 16 } else { 0 }
+    var hi = startIdx
+    while hi < req.history.count {
+        let h = req.history[hi]
+        if h.content.count > 0 {
+            let roleStr = match h.role {
+                .User => "user",
+                .Assistant => "assistant",
+            }
+            &messages.append(element: .ObjectVal([
+                JsonField(key: "role", value: .StringVal(roleStr)),
+                JsonField(key: "content", value: .StringVal(truncateText(text: h.content, maxBytes: 8000))),
+            ]))
+        }
+        hi += 1
+    }
+    &messages.append(element: .ObjectVal([
+        JsonField(key: "role", value: .StringVal("user")),
+        JsonField(key: "content", value: .StringVal(buildInitialUserMessage(req: req))),
+    ]))
+    return messages
+}
+
+func runAgentLoop(
+    req: borrowing AgentStreamRequest,
+    ep: borrowing ParsedEndpoint,
+    path: borrowing String,
+    headers: borrowing String): Bool {
+    var messages = buildConversationMessagesJson(req: req)
 
     var mossSession = newSession()
     var allowTools = true
     var fullAssistantText = ""
+    var nextToolUiId = 1
     var round = 0
     while round < 6 {
         round += 1
@@ -760,11 +1018,21 @@ func runAgentLoop(
             JsonField(key: "tool_calls", value: .ArrayVal(tcJsonArr)),
         ]))
 
-        // Execute each Moss tool in-process and append tool results.
+        // Execute each Moss tool in-process and emit live running -> done transitions.
         var ei = 0
         while ei < outcome.toolCalls.count {
             let tc = outcome.toolCalls[ei]
             let callId = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ei)" }
+            let uiToolId = nextToolUiId
+            nextToolUiId += 1
+            let summaryText = truncateText(text: tc.arguments, maxBytes: 72)
+            let _emitStart = req.stream.emit(action: .StreamToolStart(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                callId: uiToolId,
+                name: tc.name,
+                summary: summaryText))
+
             let parsedArgs = match parseJson(input: if tc.arguments.count > 0 { tc.arguments } else { "{}" }) {
                 .Ok(v) => v,
                 .Err(_) => JsonValue.ObjectVal([]),
@@ -777,11 +1045,10 @@ func runAgentLoop(
                 argsJson: parsedArgs,
                 readOnly: false)
 
-            let _emitTool = req.stream.emit(action: .StreamToolCall(
+            let _emitFinish = req.stream.emit(action: .StreamToolFinish(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
-                name: tc.name,
-                summary: truncateText(text: tc.arguments, maxBytes: 72),
+                callId: uiToolId,
                 detail: truncateText(text: toolRes.output, maxBytes: 1200),
                 status: if toolRes.ok { .Done } else { .Error }))
 
@@ -861,19 +1128,27 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
             runDemoDecompileWorker(req: req)
         },
         .Ollama => {
-            match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
-                .Ok(ep) => {
-                    let path = ep.basePath + "/v1/chat/completions"
-                    let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
-                    ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
-                },
-                .Err(err) => {
-                    let _e = req.stream.emit(action: .StreamError(
-                        sessionId: req.sessionId,
-                        messageId: req.messageId,
-                        error: "Invalid Ollama URL: " + err))
-                    ok = false
-                },
+            if req.model.count == 0 {
+                let _e = req.stream.emit(action: .StreamError(
+                    sessionId: req.sessionId,
+                    messageId: req.messageId,
+                    error: "No Ollama model selected. Ensure your local Ollama server is running and select an installed model in Settings → Model providers."))
+                ok = false
+            } else {
+                match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
+                    .Ok(ep) => {
+                        let path = ep.basePath + "/v1/chat/completions"
+                        let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
+                        ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
+                    },
+                    .Err(err) => {
+                        let _e = req.stream.emit(action: .StreamError(
+                            sessionId: req.sessionId,
+                            messageId: req.messageId,
+                            error: "Invalid Ollama URL: " + err))
+                        ok = false
+                    },
+                }
             }
         },
         .GitHubCopilot => {
@@ -885,10 +1160,12 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
                         sessToken = info.token
                         endpointUrl = info.endpoint
                         let _sr = req.stream.emit(action: .CopilotSessionReady(
+                            providerId: req.providerId,
                             ok: true,
                             sessionToken: info.token,
                             endpoint: info.endpoint,
                             expiresAt: info.expiresAt,
+                            accountLogin: "",
                             status: "Copilot session active (" + info.endpoint + ")."))
                     },
                     .Err(err) => {

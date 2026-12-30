@@ -1,0 +1,1065 @@
+import UI
+
+// =========================================================================
+// Settings Split Dialog: Left Navigation + Model Providers + Popover Picker
+// =========================================================================
+
+func settingsTabTitle(tab: SettingsTab): String {
+    return match tab {
+        .General => "General",
+        .ModelProviders => "Model providers",
+        .Mcp => "MCP Server",
+    }
+}
+
+func settingsTabSubtitle(tab: SettingsTab): String {
+    return match tab {
+        .General => "Configure prompt context behavior, active defaults, and workbench details.",
+        .ModelProviders => "",
+        .Mcp => "Expose Moss disassembly, CFG, and live symbol renaming to Claude Code or Cursor.",
+    }
+}
+
+func settingsQueryMatches(query: borrowing String, label: borrowing String, keywords: borrowing String): Bool {
+    if query.count == 0 { return true }
+    let combined = label + " " + keywords
+    return containsAsciiCaseInsensitive(haystack: combined, needle: query)
+}
+
+func providerIcon(kind: ProviderKind): LucideIcon {
+    return match kind {
+        .Ollama => .Terminal,
+        .GitHubCopilot => .Sparkles,
+        .Demo => .Code,
+    }
+}
+
+func providerIconBg(kind: ProviderKind): Color {
+    return match kind {
+        .Ollama => colorRgba8(r: 16, g: 185, b: 129, a: 34),
+        .GitHubCopilot => colorRgba8(r: 99, g: 102, b: 241, a: 38),
+        .Demo => colorRgba8(r: 217, g: 119, b: 87, a: 34),
+    }
+}
+
+func providerIconFg(kind: ProviderKind): Color {
+    return match kind {
+        .Ollama => colorRgb8(r: 110, g: 231, b: 183),
+        .GitHubCopilot => colorRgb8(r: 165, g: 180, b: 252),
+        .Demo => colorRgb8(r: 244, g: 158, b: 126),
+    }
+}
+
+func mossSettingsSectionLabel(title: String): Element<AppAction> {
+    return Text(
+        value: title,
+        styles: [
+            .FontSize(10.0),
+            .FontWeight(.SemiBold),
+            .Color(colorRgb8(r: 100, g: 116, b: 139)),
+            .PaddingEdges(Edges(top: 10.0, right: 10.0, bottom: 3.0, left: 10.0)),
+        ])
+}
+
+func mossSettingsNavItem(
+    label: String,
+    icon: LucideIcon,
+    tab: SettingsTab,
+    active: SettingsTab,
+    badgeText: String,
+    key: String): Element<AppAction> {
+    let isSel = tab == active
+    return View(
+        styles: [
+            .FlexDirection(.Row),
+            .Gap(9.0),
+            .Align(.Center),
+            .PaddingXY(horizontal: 10.0, vertical: 7.5),
+            .CornerRadius(8.0),
+            .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+            .Transition(ms: 100),
+            .Hover([.Background(if isSel {
+                colorRgb8(r: 34, g: 46, b: 66)
+            } else {
+                colorRgba8(r: 255, g: 255, b: 255, a: 14)
+            })]),
+        ],
+        key: key,
+        onClick: .Some(.SelectSettingsTab(tab))) {
+        Icon(
+            name: icon,
+            size: 15.0,
+            color: if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
+        Text(
+            value: label,
+            styles: [
+                .FontSize(13.0),
+                .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                .Color(if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                .FlexGrow(1.0),
+            ])
+        if badgeText.count > 0 {
+            Text(
+                value: badgeText,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(10.5),
+                    .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                    .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                    .CornerRadius(999.0),
+                    .Background(colorRgba8(r: 255, g: 255, b: 255, a: 14)),
+                ])
+        }
+    }
+}
+
+func mossSettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Bool,
+    onToggle: AppAction,
+    key: String): Element<AppAction> {
+    return HStack(
+        gap: 14.0,
+        styles: [
+            .Align(.Center),
+            .PaddingXY(horizontal: 16.0, vertical: 13.0),
+        ]) {
+        VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+            Text(
+                value: title,
+                styles: [.FontSize(13.5), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+            Paragraph(
+                value: subtitle,
+                styles: [.FontSize(12.0), .LineHeight(1.38), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                selectable: false)
+        }
+        ToggleSwitch(
+            checked: checked,
+            onToggle: onToggle,
+            activeColor: colorRgb8(r: 217, g: 119, b: 87),
+            inactiveColor: colorRgb8(r: 51, g: 65, b: 85),
+            key: key)
+    }
+}
+
+func viewSettingsDialogSidebar(state: AppState): Element<AppAction> {
+    let q = state.settingsSearch
+    let showGeneral = settingsQueryMatches(
+        query: q,
+        label: "General",
+        keywords: "context attach version workbench defaults")
+    let showProviders = settingsQueryMatches(
+        query: q,
+        label: "Model providers",
+        keywords: "ollama local copilot github llm api key oauth model qwen gpt claude")
+    let showMcp = settingsQueryMatches(
+        query: q,
+        label: "MCP Server",
+        keywords: "claude cursor http stdio port readonly rename")
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .FlexGrow(1.0),
+            .Height(.Percent(100.0)),
+            .PaddingEdges(Edges(top: 14.0, right: 12.0, bottom: 12.0, left: 12.0)),
+        ]) {
+        // Search box
+        HStack(
+            gap: 6.0,
+            styles: [
+                .Align(.Center),
+                .PaddingXY(horizontal: 10.0, vertical: 3.0),
+                .CornerRadius(9.0),
+                .Background(colorRgb8(r: 13, g: 17, b: 24)),
+                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+                .FlexShrink(0.0),
+            ]) {
+            Icon(name: .Search, size: 14.0, color: colorRgb8(r: 100, g: 116, b: 139))
+            TextArea(
+                value: state.settingsSearch,
+                placeholder: "Search settings...",
+                onChange: makeSettingsSearchChanged,
+                onSubmit: nil,
+                styles: [
+                    .FlexGrow(1.0),
+                    .MinHeight(.Px(26.0)),
+                    .PaddingXY(horizontal: 4.0, vertical: 4.0),
+                    .CornerRadius(6.0),
+                    .Background(colorTransparent()),
+                    .Border(width: 0.0, color: colorTransparent()),
+                    .Color(colorRgb8(r: 241, g: 245, b: 249)),
+                    .FontSize(12.5),
+                ],
+                key: "settings-search-input")
+        }
+
+        ScrollView(
+            styles: [.FlexGrow(1.0), .Gap(2.0), .PaddingEdges(Edges(top: 6.0, right: 0.0, bottom: 8.0, left: 0.0))],
+            key: "settings-nav-scroll") {
+            if showGeneral {
+                mossSettingsSectionLabel(title: "PREFERENCES")
+                mossSettingsNavItem(
+                    label: "General",
+                    icon: .Settings,
+                    tab: .General,
+                    active: state.settingsTab,
+                    badgeText: "",
+                    key: "settings-nav-general")
+            }
+            if showProviders {
+                mossSettingsSectionLabel(title: "MODELS")
+                mossSettingsNavItem(
+                    label: "Model providers",
+                    icon: .LayoutGrid,
+                    tab: .ModelProviders,
+                    active: state.settingsTab,
+                    badgeText: "\(state.providers.count)",
+                    key: "settings-nav-providers")
+            }
+            if showMcp {
+                mossSettingsSectionLabel(title: "INTEGRATIONS")
+                mossSettingsNavItem(
+                    label: "MCP Server",
+                    icon: .Radio,
+                    tab: .Mcp,
+                    active: state.settingsTab,
+                    badgeText: if state.mcp.running { "ON" } else { "" },
+                    key: "settings-nav-mcp")
+            }
+            if !showGeneral && !showProviders && !showMcp {
+                Text(
+                    value: "No matching settings",
+                    styles: [.FontSize(12.0), .Color(colorRgb8(r: 100, g: 116, b: 139)), .PaddingXY(horizontal: 10.0, vertical: 14.0)])
+            }
+        }
+
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+        VStack(
+            gap: 6.0,
+            styles: [
+                .PaddingEdges(Edges(top: 10.0, right: 2.0, bottom: 2.0, left: 2.0)),
+                .FlexShrink(0.0),
+            ]) {
+            Button(
+                label: "Save Configuration",
+                onClick: .SaveSettings,
+                styles: [
+                    .Width(.Percent(100.0)),
+                    .PaddingXY(horizontal: 12.0, vertical: 8.0),
+                    .FontSize(12.5),
+                    .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                    .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
+                ],
+                key: "btn-save-settings")
+            if state.settingsNotice.count > 0 {
+                Paragraph(
+                    value: state.settingsNotice,
+                    styles: [.FontSize(11.0), .LineHeight(1.35), .Color(colorRgb8(r: 110, g: 231, b: 183))],
+                    selectable: false)
+            } else {
+                Text(
+                    value: "Active: " + activeProviderName(state: state),
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(10.5),
+                        .Color(colorRgb8(r: 100, g: 116, b: 139)),
+                        .PaddingXY(horizontal: 4.0, vertical: 0.0),
+                    ])
+            }
+        }
+    }
+}
+
+func ollamaModelMetaLabel(m: borrowing OllamaModelInfo): String {
+    var out = ""
+    if m.parameterSize.count > 0 {
+        out = m.parameterSize
+    }
+    if m.quantization.count > 0 {
+        if out.count > 0 { out = out + " · " }
+        out = out + m.quantization
+    }
+    if m.sizeLabel.count > 0 {
+        if out.count > 0 { out = out + " · " }
+        out = out + m.sizeLabel
+    }
+    return out
+}
+
+func viewProviderConfigBody(p: ConfiguredProvider, isActive: Bool): Element<AppAction> {
+    let copilotPresets: [String] = ["gpt-4o", "claude-sonnet-4", "claude-3.5-sonnet", "o3-mini"]
+    let rowDivider = colorRgba8(r: 255, g: 255, b: 255, a: 14)
+
+    return VStack(
+        gap: 12.0,
+        styles: [
+            .PaddingEdges(Edges(top: 12.0, right: 16.0, bottom: 14.0, left: 16.0)),
+            .Background(colorRgb8(r: 17, g: 22, b: 33)),
+            .CornerRadii(Corners(topLeft: 0.0, topRight: 0.0, bottomRight: 11.0, bottomLeft: 11.0)),
+        ]) {
+        if p.kind == .Ollama {
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Display Name",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                TextArea(
+                    value: p.name,
+                    placeholder: "Ollama (Local)",
+                    onChange: makeEditProviderNameChanged,
+                    onSubmit: nil,
+                    styles: [.MinHeight(.Px(32.0)), .FontSize(12.5)],
+                    key: "prov-name-\(p.id)")
+            }
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Base URL (OpenAI-compatible /v1/chat/completions & /api/tags)",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                TextArea(
+                    value: p.baseUrl,
+                    placeholder: "http://127.0.0.1:11434",
+                    onChange: makeEditProviderUrlChanged,
+                    onSubmit: nil,
+                    styles: [.MinHeight(.Px(32.0)), .FontFamily(.Mono), .FontSize(12.0)],
+                    key: "prov-url-\(p.id)")
+            }
+            VStack(gap: 6.0) {
+                HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    Text(
+                        value: "Local Models",
+                        styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                    if p.busy {
+                        Text(
+                            value: "Scanning...",
+                            styles: [
+                                .FontSize(10.5),
+                                .FontWeight(.SemiBold),
+                                .Color(colorRgb8(r: 253, g: 224, b: 71)),
+                                .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                                .CornerRadius(999.0),
+                                .Background(colorRgb8(r: 82, g: 56, b: 22)),
+                            ])
+                    } else if p.ollamaReachable {
+                        Text(
+                            value: "Connected · \(p.discoveredModels.count)",
+                            styles: [
+                                .FontSize(10.5),
+                                .FontWeight(.SemiBold),
+                                .Color(colorRgb8(r: 110, g: 231, b: 183)),
+                                .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                                .CornerRadius(999.0),
+                                .Background(colorRgb8(r: 22, g: 68, b: 48)),
+                            ])
+                    } else {
+                        Text(
+                            value: "Offline",
+                            styles: [
+                                .FontSize(10.5),
+                                .FontWeight(.SemiBold),
+                                .Color(colorRgb8(r: 148, g: 163, b: 184)),
+                                .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                                .CornerRadius(999.0),
+                                .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                            ])
+                    }
+                    Spacer()
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(5.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 9.0, vertical: 4.5),
+                            .CornerRadius(7.0),
+                            .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                            .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+                            .Transition(ms: 100),
+                            .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
+                        ],
+                        key: "btn-ollama-fetch-\(p.id)",
+                        onClick: .Some(.FetchOllamaModels(providerId: p.id))) {
+                        Icon(name: .RefreshCw, size: 12.0, color: colorRgb8(r: 203, g: 213, b: 225))
+                        Text(
+                            value: if p.busy { "Refreshing..." } else { "Refresh" },
+                            styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                    }
+                }
+            }
+            if p.discoveredModels.count > 0 {
+                VStack(gap: 5.0) {
+                    for m in p.discoveredModels {
+                        let isSel = p.model == m.name
+                        let meta = ollamaModelMetaLabel(m: m)
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(8.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                                .CornerRadius(8.0),
+                                .Background(if isSel { colorRgba8(r: 217, g: 119, b: 87, a: 32) } else { colorRgb8(r: 23, g: 30, b: 44) }),
+                                .Border(
+                                    width: 1.0,
+                                    color: if isSel { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgba8(r: 255, g: 255, b: 255, a: 16) }),
+                                .Transition(ms: 90),
+                                .Hover([.Background(if isSel {
+                                    colorRgba8(r: 217, g: 119, b: 87, a: 42)
+                                } else {
+                                    colorRgb8(r: 30, g: 39, b: 56)
+                                })]),
+                            ],
+                            key: "ollama-m-\(p.id)-" + m.name,
+                            onClick: .Some(.SelectProviderModel(providerId: p.id, model: m.name))) {
+                            Text(
+                                value: m.name,
+                                styles: [
+                                    .FontFamily(.Mono),
+                                    .FontSize(12.0),
+                                    .FontWeight(if isSel { .SemiBold } else { .Regular }),
+                                    .Color(if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                                    .FlexGrow(1.0),
+                                ])
+                            if meta.count > 0 {
+                                Text(
+                                    value: meta,
+                                    styles: [.FontFamily(.Mono), .FontSize(11.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                            }
+                            if isSel {
+                                Icon(name: .Check, size: 13.5, color: colorRgb8(r: 244, g: 158, b: 126))
+                            }
+                        }
+                    }
+                }
+            }
+            Paragraph(
+                value: p.statusText,
+                styles: [.FontSize(11.5), .LineHeight(1.4), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                selectable: false)
+        } else if p.kind == .GitHubCopilot {
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Display Name",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                TextArea(
+                    value: p.name,
+                    placeholder: "GitHub Copilot",
+                    onChange: makeEditProviderNameChanged,
+                    onSubmit: nil,
+                    styles: [.MinHeight(.Px(32.0)), .FontSize(12.5)],
+                    key: "prov-name-\(p.id)")
+            }
+            HStack(gap: 8.0) {
+                Button(
+                    label: if p.busy { "Waiting for GitHub..." } else { "Sign in with GitHub" },
+                    onClick: .StartCopilotDeviceFlow(providerId: p.id),
+                    styles: [
+                        .FontSize(12.0),
+                        .PaddingXY(horizontal: 12.0, vertical: 7.0),
+                        .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                        .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
+                    ],
+                    key: "btn-copilot-login-\(p.id)")
+                Button(
+                    label: "Auto-detect Local Token",
+                    onClick: .DetectLocalCopilotToken(providerId: p.id),
+                    styles: [
+                        .FontSize(12.0),
+                        .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                        .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
+                    ],
+                    key: "btn-copilot-detect-\(p.id)")
+                Button(
+                    label: "Test & Verify",
+                    onClick: .TestCopilotConnection(providerId: p.id),
+                    styles: [
+                        .FontSize(12.0),
+                        .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                        .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        .Hover([.Background(colorRgb8(r: 42, g: 56, b: 78))]),
+                    ],
+                    key: "btn-copilot-test-\(p.id)")
+            }
+            if p.deviceUserCode.count > 0 {
+                HStack(
+                    gap: 10.0,
+                    styles: [
+                        .Align(.Center),
+                        .Padding(12.0),
+                        .CornerRadius(8.0),
+                        .Background(colorRgb8(r: 13, g: 17, b: 23)),
+                        .Border(width: 1.0, color: colorRgb8(r: 217, g: 119, b: 87)),
+                    ]) {
+                    VStack(gap: 2.0, styles: [.FlexGrow(1.0)]) {
+                        Text(
+                            value: "Open: " + p.deviceVerificationUri,
+                            styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 147, g: 197, b: 253))])
+                        Text(
+                            value: "Device Code: " + p.deviceUserCode,
+                            styles: [.FontFamily(.Mono), .FontSize(15.5), .FontWeight(.Bold), .Color(colorRgb8(r: 253, g: 224, b: 71))])
+                    }
+                    Button(
+                        label: "Copy Code",
+                        onClick: .CopyCopilotDeviceCode(providerId: p.id),
+                        styles: [.FontSize(11.5), .PaddingXY(horizontal: 10.0, vertical: 6.0), .Background(colorRgb8(r: 30, g: 41, b: 59))])
+                }
+            }
+            VStack(gap: 6.0) {
+                Text(
+                    value: "GitHub OAuth Token (ghu_... / gho_..., stays local on this machine)",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                TextArea(
+                    value: p.oauthToken,
+                    placeholder: "Paste GitHub Copilot OAuth token or use Device Flow above...",
+                    onChange: makeEditProviderTokenChanged,
+                    onSubmit: nil,
+                    styles: [.MinHeight(.Px(32.0)), .FontFamily(.Mono), .FontSize(11.5)],
+                    key: "prov-token-\(p.id)")
+            }
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Model Name",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                TextArea(
+                    value: p.model,
+                    placeholder: "gpt-4o",
+                    onChange: makeEditProviderModelChanged,
+                    onSubmit: nil,
+                    styles: [.MinHeight(.Px(32.0)), .FontFamily(.Mono), .FontSize(12.0)],
+                    key: "prov-model-\(p.id)")
+                HStack(gap: 6.0) {
+                    for m in copilotPresets {
+                        let isSel = p.model == m
+                        Button(
+                            label: m,
+                            onClick: .SelectProviderModel(providerId: p.id, model: m),
+                            styles: [
+                                .FontSize(11.5),
+                                .PaddingXY(horizontal: 10.0, vertical: 5.0),
+                                .Background(if isSel { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 26, g: 34, b: 49) }),
+                            ])
+                    }
+                }
+            }
+            Paragraph(
+                value: p.statusText,
+                styles: [.FontSize(11.5), .LineHeight(1.4), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                selectable: false)
+        } else {
+            Paragraph(
+                value: p.statusText,
+                styles: [.FontSize(12.0), .LineHeight(1.45), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                selectable: false)
+        }
+
+        Divider(color: rowDivider)
+        HStack(gap: 8.0, styles: [.Align(.Center)]) {
+            if !isActive {
+                Button(
+                    label: "Set as Active Provider",
+                    onClick: .SetActiveProvider(p.id),
+                    styles: [
+                        .FontSize(11.5),
+                        .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                        .Background(colorRgb8(r: 217, g: 119, b: 87)),
+                    ],
+                    key: "btn-activate-prov-\(p.id)")
+            } else {
+                Badge(
+                    label: "Active for Chat",
+                    background: colorRgb8(r: 22, g: 68, b: 48),
+                    color: colorRgb8(r: 110, g: 231, b: 183))
+            }
+            Spacer()
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(5.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 9.0, vertical: 5.0),
+                    .CornerRadius(7.0),
+                    .Background(colorRgba8(r: 239, g: 68, b: 68, a: 20)),
+                    .Border(width: 1.0, color: colorRgba8(r: 239, g: 68, b: 68, a: 45)),
+                    .Transition(ms: 100),
+                    .Hover([.Background(colorRgba8(r: 239, g: 68, b: 68, a: 42))]),
+                ],
+                key: "btn-remove-prov-\(p.id)",
+                onClick: .Some(.RemoveProvider(p.id))) {
+                Icon(name: .Trash2, size: 13.0, color: colorRgb8(r: 252, g: 165, b: 165))
+                Text(
+                    value: "Remove",
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 252, g: 165, b: 165))])
+            }
+        }
+    }
+}
+
+func viewConfiguredProviderCard(
+    p: ConfiguredProvider,
+    isActive: Bool,
+    isExpanded: Bool): Element<AppAction> {
+    let cardBg = colorRgb8(r: 20, g: 26, b: 38)
+    let cardBorder = if isActive {
+        colorRgba8(r: 217, g: 119, b: 87, a: 120)
+    } else {
+        colorRgba8(r: 255, g: 255, b: 255, a: 24)
+    }
+    let displayTitle = if p.name.count > 0 { p.name } else { providerDisplayName(provider: p.kind) }
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .Padding(1.0),
+            .CornerRadius(12.0),
+            .Background(cardBg),
+            .Border(width: 1.0, color: cardBorder),
+        ],
+        key: "provider-card-\(p.id)") {
+        // Clickable card summary row (mirrors screenshot card rows)
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(12.0),
+                .Align(.Center),
+                .PaddingXY(horizontal: 14.0, vertical: 12.0),
+                .CornerRadii(if isExpanded {
+                    Corners(topLeft: 11.0, topRight: 11.0, bottomRight: 0.0, bottomLeft: 0.0)
+                } else {
+                    uniformCorners(radius: 11.0)
+                }),
+                .Transition(ms: 100),
+                .Hover([.Background(colorRgb8(r: 25, g: 33, b: 48))]),
+            ],
+            key: "provider-card-header-\(p.id)",
+            onClick: .Some(.ToggleExpandProvider(p.id))) {
+            View(styles: [
+                .Width(.Px(32.0)),
+                .Height(.Px(32.0)),
+                .CornerRadius(8.0),
+                .Background(providerIconBg(kind: p.kind)),
+                .Justify(.Center),
+                .Align(.Center),
+                .FlexShrink(0.0),
+            ]) {
+                Icon(name: providerIcon(kind: p.kind), size: 16.0, color: providerIconFg(kind: p.kind))
+            }
+            VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                    Text(
+                        value: displayTitle,
+                        styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                    if p.model.count > 0 {
+                        Text(
+                            value: p.model,
+                            styles: [
+                                .FontFamily(.Mono),
+                                .FontSize(11.0),
+                                .Color(colorRgb8(r: 147, g: 197, b: 253)),
+                                .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                                .CornerRadius(5.0),
+                                .Background(colorRgb8(r: 26, g: 36, b: 54)),
+                            ])
+                    }
+                    if isActive {
+                        Text(
+                            value: "Active",
+                            styles: [
+                                .FontSize(10.5),
+                                .FontWeight(.SemiBold),
+                                .Color(colorRgb8(r: 110, g: 231, b: 183)),
+                                .PaddingXY(horizontal: 7.0, vertical: 1.5),
+                                .CornerRadius(999.0),
+                                .Background(colorRgb8(r: 22, g: 68, b: 48)),
+                            ])
+                    }
+                }
+                Text(
+                    value: providerCardSubtitle(p: p),
+                    styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+            }
+            if !isActive {
+                View(
+                    styles: [
+                        .PaddingXY(horizontal: 9.0, vertical: 4.5),
+                        .CornerRadius(7.0),
+                        .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                        .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 20)),
+                        .FlexShrink(0.0),
+                        .Transition(ms: 100),
+                        .Hover([.Background(colorRgb8(r: 44, g: 58, b: 82))]),
+                    ],
+                    key: "btn-use-prov-\(p.id)",
+                    onClick: .Some(.SetActiveProvider(p.id))) {
+                    Text(
+                        value: "Use",
+                        styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                }
+            }
+            Icon(
+                name: if isExpanded { .ChevronUp } else { .ChevronDown },
+                size: 15.0,
+                color: colorRgb8(r: 148, g: 163, b: 184))
+        }
+        if isExpanded {
+            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 14))
+            viewProviderConfigBody(p: p, isActive: isActive)
+        }
+    }
+}
+
+func viewModelProvidersTab(state: AppState): Element<AppAction> {
+    let q = state.providerPickerSearch
+    let showOllama = settingsQueryMatches(
+        query: q,
+        label: "Ollama (Local)",
+        keywords: "local runtime http 11434 qwen llama deepseek openai no api key")
+    let showCopilot = settingsQueryMatches(
+        query: q,
+        label: "GitHub Copilot",
+        keywords: "github oauth device subscription gpt claude sonnet cloud")
+    let showDemo = settingsQueryMatches(
+        query: q,
+        label: "Offline Demo",
+        keywords: "demo offline local moss preview")
+
+    return VStack(gap: 14.0) {
+        // Section header row with right-aligned "+ Add provider" DropdownButton (matches screenshot)
+        HStack(gap: 14.0, styles: [.Align(.Start)]) {
+            VStack(gap: 4.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                Text(
+                    value: "Configured providers",
+                    styles: [.FontSize(14.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                Paragraph(
+                    value: "Access models from local runtimes or your own subscriptions & accounts. Keys stay private and go straight to the provider.",
+                    styles: [.FontSize(12.5), .LineHeight(1.42), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                    selectable: false)
+            }
+            DropdownButton(
+                label: "Add provider",
+                open: state.showAddProviderMenu,
+                onToggle: .ToggleAddProviderMenu,
+                onDismiss: .CloseAddProviderMenu,
+                icon: .Some(.Plus),
+                showChevron: false,
+                placement: .BottomEnd,
+                menuWidth: 340.0,
+                buttonActiveBorder: colorRgb8(r: 217, g: 119, b: 87),
+                buttonIconColor: colorRgb8(r: 241, g: 245, b: 249),
+                key: "btn-add-provider") {
+                // Search providers input at top of popover
+                HStack(
+                    gap: 6.0,
+                    styles: [
+                        .Align(.Center),
+                        .PaddingXY(horizontal: 12.0, vertical: 8.0),
+                        .FlexShrink(0.0),
+                    ]) {
+                    Icon(name: .Search, size: 13.5, color: colorRgb8(r: 100, g: 116, b: 139))
+                    TextArea(
+                        value: state.providerPickerSearch,
+                        placeholder: "Search providers...",
+                        onChange: makeProviderPickerSearchChanged,
+                        onSubmit: nil,
+                        styles: [
+                            .FlexGrow(1.0),
+                            .MinHeight(.Px(24.0)),
+                            .PaddingXY(horizontal: 4.0, vertical: 3.0),
+                            .Background(colorTransparent()),
+                            .Border(width: 0.0, color: colorTransparent()),
+                            .Color(colorRgb8(r: 241, g: 245, b: 249)),
+                            .FontSize(12.5),
+                        ],
+                        key: "provider-picker-search")
+                }
+                Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+                VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+                    if showOllama {
+                        DropdownMenuItem(
+                            title: "Ollama (Local)",
+                            onClick: .AddProvider(.Ollama),
+                            description: "Local runtime with no API key, over an OpenAI-compatible HTTP endpoint (127.0.0.1:11434).",
+                            icon: .Some(providerIcon(kind: .Ollama)),
+                            iconColor: providerIconFg(kind: .Ollama),
+                            iconBackground: providerIconBg(kind: .Ollama),
+                            badge: "Local",
+                            badgeColor: providerIconFg(kind: .Ollama),
+                            badgeBackground: providerIconBg(kind: .Ollama),
+                            key: "picker-add-ollama")
+                    }
+                    if showCopilot {
+                        DropdownMenuItem(
+                            title: "GitHub Copilot",
+                            onClick: .AddProvider(.GitHubCopilot),
+                            description: "Hosted GPT & Claude models via your GitHub Copilot subscription (Device Flow or local token).",
+                            icon: .Some(providerIcon(kind: .GitHubCopilot)),
+                            iconColor: providerIconFg(kind: .GitHubCopilot),
+                            iconBackground: providerIconBg(kind: .GitHubCopilot),
+                            badge: "GitHub",
+                            badgeColor: providerIconFg(kind: .GitHubCopilot),
+                            badgeBackground: providerIconBg(kind: .GitHubCopilot),
+                            key: "picker-add-copilot")
+                    }
+                    if showDemo {
+                        DropdownMenuItem(
+                            title: "Offline Demo",
+                            onClick: .AddProvider(.Demo),
+                            description: "Zero-network local preview powered by in-process Moss bytecode disassembly.",
+                            icon: .Some(providerIcon(kind: .Demo)),
+                            iconColor: providerIconFg(kind: .Demo),
+                            iconBackground: providerIconBg(kind: .Demo),
+                            badge: "Offline",
+                            badgeColor: providerIconFg(kind: .Demo),
+                            badgeBackground: providerIconBg(kind: .Demo),
+                            key: "picker-add-demo")
+                    }
+                    if !showOllama && !showCopilot && !showDemo {
+                        Text(
+                            value: "No matching providers",
+                            styles: [.FontSize(12.0), .Color(colorRgb8(r: 100, g: 116, b: 139)), .Padding(12.0)])
+                    }
+                }
+            }
+        }
+
+        // Configured provider cards
+        if state.providers.count == 0 {
+            VStack(
+                gap: 8.0,
+                styles: [
+                    .Padding(22.0),
+                    .CornerRadius(12.0),
+                    .Background(colorRgb8(r: 18, g: 24, b: 35)),
+                    .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 18)),
+                    .Align(.Center),
+                ]) {
+                Text(
+                    value: "No model providers configured",
+                    styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 226, g: 232, b: 240))])
+                Paragraph(
+                    value: "Click '+ Add provider' above to add a local Ollama server or sign in with GitHub Copilot.",
+                    styles: [.FontSize(12.0), .LineHeight(1.42), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                    selectable: false)
+            }
+        } else {
+            VStack(gap: 10.0) {
+                for p in state.providers {
+                    let isActive = p.id == state.activeProviderId
+                    let isExpanded = p.id == state.expandedProviderId
+                    viewConfiguredProviderCard(p: p, isActive: isActive, isExpanded: isExpanded)
+                }
+            }
+        }
+    }
+}
+
+func viewSettingsDialogContent(state: AppState): Element<AppAction> {
+    let cardBg = colorRgb8(r: 20, g: 26, b: 38)
+    let cardBorder = colorRgba8(r: 255, g: 255, b: 255, a: 20)
+    let rowDivider = colorRgba8(r: 255, g: 255, b: 255, a: 14)
+    let subtitle = settingsTabSubtitle(tab: state.settingsTab)
+
+    return VStack(
+        gap: 0.0,
+        styles: [.FlexGrow(1.0), .Height(.Percent(100.0))]) {
+        // Right pane header + top-right close icon button
+        HStack(
+            gap: 12.0,
+            styles: [
+                .Align(.Start),
+                .PaddingEdges(Edges(top: 20.0, right: 20.0, bottom: 12.0, left: 26.0)),
+                .FlexShrink(0.0),
+            ]) {
+            VStack(gap: 4.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                Text(
+                    value: settingsTabTitle(tab: state.settingsTab),
+                    styles: [.FontSize(19.0), .FontWeight(.Bold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                if subtitle.count > 0 {
+                    Paragraph(
+                        value: subtitle,
+                        styles: [.FontSize(12.5), .LineHeight(1.4), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                        selectable: false)
+                }
+            }
+            View(
+                styles: [
+                    .Width(.Px(28.0)),
+                    .Height(.Px(28.0)),
+                    .CornerRadius(7.0),
+                    .Justify(.Center),
+                    .Align(.Center),
+                    .FlexShrink(0.0),
+                    .Transition(ms: 100),
+                    .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 20))]),
+                ],
+                key: "settings-close-btn",
+                onClick: .Some(.CloseSettings)) {
+                Icon(name: .X, size: 15.0, color: colorRgb8(r: 148, g: 163, b: 184))
+            }
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 12))
+
+        ScrollView(
+            styles: [
+                .FlexGrow(1.0),
+                .Gap(18.0),
+                .PaddingEdges(Edges(top: 14.0, right: 26.0, bottom: 24.0, left: 26.0)),
+            ],
+            key: "settings-scroll") {
+            if state.settingsTab == .General {
+                // Active provider quick summary + jump to Model providers
+                VStack(gap: 10.0) {
+                    HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                        Text(
+                            value: "Active Model Provider",
+                            styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                        Spacer()
+                        Button(
+                            label: "Manage Providers ->",
+                            onClick: .SelectSettingsTab(.ModelProviders),
+                            styles: [
+                                .FontSize(11.5),
+                                .PaddingXY(horizontal: 10.0, vertical: 5.0),
+                                .Background(colorRgb8(r: 30, g: 41, b: 59)),
+                            ],
+                            key: "btn-manage-providers")
+                    }
+                    VStack(
+                        gap: 0.0,
+                        styles: [.CornerRadius(12.0), .Background(cardBg), .Border(width: 1.0, color: cardBorder)]) {
+                        HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 13.0)]) {
+                            VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                                Text(
+                                    value: activeProviderName(state: state),
+                                    styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+                                Text(
+                                    value: "\(state.providers.count) configured provider(s) · model: " + activeModelDisplayLabel(state: state),
+                                    styles: [.FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                            }
+                            Badge(
+                                label: activeModelDisplayLabel(state: state),
+                                background: colorRgb8(r: 28, g: 38, b: 56),
+                                color: colorRgb8(r: 147, g: 197, b: 253))
+                        }
+                    }
+                }
+
+                // Prompt & Context toggles
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Prompt & Context",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                    VStack(
+                        gap: 0.0,
+                        styles: [.CornerRadius(12.0), .Background(cardBg), .Border(width: 1.0, color: cardBorder)]) {
+                        mossSettingsToggleRow(
+                            title: "Auto-attach active Bytecode & CFG",
+                            subtitle: "Include the selected class/method disassembly and dominator CFG in prompts (recommended for local models).",
+                            checked: state.attachActiveContext,
+                            onToggle: .ToggleAttachContext,
+                            key: "chk-attach-ctx")
+                    }
+                }
+
+                // Workbench & Version info
+                VStack(gap: 10.0) {
+                    Text(
+                        value: "Workbench",
+                        styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                    VStack(
+                        gap: 0.0,
+                        styles: [.CornerRadius(12.0), .Background(cardBg), .Border(width: 1.0, color: cardBorder)]) {
+                        HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                            Text(value: "Active model", styles: [.FontSize(13.0), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                            Spacer()
+                            Text(value: activeModelDisplayLabel(state: state), styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 147, g: 197, b: 253))])
+                        }
+                        Divider(color: rowDivider)
+                        HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                            Text(value: "Active target", styles: [.FontSize(13.0), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                            Spacer()
+                            Text(value: activeContextSummary(ws: state.workspace), styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                        }
+                        Divider(color: rowDivider)
+                        HStack(gap: 12.0, styles: [.Align(.Center), .PaddingXY(horizontal: 16.0, vertical: 12.0)]) {
+                            Text(value: "Engine", styles: [.FontSize(13.0), .FontWeight(.Medium), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                            Spacer()
+                            Text(value: "Moss In-Process JVM + Joyeer GPU UI", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                        }
+                    }
+                }
+            } else if state.settingsTab == .ModelProviders {
+                viewModelProvidersTab(state: state)
+            } else {
+                // MCP Server tab
+                VStack(gap: 10.0) {
+                    HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                        Text(value: "Server Controls", styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                        Spacer()
+                        Badge(
+                            label: if state.mcp.running { "HTTP :\(state.mcp.port) LIVE" } else { "STDIO READY" },
+                            background: if state.mcp.running { colorRgb8(r: 22, g: 68, b: 48) } else { colorRgb8(r: 28, g: 38, b: 56) },
+                            color: if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 147, g: 197, b: 253) })
+                    }
+                    VStack(
+                        gap: 0.0,
+                        styles: [.CornerRadius(12.0), .Background(cardBg), .Border(width: 1.0, color: cardBorder)]) {
+                        mossSettingsToggleRow(
+                            title: "Live HTTP MCP Server (:\(state.mcp.port))",
+                            subtitle: "Listen on localhost so external agents can query disassembly, CFG, and propose symbol renames.",
+                            checked: state.mcp.running,
+                            onToggle: .ToggleMcpServer,
+                            key: "sw-mcp-live")
+                        Divider(color: rowDivider)
+                        mossSettingsToggleRow(
+                            title: "Read-only MCP mode",
+                            subtitle: "Block external `moss_propose_rename` overlay writes from connected MCP clients.",
+                            checked: state.mcp.readOnly,
+                            onToggle: .ToggleMcpReadOnly,
+                            key: "chk-mcp-ro")
+                    }
+                }
+
+                VStack(gap: 10.0) {
+                    Text(value: "Client Integration", styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 241, g: 245, b: 249))])
+                    VStack(
+                        gap: 10.0,
+                        styles: [.Padding(16.0), .CornerRadius(12.0), .Background(cardBg), .Border(width: 1.0, color: cardBorder)]) {
+                        Paragraph(
+                            value: "Stdio mode is always available via `moss-code --mcp`, or copy the ready-to-paste Claude Code / Cursor configuration below.",
+                            styles: [.FontSize(12.5), .LineHeight(1.45), .Color(colorRgb8(r: 148, g: 163, b: 184))],
+                            selectable: false)
+                        HStack(gap: 8.0) {
+                            Button(
+                                label: "Copy Claude Code Config",
+                                onClick: .CopyMcpConfig,
+                                styles: [.Background(colorRgb8(r: 30, g: 41, b: 59))])
+                        }
+                        Paragraph(
+                            value: state.mcp.statusText,
+                            styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(colorRgb8(r: 148, g: 163, b: 184))])
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewSettingsDialog(state: AppState): Element<AppAction> {
+    return SplitDialog(
+        sidebar: viewSettingsDialogSidebar(state: state),
+        content: viewSettingsDialogContent(state: state),
+        onDismiss: .Some(.CloseSettings),
+        sidebarWidth: 224.0,
+        width: .Percent(82.0),
+        maxWidth: .Px(940.0),
+        height: .Percent(84.0),
+        maxHeight: .Px(680.0),
+        cornerRadius: 16.0,
+        backdropColor: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.56),
+        sidebarBackground: colorRgb8(r: 19, g: 24, b: 35),
+        contentBackground: colorRgb8(r: 15, g: 20, b: 29),
+        borderColor: colorRgba8(r: 255, g: 255, b: 255, a: 28),
+        dividerColor: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+        shadowColor: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.60),
+        key: "moss-settings-dialog")
+}

@@ -1,5 +1,14 @@
 // Declarative Element<A> value tree and core pure-function UI primitives (docs/impl/ui.md §6).
 
+public enum PopoverPlacement {
+    BottomStart,
+    BottomEnd,
+    TopStart,
+    TopEnd,
+}
+
+extension PopoverPlacement: Equatable {}
+
 public enum ElementKind<A: Copyable> {
     Box,
     Text(content: String, selectable: Bool),
@@ -10,6 +19,7 @@ public enum ElementKind<A: Copyable> {
     ScrollView,
     ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color, fromEnd: Bool),
     Modal(onDismiss: A?),
+    Popover(placement: PopoverPlacement, offset: Float, onDismiss: A?),
 }
 
 public struct Element<A: Copyable> {
@@ -550,6 +560,219 @@ public func SplitDialog<A: Copyable>(
     }
 }
 
+// Anchored floating overlay surface positioned relative to its parent trigger's laid-out rect.
+// Painted in the top overlay pass (unclipped by ancestor ScrollViews), auto-flipped/clamped to
+// the viewport, and dismissed via `onDismiss` when clicking outside or pressing Escape.
+public func Popover<A: Copyable>(
+    placement: PopoverPlacement = .BottomStart,
+    offset: Float = 6.0,
+    onDismiss: A? = nil,
+    width: Length = .Px(260.0),
+    maxHeight: Length = .Px(420.0),
+    cornerRadius: Float = 12.0,
+    background: Color = colorRgb8(r: 22, g: 28, b: 40),
+    borderColor: Color = colorRgba8(r: 255, g: 255, b: 255, a: 32),
+    shadowColor: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.54),
+    styles: [Style] = [],
+    key: String? = nil,
+    @collect children: consuming [Element<A>] = []): Element<A> {
+    var combined: [Style] = [
+        .Position(.Absolute),
+        .FlexDirection(.Column),
+        .Width(width),
+        .MaxHeight(maxHeight),
+        .CornerRadius(cornerRadius),
+        .Background(background),
+        .Border(width: 1.0, color: borderColor),
+        .Shadow(blur: 28.0, offsetY: 12.0, color: shadowColor),
+    ]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .Popover(placement: placement, offset: offset, onDismiss: onDismiss),
+        styles: consume combined,
+        onClick: nil,
+        children: consume children)
+}
+
+// Reusable button with an anchored dropdown Popover menu (supports compact action lists,
+// searchable rich-item pickers like "+ Add provider", and automatic ScrollView/viewport anchoring).
+public func DropdownButton<A: Copyable>(
+    label: String,
+    open: Bool,
+    onToggle: A,
+    onDismiss: A,
+    icon: LucideIcon? = nil,
+    showChevron: Bool = true,
+    placement: PopoverPlacement = .BottomEnd,
+    offset: Float = 6.0,
+    menuWidth: Float = 260.0,
+    menuMaxHeight: Float = 420.0,
+    buttonBackground: Color = colorRgb8(r: 24, g: 31, b: 45),
+    buttonHoverBackground: Color = colorRgb8(r: 34, g: 44, b: 64),
+    buttonActiveBackground: Color = colorRgb8(r: 36, g: 47, b: 68),
+    buttonBorder: Color = colorRgba8(r: 255, g: 255, b: 255, a: 30),
+    buttonActiveBorder: Color = colorRgb8(r: 96, g: 165, b: 250),
+    buttonTextColor: Color = colorRgb8(r: 248, g: 250, b: 252),
+    buttonIconColor: Color = colorRgb8(r: 203, g: 213, b: 225),
+    menuBackground: Color = colorRgb8(r: 22, g: 28, b: 40),
+    menuBorder: Color = colorRgba8(r: 255, g: 255, b: 255, a: 32),
+    menuShadow: Color = colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.54),
+    buttonStyles: [Style] = [],
+    menuStyles: [Style] = [],
+    key: String? = nil,
+    @collect children: consuming [Element<A>] = []): Element<A> {
+    var triggerStyles: [Style] = [
+        .FlexDirection(.Row),
+        .Gap(6.0),
+        .Align(.Center),
+        .PaddingXY(horizontal: 12.0, vertical: 7.5),
+        .CornerRadius(9.0),
+        .Background(if open { buttonActiveBackground } else { buttonBackground }),
+        .Border(width: 1.0, color: if open { buttonActiveBorder } else { buttonBorder }),
+        .FlexShrink(0.0),
+        .Transition(ms: 100),
+        .Hover([.Background(if open { buttonActiveBackground } else { buttonHoverBackground })]),
+    ]
+    for style in buttonStyles {
+        &triggerStyles.append(element: style)
+    }
+
+    var triggerChildren: [Element<A>] = []
+    match icon {
+        .Some(ic) => {
+            &triggerChildren.append(element: Icon(name: ic, size: 14.0, color: buttonIconColor))
+        },
+        .None => {},
+    }
+    &triggerChildren.append(element: Text(
+        value: label,
+        styles: [.FontSize(12.5), .FontWeight(.Medium), .Color(buttonTextColor)]))
+    if showChevron {
+        &triggerChildren.append(element: Icon(
+            name: if open { .ChevronUp } else { .ChevronDown },
+            size: 13.5,
+            color: buttonIconColor))
+    }
+    if open {
+        let popKey: String? = match key {
+            .Some(k) => .Some(k + "-popover"),
+            .None => .Some("dropdown-popover"),
+        }
+        &triggerChildren.append(element: Element(
+            key: popKey,
+            kind: .Popover(placement: placement, offset: offset, onDismiss: .Some(onDismiss)),
+            styles: [
+                .Position(.Absolute),
+                .FlexDirection(.Column),
+                .Width(.Px(menuWidth)),
+                .MaxHeight(.Px(menuMaxHeight)),
+                .CornerRadius(12.0),
+                .Background(menuBackground),
+                .Border(width: 1.0, color: menuBorder),
+                .Shadow(blur: 28.0, offsetY: 12.0, color: menuShadow),
+                .Group(menuStyles),
+            ],
+            onClick: nil,
+            children: consume children))
+    }
+
+    return Element(
+        key: key,
+        kind: .Box,
+        styles: consume triggerStyles,
+        onClick: .Some(onToggle),
+        children: consume triggerChildren)
+}
+
+// Menu row for DropdownButton / Popover (supports compact single-line items and rich icon+description+badge items).
+public func DropdownMenuItem<A: Copyable>(
+    title: String,
+    onClick: A,
+    description: String = "",
+    icon: LucideIcon? = nil,
+    iconColor: Color = colorRgb8(r: 147, g: 197, b: 253),
+    iconBackground: Color = colorRgba8(r: 59, g: 130, b: 246, a: 32),
+    badge: String = "",
+    badgeColor: Color = colorRgb8(r: 147, g: 197, b: 253),
+    badgeBackground: Color = colorRgba8(r: 59, g: 130, b: 246, a: 32),
+    selected: Bool = false,
+    titleColor: Color = colorRgb8(r: 248, g: 250, b: 252),
+    descriptionColor: Color = colorRgb8(r: 148, g: 163, b: 184),
+    hoverBackground: Color = colorRgb8(r: 32, g: 42, b: 60),
+    selectedBackground: Color = colorRgba8(r: 59, g: 130, b: 246, a: 28),
+    key: String? = nil): Element<A> {
+    let hasDesc = description.count > 0
+    return View(
+        styles: [
+            .FlexDirection(.Row),
+            .Gap(10.0),
+            .Align(if hasDesc { .Start } else { .Center }),
+            .PaddingXY(horizontal: 10.0, vertical: if hasDesc { 9.5 } else { 7.5 }),
+            .CornerRadius(8.0),
+            .Background(if selected { selectedBackground } else { colorTransparent() }),
+            .Transition(ms: 90),
+            .Hover([.Background(if selected { selectedBackground } else { hoverBackground })]),
+        ],
+        key: key,
+        onClick: .Some(onClick)) {
+        match icon {
+            .Some(ic) => {
+                if hasDesc {
+                    View(styles: [
+                        .Width(.Px(28.0)),
+                        .Height(.Px(28.0)),
+                        .CornerRadius(7.0),
+                        .Background(iconBackground),
+                        .Justify(.Center),
+                        .Align(.Center),
+                        .FlexShrink(0.0),
+                    ]) {
+                        Icon(name: ic, size: 15.0, color: iconColor)
+                    }
+                } else {
+                    Icon(name: ic, size: 14.5, color: iconColor)
+                }
+            },
+            .None => {},
+        }
+        VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+            HStack(gap: 7.0, styles: [.Align(.Center)]) {
+                Text(
+                    value: title,
+                    styles: [
+                        .FontSize(if hasDesc { 13.0 } else { 12.5 }),
+                        .FontWeight(if hasDesc || selected { .SemiBold } else { .Regular }),
+                        .Color(titleColor),
+                    ])
+                if badge.count > 0 {
+                    Text(
+                        value: badge,
+                        styles: [
+                            .FontSize(10.0),
+                            .FontWeight(.SemiBold),
+                            .Color(badgeColor),
+                            .PaddingXY(horizontal: 6.0, vertical: 1.0),
+                            .CornerRadius(999.0),
+                            .Background(badgeBackground),
+                        ])
+                }
+            }
+            if hasDesc {
+                Paragraph(
+                    value: description,
+                    styles: [.FontSize(11.5), .LineHeight(1.38), .Color(descriptionColor)],
+                    selectable: false)
+            }
+        }
+        if selected {
+            Icon(name: .Check, size: 14.0, color: iconColor)
+        }
+    }
+}
+
 // Recursively transforms actions carried by an Element<A> subtree into Element<B> for TEA composition.
 public func mapAction<A: Copyable, B: Copyable>(
     element: Element<A>,
@@ -589,6 +812,13 @@ public func mapAction<A: Copyable, B: Copyable>(
             activeColor: ac,
             fromEnd: fe),
         .Modal(onDismiss: opt) => .Modal(
+            onDismiss: match opt {
+                .Some(a) => .Some(transform(a)),
+                .None => nil,
+            }),
+        .Popover(placement: pl, offset: off, onDismiss: opt) => .Popover(
+            placement: pl,
+            offset: off,
             onDismiss: match opt {
                 .Some(a) => .Some(transform(a)),
                 .None => nil,
