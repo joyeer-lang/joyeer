@@ -110,6 +110,7 @@ func viewAsyncFilesPage(state: GalleryState, tc: ThemeColors): Element<GalleryAc
                 gap: 6.0,
                 styles: [
                     .Width(.Px(220.0)),
+                    .FlexShrink(0.0),
                     .Padding(10.0),
                     .CornerRadius(10.0),
                     .Background(tc.surfaceBg),
@@ -136,14 +137,17 @@ func viewAsyncFilesPage(state: GalleryState, tc: ThemeColors): Element<GalleryAc
                 gap: 8.0,
                 styles: [
                     .FlexGrow(1.0),
+                    .FlexBasis(.Px(0.0)),
+                    .MinWidth(.Px(0.0)),
                     .Padding(12.0),
                     .CornerRadius(10.0),
                     .Background(colorRgb8(r: 11, g: 15, b: 22)),
                     .Border(width: 1.0, color: tc.border),
                 ]) {
                 HStack(gap: 8.0, styles: [.Align(.Center)]) {
-                    Text(value: state.fileStatus, styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textSecondary)])
-                    Spacer()
+                    Text(
+                        value: state.fileStatus,
+                        styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textSecondary), .FlexGrow(1.0), .MinWidth(.Px(0.0)), .Wrap(true)])
                     if state.fileLoading {
                         Badge(label: "LOADING", background: colorRgb8(r: 82, g: 56, b: 22), color: colorRgb8(r: 253, g: 224, b: 71))
                     }
@@ -151,9 +155,9 @@ func viewAsyncFilesPage(state: GalleryState, tc: ThemeColors): Element<GalleryAc
                 Divider()
                 ScrollView(styles: [.FlexGrow(1.0), .Gap(2.0)], key: "async-file-scroll") {
                     for line in state.fileLines {
-                        Text(
+                        Paragraph(
                             value: if line.count == 0 { " " } else { line },
-                            styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(colorRgb8(r: 203, g: 213, b: 225))])
+                            styles: [.FontFamily(.Mono), .FontSize(12.0), .LineHeight(1.4), .Color(colorRgb8(r: 203, g: 213, b: 225))])
                     }
                 }
             }

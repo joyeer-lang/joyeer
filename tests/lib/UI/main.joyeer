@@ -1550,6 +1550,156 @@ func testModalSplitDialogIsolation(): Result<Void, String> {
     return .Ok(())
 }
 
+func testDropdownButtonAnchoredPopover(): Result<Void, String> {
+    let root: UI.Element<M2TestAction> = UI.VStack(
+        gap: 0.0,
+        styles: [.Width(.Px(800.0)), .Height(.Px(500.0))]) {
+        UI.ScrollView(styles: [.Width(.Px(800.0)), .Height(.Px(300.0)), .Padding(20.0), .Gap(16.0)], key: "dd-scroll") {
+            UI.HStack(gap: 12.0, styles: [.Align(.Center)]) {
+                UI.Text(value: "Configured providers", styles: [.FlexGrow(1.0)])
+                UI.DropdownButton(
+                    label: "Add provider",
+                    open: true,
+                    onToggle: .ItemClick(100),
+                    onDismiss: .ItemClick(404),
+                    icon: .Some(.Plus),
+                    placement: .BottomEnd,
+                    menuWidth: 280.0,
+                    key: "add-prov-btn") {
+                    UI.VStack(gap: 4.0, styles: [.Padding(6.0)]) {
+                        UI.DropdownMenuItem(
+                            title: "Ollama (Local)",
+                            onClick: .ItemClick(1),
+                            description: "Local OpenAI-compatible runtime.",
+                            icon: .Some(.Terminal),
+                            badge: "Local",
+                            key: "item-ollama")
+                        UI.DropdownMenuItem(
+                            title: "GitHub Copilot",
+                            onClick: .ItemClick(2),
+                            description: "Cloud models via GitHub subscription.",
+                            icon: .Some(.Sparkles),
+                            badge: "GitHub",
+                            key: "item-copilot")
+                    }
+                }
+            }
+            // Extra tall sibling so the ScrollView is scrollable
+            UI.View(styles: [.Height(.Px(500.0))], key: "tall-spacer")
+        }
+    }
+
+    var tree = UI.newRetainedTree()
+    var actions: [M2TestAction] = []
+    var changeHandlers: [(String): M2TestAction] = []
+    var dragHandlers: [(Float): M2TestAction] = []
+    UI.reconcileFull(
+        tree: &tree,
+        root: root,
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    UI.layoutRetainedTreeHeadless(tree: &tree, availableWidth: 800.0, availableHeight: 500.0)
+
+    if tree.topmostPopoverNode < 0 {
+        return .Err("expected topmostPopoverNode >= 0 when DropdownButton is open")
+    }
+    let popIdx = tree.topmostPopoverNode
+    let trigIdx = tree.nodes[popIdx].parentIdx
+    let trigRect = tree.nodes[trigIdx].paintRect
+    let popRect = tree.nodes[popIdx].paintRect
+
+    // BottomEnd placement aligns popover right edge with trigger right edge, below trigger.
+    let rightDiff = (popRect.x + popRect.width) - (trigRect.x + trigRect.width)
+    if rightDiff < -2.0 || rightDiff > 2.0 {
+        return .Err("BottomEnd popover right edge misaligned: diff=\(rightDiff)")
+    }
+    let topDiff = popRect.y - (trigRect.y + trigRect.height + 6.0)
+    if topDiff < -2.0 || topDiff > 2.0 {
+        return .Err("BottomEnd popover top edge misaligned: diff=\(topDiff)")
+    }
+    if tree.nodes[popIdx].clipRect.width > 0.0 || tree.nodes[popIdx].clipRect.height > 0.0 {
+        return .Err("Popover inside ScrollView must not inherit ancestor ScrollView clipRect")
+    }
+
+    // 1. Clicking item inside popover fires its own action (1).
+    var ollamaIdx = -1
+    var i = 0
+    while i < tree.nodes.count {
+        if tree.nodes[i].identity == "root/k:dd-scroll/0/k:add-prov-btn/k:add-prov-btn-popover/0/k:item-ollama" {
+            ollamaIdx = i
+        }
+        i += 1
+    }
+    if ollamaIdx < 0 {
+        return .Err("DropdownMenuItem 'item-ollama' missing from popover")
+    }
+    let or = tree.nodes[ollamaIdx].paintRect
+    let hitItem = UI.hitTest(tree: tree, x: or.x + 16.0, y: or.y + 12.0)
+    if hitItem.actionIndex < 0 || actions[hitItem.actionIndex] != .ItemClick(1) {
+        return .Err("clicking DropdownMenuItem inside Popover did not fire item action")
+    }
+
+    // 2. Clicking empty padding inside popover must NOT fire onDismiss.
+    let hitInsideEmpty = UI.hitTest(tree: tree, x: popRect.x + 2.0, y: popRect.y + 2.0)
+    if hitInsideEmpty.actionIndex >= 0 {
+        return .Err("clicking empty space inside Popover unexpectedly fired an action")
+    }
+
+    // 3. Clicking outside popover fires onDismiss (404).
+    let hitOutside = UI.hitTest(tree: tree, x: 10.0, y: 10.0)
+    if hitOutside.actionIndex < 0 || actions[hitOutside.actionIndex] != .ItemClick(404) {
+        return .Err("clicking outside Popover did not fire onDismiss")
+    }
+
+    // 4. Scrolling the ancestor ScrollView shifts the anchored Popover along with the trigger.
+    let scrollIdx = tree.findByIdentity(identity: "root/k:dd-scroll")
+    let prevPopY = popRect.y
+    let didScroll = UI.scrollNodeByPx(tree: &tree, scrollIdx: scrollIdx, deltaPx: 20.0)
+    if !didScroll {
+        return .Err("expected ScrollView to scroll by 20px")
+    }
+    let afterPopY = tree.nodes[popIdx].paintRect.y
+    if afterPopY >= prevPopY - 10.0 {
+        return .Err("Popover did not track scrolled trigger: before=\(prevPopY) after=\(afterPopY)")
+    }
+
+    // 5. Bottom-edge auto-flip: trigger at y=460 in a 500px viewport flips BottomStart popover above trigger.
+    let flipRoot: UI.Element<M2TestAction> = UI.VStack(
+        gap: 0.0,
+        styles: [.Width(.Px(600.0)), .Height(.Px(500.0)), .Justify(.End), .Padding(12.0)]) {
+        UI.DropdownButton(
+            label: "Bottom Trigger",
+            open: true,
+            onToggle: .ItemClick(10),
+            onDismiss: .ItemClick(404),
+            placement: .BottomStart,
+            menuWidth: 220.0,
+            key: "flip-btn") {
+            UI.VStack(gap: 4.0, styles: [.Padding(6.0)]) {
+                UI.DropdownMenuItem(title: "Option A", onClick: .ItemClick(11))
+                UI.DropdownMenuItem(title: "Option B", onClick: .ItemClick(12))
+                UI.DropdownMenuItem(title: "Option C", onClick: .ItemClick(13))
+            }
+        }
+    }
+    var flipTree = UI.newRetainedTree()
+    var flipActions: [M2TestAction] = []
+    UI.reconcile(tree: &flipTree, root: flipRoot, actions: &flipActions)
+    UI.layoutRetainedTreeHeadless(tree: &flipTree, availableWidth: 600.0, availableHeight: 500.0)
+    let fpIdx = flipTree.topmostPopoverNode
+    if fpIdx < 0 {
+        return .Err("flip popover missing")
+    }
+    let fTrig = flipTree.nodes[flipTree.nodes[fpIdx].parentIdx].paintRect
+    let fPop = flipTree.nodes[fpIdx].paintRect
+    if fPop.y + fPop.height > fTrig.y + 1.0 {
+        return .Err("BottomStart popover near bottom edge did not flip above trigger (popBottom=\(fPop.y + fPop.height), trigY=\(fTrig.y))")
+    }
+
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1567,6 +1717,7 @@ func runAll(): Result<Void, String> {
     testResizeHandleHitTestAndOverlay()?
     testOverflowingScrollViewDoesNotShrinkSiblings()?
     testModalSplitDialogIsolation()?
+    testDropdownButtonAnchoredPopover()?
     return .Ok(())
 }
 

@@ -153,6 +153,55 @@ func update(
         .ToggleDialogPreventSleep => { &state.dlgPreventSleep = !state.dlgPreventSleep },
         .ToggleDialogKeepInMenuBar => { &state.dlgKeepInMenuBar = !state.dlgKeepInMenuBar },
         .ToggleDialogAutoUpdates => { &state.dlgAutoUpdates = !state.dlgAutoUpdates },
+        .ToggleActionDropdown => {
+            &state.ddActionOpen = !state.ddActionOpen
+            &state.ddModelOpen = false
+            &state.ddProviderOpen = false
+        },
+        .CloseActionDropdown => { &state.ddActionOpen = false },
+        .PickActionDropdownItem(label) => {
+            &state.ddLastAction = label
+            &state.ddActionOpen = false
+        },
+        .ToggleModelDropdown => {
+            &state.ddModelOpen = !state.ddModelOpen
+            &state.ddActionOpen = false
+            &state.ddProviderOpen = false
+        },
+        .CloseModelDropdown => { &state.ddModelOpen = false },
+        .SelectModelDropdownItem(m) => {
+            &state.ddSelectedModel = m
+            &state.ddModelOpen = false
+        },
+        .ToggleProviderDropdown => {
+            &state.ddProviderOpen = !state.ddProviderOpen
+            &state.ddActionOpen = false
+            &state.ddModelOpen = false
+            if !state.ddProviderOpen {
+                &state.ddProviderSearch = ""
+            }
+        },
+        .CloseProviderDropdown => {
+            &state.ddProviderOpen = false
+            &state.ddProviderSearch = ""
+        },
+        .ProviderDropdownSearchChanged(q) => { &state.ddProviderSearch = q },
+        .AddGalleryProvider(label) => {
+            &state.ddConfiguredProviders.append(element: label)
+            &state.ddProviderOpen = false
+            &state.ddProviderSearch = ""
+        },
+        .RemoveGalleryProvider(rmIdx) => {
+            var kept: [String] = []
+            var i = 0
+            while i < state.ddConfiguredProviders.count {
+                if i != rmIdx {
+                    &kept.append(element: state.ddConfiguredProviders[i])
+                }
+                i += 1
+            }
+            &state.ddConfiguredProviders = kept
+        },
     }
     return commandNone()
 }
@@ -199,6 +248,7 @@ func pageTitle(page: GalleryPage): String {
         .FontIcons => "FontIcon — Lucide Icons",
         .Surfaces => "Surfaces & Shadows",
         .Dialogs => "Dialogs & Split Settings",
+        .Dropdowns => "Dropdowns & Popovers",
         .Flexbox => "Flexbox Layout",
         .ScrollLists => "ScrollView & Todo",
         .AsyncFiles => "Async File Viewer",
@@ -256,6 +306,7 @@ func viewSidebar(state: GalleryState, tc: ThemeColors, tb: TitlebarInsets): Elem
                 navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
                 navSectionHeader(title: "OVERLAYS & DIALOGS", tc: tc)
                 navItem(label: "Dialogs & Modals", page: .Dialogs, active: state.page, tc: tc)
+                navItem(label: "Dropdowns & Popovers", page: .Dropdowns, active: state.page, tc: tc)
                 navSectionHeader(title: "FONT ICON", tc: tc)
                 navItem(label: "Lucide Icons (\(state.lucideIcons.count))", page: .FontIcons, active: state.page, tc: tc)
                 navSectionHeader(title: "LAYOUT & LISTS", tc: tc)
@@ -285,6 +336,7 @@ func viewActivePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction
         .FontIcons => viewFontIconsPage(state: state, tc: tc),
         .Surfaces => viewSurfacesPage(state: state, tc: tc),
         .Dialogs => viewDialogsPage(state: state, tc: tc),
+        .Dropdowns => viewDropdownsPage(state: state, tc: tc),
         .Flexbox => viewFlexboxPage(state: state, tc: tc),
         .ScrollLists => viewScrollListsPage(state: state, tc: tc),
         .AsyncFiles => viewAsyncFilesPage(state: state, tc: tc),
@@ -464,6 +516,88 @@ func testSplitDialogModal(tasks: inout AppTasks<GalleryAction>): Bool {
     return true
 }
 
+func testDropdownButton(tasks: inout AppTasks<GalleryAction>): Bool {
+    var state = initialGalleryState()
+    state.page = .Dropdowns
+    state.ddProviderOpen = true
+
+    var tree = newRetainedTree()
+    var actions: [GalleryAction] = []
+    var changeHandlers: [(String): GalleryAction] = []
+    var dragHandlers: [(Float): GalleryAction] = []
+    reconcileFull(
+        tree: &tree,
+        root: view(state: state),
+        actions: &actions,
+        changeHandlers: &changeHandlers,
+        dragHandlers: &dragHandlers)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1120.0, availableHeight: 740.0)
+
+    if tree.topmostPopoverNode < 0 {
+        print(value: "FAIL: DropdownButton did not register topmostPopoverNode")
+        return false
+    }
+    let popIdx = tree.topmostPopoverNode
+    let pr = tree.nodes[popIdx].paintRect
+    if pr.width < 320.0 || pr.height < 100.0 {
+        print(value: "FAIL: DropdownButton popover geometry invalid")
+        return false
+    }
+    // Clicking outside dismisses the dropdown.
+    let outsideHit = hitTest(tree: tree, x: 8.0, y: 8.0)
+    if outsideHit.actionIndex < 0 || outsideHit.actionIndex >= actions.count {
+        print(value: "FAIL: outside click did not hit DropdownButton onDismiss")
+        return false
+    }
+    let _cmd = update(state: &state, action: actions[outsideHit.actionIndex], tasks: &tasks)
+    if state.ddProviderOpen {
+        print(value: "FAIL: outside click did not close DropdownButton")
+        return false
+    }
+    return true
+}
+
+func testAsyncFilesLayoutWithLongLines(): Bool {
+    var state = initialGalleryState()
+    state.page = .AsyncFiles
+    state.selectedFile = "example/README.md"
+    state.fileStatus = "example/README.md — 2000 bytes, showing 21 lines"
+    state.fileLines = [
+        "# Examples",
+        "| [`ui-gallery/`](ui-gallery/README.md) | Unified WinUI Gallery-style showcase of `lib/UI` (Buttons, Checkboxes, multi-line `TextArea` with IME, `RichText`, Flexbox, `ScrollView`, async `spawn` + `StreamSender`) |",
+    ]
+
+    var tree = newRetainedTree()
+    var actions: [GalleryAction] = []
+    reconcile(tree: &tree, root: view(state: state), actions: &actions)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1120.0, availableHeight: 740.0)
+
+    let scrollIdx = tree.findByIdentity(identity: "root/k:main-content/k:gallery-content-scroll/0/1/1/k:async-file-scroll")
+    if scrollIdx < 0 {
+        print(value: "FAIL: async-file-scroll not found")
+        return false
+    }
+    let previewIdx = tree.nodes[scrollIdx].parentIdx
+    let rowIdx = tree.nodes[previewIdx].parentIdx
+    let leftIdx = tree.nodes[rowIdx].firstChild
+    if leftIdx < 0 || leftIdx == previewIdx {
+        print(value: "FAIL: async files sidebar pane not found")
+        return false
+    }
+    let leftW = tree.nodes[leftIdx].paintRect.width
+    let rowW = tree.nodes[rowIdx].paintRect.width
+    let previewR = tree.nodes[previewIdx].paintRect
+    if leftW < 219.0 || leftW > 221.0 {
+        print(value: "FAIL: Async File Viewer sidebar shrunk to \(leftW)px on long lines (expected 220px)")
+        return false
+    }
+    if previewR.x + previewR.width > tree.nodes[rowIdx].paintRect.x + rowW + 1.0 {
+        print(value: "FAIL: Async File Viewer preview pane overflowed row width")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     var window: Window
     match openWindow(options: WindowOptions(
@@ -483,9 +617,11 @@ func runSmokeTest(): Int {
     var tasks: AppTasks<GalleryAction> = newAppTasks(wake: window.wakeHandle())
     let sidebarPassed = testSidebarToggle(tasks: &tasks)
     let dialogPassed = testSplitDialogModal(tasks: &tasks)
+    let dropdownPassed = testDropdownButton(tasks: &tasks)
+    let asyncLayoutPassed = testAsyncFilesLayoutWithLongLines()
     consume tasks.shutdown()
     consume window.close()
-    if !sidebarPassed || !dialogPassed { return 1 }
+    if !sidebarPassed || !dialogPassed || !dropdownPassed || !asyncLayoutPassed { return 1 }
 
     let catalog = allLucideIconEntries()
     if catalog.count != 2557 {
@@ -517,9 +653,17 @@ func runSmokeTest(): Int {
             .Emit(.ButtonClicked(label: "Smoke", delta: 3)),
             .Emit(.SelectPage(.Dialogs)),
             .Emit(.OpenSettingsDialog(lightSurface: true)),
+            .Emit(.SelectDialogTab(.Models)),
+            .Emit(.ToggleProviderDropdown),
+            .Emit(.CloseProviderDropdown),
             .Emit(.SelectDialogTab(.Appearance)),
             .Emit(.ToggleDialogPreventSleep),
             .Emit(.CloseDialog),
+            .Emit(.SelectPage(.Dropdowns)),
+            .Emit(.ToggleActionDropdown),
+            .Emit(.PickActionDropdownItem("New Session")),
+            .Emit(.ToggleProviderDropdown),
+            .Emit(.AddGalleryProvider("Ollama (Local)")),
             .Emit(.SelectPage(.Streaming)),
             .Emit(.StartStream),
         ]),

@@ -153,7 +153,12 @@ func viewHomePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> 
                 tag: "Overlays",
                 target: .Dialogs,
                 tc: tc)
-            View(styles: [.FlexGrow(1.0)])
+            galleryTile(
+                title: "Dropdowns & Popovers",
+                desc: "Anchored DropdownButton controls, searchable rich menus, and automatic ScrollView/viewport clamping.",
+                tag: "Overlays",
+                target: .Dropdowns,
+                tc: tc)
         }
     }
 }
