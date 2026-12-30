@@ -645,6 +645,137 @@ func viewSettingsDialogContent(state: GalleryState, p: DialogPalette): Element<G
                         Text(value: "Ctrl/Cmd + C / V / A", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(p.textMuted)])
                     }
                 }
+            } else if state.dlgTab == .Models {
+                let q = state.ddProviderSearch
+                let showOllama = dialogQueryMatches(query: q, label: "Ollama (Local)", keywords: "local runtime 11434 qwen llama")
+                let showCopilot = dialogQueryMatches(query: q, label: "GitHub Copilot", keywords: "github oauth subscription gpt claude")
+                let showCustom = dialogQueryMatches(query: q, label: "Custom endpoint", keywords: "openai compatible vllm openrouter")
+
+                VStack(gap: 12.0) {
+                    HStack(gap: 12.0, styles: [.Align(.Start)]) {
+                        VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                            Text(value: "Configured providers", styles: [.FontSize(13.5), .FontWeight(.SemiBold), .Color(p.textPrimary)])
+                            Paragraph(
+                                value: "Access models from local runtimes or cloud subscriptions. Keys stay private and go straight to the provider.",
+                                styles: [.FontSize(12.0), .LineHeight(1.4), .Color(p.textMuted)],
+                                selectable: false)
+                        }
+                        DropdownButton(
+                            label: "Add provider",
+                            open: state.ddProviderOpen,
+                            onToggle: .ToggleProviderDropdown,
+                            onDismiss: .CloseProviderDropdown,
+                            icon: .Some(.Plus),
+                            showChevron: false,
+                            placement: .BottomEnd,
+                            menuWidth: 320.0,
+                            buttonBackground: p.cardBg,
+                            buttonHoverBackground: p.navHoverBg,
+                            buttonActiveBackground: p.navActiveBg,
+                            buttonBorder: p.border,
+                            buttonActiveBorder: p.cardSelectedBorder,
+                            buttonTextColor: p.textPrimary,
+                            buttonIconColor: p.iconColor,
+                            menuBackground: p.cardBg,
+                            menuBorder: p.border,
+                            menuShadow: p.shadow,
+                            key: "dlg-add-provider-btn") {
+                            HStack(
+                                gap: 6.0,
+                                styles: [.Align(.Center), .PaddingXY(horizontal: 12.0, vertical: 7.0), .FlexShrink(0.0)]) {
+                                Icon(name: .Search, size: 13.5, color: p.iconColor)
+                                TextArea(
+                                    value: state.ddProviderSearch,
+                                    placeholder: "Search providers...",
+                                    onChange: makeProviderDropdownSearchChanged,
+                                    onSubmit: nil,
+                                    styles: [
+                                        .FlexGrow(1.0),
+                                        .MinHeight(.Px(24.0)),
+                                        .PaddingXY(horizontal: 4.0, vertical: 3.0),
+                                        .Background(colorTransparent()),
+                                        .Border(width: 0.0, color: colorTransparent()),
+                                        .Color(p.textPrimary),
+                                        .FontSize(12.5),
+                                    ],
+                                    key: "dlg-prov-search")
+                            }
+                            Divider(color: p.divider)
+                            VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+                                if showOllama {
+                                    DropdownMenuItem(
+                                        title: "Ollama (Local)",
+                                        onClick: .AddGalleryProvider("Ollama (Local) · http://127.0.0.1:11434"),
+                                        description: "Local runtime with no API key, over an OpenAI-compatible HTTP endpoint.",
+                                        icon: .Some(.Terminal),
+                                        iconColor: colorRgb8(r: 16, g: 185, b: 129),
+                                        iconBackground: colorRgba8(r: 16, g: 185, b: 129, a: 28),
+                                        badge: "Local",
+                                        badgeColor: colorRgb8(r: 16, g: 185, b: 129),
+                                        badgeBackground: colorRgba8(r: 16, g: 185, b: 129, a: 28),
+                                        titleColor: p.textPrimary,
+                                        descriptionColor: p.textMuted,
+                                        hoverBackground: p.navHoverBg,
+                                        key: "dlg-pick-ollama")
+                                }
+                                if showCopilot {
+                                    DropdownMenuItem(
+                                        title: "GitHub Copilot",
+                                        onClick: .AddGalleryProvider("GitHub Copilot · @joyeer on github.com"),
+                                        description: "Hosted GPT & Claude models via your GitHub Copilot subscription.",
+                                        icon: .Some(.Sparkles),
+                                        iconColor: p.iconActive,
+                                        iconBackground: p.cardSelectedBg,
+                                        badge: "GitHub",
+                                        badgeColor: p.iconActive,
+                                        badgeBackground: p.cardSelectedBg,
+                                        titleColor: p.textPrimary,
+                                        descriptionColor: p.textMuted,
+                                        hoverBackground: p.navHoverBg,
+                                        key: "dlg-pick-copilot")
+                                }
+                                if showCustom {
+                                    DropdownMenuItem(
+                                        title: "Custom endpoint",
+                                        onClick: .AddGalleryProvider("Custom endpoint · OpenAI-compatible"),
+                                        description: "Any OpenAI-compatible HTTP endpoint (vLLM, OpenRouter, fine-tune, etc.).",
+                                        icon: .Some(.LayoutGrid),
+                                        iconColor: p.iconColor,
+                                        iconBackground: p.searchBg,
+                                        titleColor: p.textPrimary,
+                                        descriptionColor: p.textMuted,
+                                        hoverBackground: p.navHoverBg,
+                                        key: "dlg-pick-custom")
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(gap: 8.0) {
+                        var pi = 0
+                        while pi < state.ddConfiguredProviders.count {
+                            let label = state.ddConfiguredProviders[pi]
+                            HStack(
+                                gap: 10.0,
+                                styles: [
+                                    .Align(.Center),
+                                    .PaddingXY(horizontal: 14.0, vertical: 11.0),
+                                    .CornerRadius(10.0),
+                                    .Background(p.cardBg),
+                                    .Border(width: 1.0, color: p.border),
+                                ]) {
+                                Icon(name: .Sparkles, size: 15.0, color: p.iconActive)
+                                Text(value: label, styles: [.FontSize(13.0), .FontWeight(.Medium), .Color(p.textPrimary), .FlexGrow(1.0)])
+                                View(
+                                    styles: [.Padding(4.0), .CornerRadius(6.0), .Hover([.Background(p.navHoverBg)])],
+                                    onClick: .Some(.RemoveGalleryProvider(pi))) {
+                                    Icon(name: .Trash2, size: 13.5, color: p.textMuted)
+                                }
+                            }
+                            pi += 1
+                        }
+                    }
+                }
             } else {
                 VStack(
                     gap: 10.0,
@@ -788,6 +919,232 @@ func viewDialogsPage(state: GalleryState, tc: ThemeColors): Element<GalleryActio
 
         codeSnippetCard(
             code: "SplitDialog(\n    sidebar: viewSettingsSidebar(state: state),\n    content: viewSettingsDetail(state: state),\n    onDismiss: .Some(.CloseDialog),\n    sidebarWidth: 224.0,\n    cornerRadius: 16.0)",
+            tc: tc)
+    }
+}
+
+func viewDropdownsPage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
+    let q = state.ddProviderSearch
+    let showOllama = dialogQueryMatches(query: q, label: "Ollama (Local)", keywords: "local runtime 11434 qwen llama")
+    let showCopilot = dialogQueryMatches(query: q, label: "GitHub Copilot", keywords: "github oauth subscription gpt claude")
+    let showCustom = dialogQueryMatches(query: q, label: "Custom endpoint", keywords: "openai compatible vllm openrouter")
+    let showAnthropic = dialogQueryMatches(query: q, label: "Anthropic", keywords: "claude messages api hosted")
+
+    let models: [String] = ["qwen2.5-coder:7b", "gpt-4o", "claude-sonnet-4", "o3-mini"]
+
+    return VStack(gap: 16.0) {
+        pageHeader(
+            title: "Dropdowns & Anchored Popovers",
+            subtitle: "First-class DropdownButton, DropdownMenuItem, and Popover controls anchored automatically to their trigger with top-layer rendering, ScrollView tracking, viewport clamping, and Esc/outside-click dismissal.",
+            apiTag: "UI.DropdownButton · UI.DropdownMenuItem · UI.Popover",
+            tc: tc)
+
+        // 1. Searchable Rich Provider Dropdown (+ Add provider pattern)
+        Card(gap: 14.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            HStack(gap: 14.0, styles: [.Align(.Start)]) {
+                VStack(gap: 3.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                    Text(value: "Configured providers", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                    Paragraph(
+                        value: "Searchable rich-item dropdown anchored with PopoverPlacement.BottomEnd. Opens unclipped above sibling cards even inside a ScrollView.",
+                        styles: [.FontSize(12.5), .LineHeight(1.42), .Color(tc.textMuted)],
+                        selectable: false)
+                }
+                DropdownButton(
+                    label: "Add provider",
+                    open: state.ddProviderOpen,
+                    onToggle: .ToggleProviderDropdown,
+                    onDismiss: .CloseProviderDropdown,
+                    icon: .Some(.Plus),
+                    showChevron: false,
+                    placement: .BottomEnd,
+                    menuWidth: 336.0,
+                    buttonBackground: tc.subtleBg,
+                    buttonHoverBackground: colorRgb8(r: 34, g: 44, b: 64),
+                    buttonActiveBackground: colorRgb8(r: 36, g: 47, b: 68),
+                    buttonBorder: tc.border,
+                    buttonActiveBorder: tc.accent,
+                    buttonTextColor: tc.textPrimary,
+                    buttonIconColor: tc.textSecondary,
+                    menuBackground: tc.surfaceBg,
+                    menuBorder: tc.border,
+                    key: "gallery-add-provider-btn") {
+                    HStack(
+                        gap: 6.0,
+                        styles: [.Align(.Center), .PaddingXY(horizontal: 12.0, vertical: 8.0), .FlexShrink(0.0)]) {
+                        Icon(name: .Search, size: 13.5, color: tc.textMuted)
+                        TextArea(
+                            value: state.ddProviderSearch,
+                            placeholder: "Search providers...",
+                            onChange: makeProviderDropdownSearchChanged,
+                            onSubmit: nil,
+                            styles: [
+                                .FlexGrow(1.0),
+                                .MinHeight(.Px(24.0)),
+                                .PaddingXY(horizontal: 4.0, vertical: 3.0),
+                                .Background(colorTransparent()),
+                                .Border(width: 0.0, color: colorTransparent()),
+                                .Color(tc.textPrimary),
+                                .FontSize(12.5),
+                            ],
+                            key: "gallery-prov-search")
+                    }
+                    Divider(color: tc.border)
+                    VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+                        if showOllama {
+                            DropdownMenuItem(
+                                title: "Ollama (Local)",
+                                onClick: .AddGalleryProvider("Ollama (Local) · http://127.0.0.1:11434"),
+                                description: "Local runtime with no API key, over an OpenAI-compatible HTTP endpoint.",
+                                icon: .Some(.Terminal),
+                                iconColor: colorRgb8(r: 110, g: 231, b: 183),
+                                iconBackground: colorRgba8(r: 16, g: 185, b: 129, a: 32),
+                                badge: "Local",
+                                badgeColor: colorRgb8(r: 110, g: 231, b: 183),
+                                badgeBackground: colorRgba8(r: 16, g: 185, b: 129, a: 32),
+                                titleColor: tc.textPrimary,
+                                descriptionColor: tc.textMuted,
+                                key: "gallery-pick-ollama")
+                        }
+                        if showCopilot {
+                            DropdownMenuItem(
+                                title: "GitHub Copilot",
+                                onClick: .AddGalleryProvider("GitHub Copilot · @joyeer on github.com"),
+                                description: "Hosted GPT & Claude models via your GitHub Copilot subscription.",
+                                icon: .Some(.Sparkles),
+                                iconColor: colorRgb8(r: 165, g: 180, b: 252),
+                                iconBackground: colorRgba8(r: 99, g: 102, b: 241, a: 34),
+                                badge: "GitHub",
+                                badgeColor: colorRgb8(r: 165, g: 180, b: 252),
+                                badgeBackground: colorRgba8(r: 99, g: 102, b: 241, a: 34),
+                                titleColor: tc.textPrimary,
+                                descriptionColor: tc.textMuted,
+                                key: "gallery-pick-copilot")
+                        }
+                        if showCustom {
+                            DropdownMenuItem(
+                                title: "Custom endpoint",
+                                onClick: .AddGalleryProvider("Custom endpoint · OpenAI-compatible"),
+                                description: "Any OpenAI-compatible HTTP endpoint (vLLM, OpenRouter, fine-tune, etc.).",
+                                icon: .Some(.LayoutGrid),
+                                iconColor: colorRgb8(r: 147, g: 197, b: 253),
+                                iconBackground: colorRgba8(r: 59, g: 130, b: 246, a: 30),
+                                titleColor: tc.textPrimary,
+                                descriptionColor: tc.textMuted,
+                                key: "gallery-pick-custom")
+                        }
+                        if showAnthropic {
+                            DropdownMenuItem(
+                                title: "Anthropic",
+                                onClick: .AddGalleryProvider("Anthropic · Messages API"),
+                                description: "Hosted Claude models over the Messages API.",
+                                icon: .Some(.Code),
+                                iconColor: colorRgb8(r: 244, g: 158, b: 126),
+                                iconBackground: colorRgba8(r: 217, g: 119, b: 87, a: 30),
+                                titleColor: tc.textPrimary,
+                                descriptionColor: tc.textMuted,
+                                key: "gallery-pick-anthropic")
+                        }
+                        if !showOllama && !showCopilot && !showCustom && !showAnthropic {
+                            Text(value: "No matching providers", styles: [.FontSize(12.0), .Color(tc.textMuted), .Padding(10.0)])
+                        }
+                    }
+                }
+            }
+
+            VStack(gap: 8.0) {
+                var idx = 0
+                while idx < state.ddConfiguredProviders.count {
+                    let prov = state.ddConfiguredProviders[idx]
+                    HStack(
+                        gap: 10.0,
+                        styles: [
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 14.0, vertical: 10.0),
+                            .CornerRadius(10.0),
+                            .Background(tc.subtleBg),
+                            .Border(width: 1.0, color: tc.border),
+                        ]) {
+                        Icon(name: .Sparkles, size: 15.0, color: tc.accentHover)
+                        Text(value: prov, styles: [.FontSize(13.0), .FontWeight(.Medium), .Color(tc.textPrimary), .FlexGrow(1.0)])
+                        View(
+                            styles: [.Padding(4.0), .CornerRadius(6.0), .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))])],
+                            onClick: .Some(.RemoveGalleryProvider(idx))) {
+                            Icon(name: .Trash2, size: 13.5, color: tc.textMuted)
+                        }
+                    }
+                    idx += 1
+                }
+            }
+        }
+
+        // 2. Compact Action Menu & Model Selector Dropdowns
+        Card(gap: 14.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            Text(value: "Action Menu & Selectable Picker Variants", styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            HStack(gap: 12.0, styles: [.Align(.Center)]) {
+                DropdownButton(
+                    label: "Actions",
+                    open: state.ddActionOpen,
+                    onToggle: .ToggleActionDropdown,
+                    onDismiss: .CloseActionDropdown,
+                    icon: .Some(.Menu),
+                    showChevron: true,
+                    placement: .BottomStart,
+                    menuWidth: 210.0,
+                    buttonBackground: tc.subtleBg,
+                    buttonBorder: tc.border,
+                    buttonActiveBorder: tc.accent,
+                    menuBackground: tc.surfaceBg,
+                    menuBorder: tc.border,
+                    key: "gallery-actions-dd") {
+                    VStack(gap: 2.0, styles: [.Padding(6.0)]) {
+                        DropdownMenuItem(title: "New Session", onClick: .PickActionDropdownItem("New Session"), icon: .Some(.Plus), titleColor: tc.textPrimary, key: "dd-act-new")
+                        DropdownMenuItem(title: "Copy Link", onClick: .PickActionDropdownItem("Copy Link"), icon: .Some(.Copy), titleColor: tc.textPrimary, key: "dd-act-copy")
+                        DropdownMenuItem(title: "Refresh Status", onClick: .PickActionDropdownItem("Refresh Status"), icon: .Some(.RefreshCw), titleColor: tc.textPrimary, key: "dd-act-refresh")
+                        Divider(color: tc.border)
+                        DropdownMenuItem(
+                            title: "Reset Workspace",
+                            onClick: .PickActionDropdownItem("Reset Workspace"),
+                            icon: .Some(.Trash2),
+                            iconColor: colorRgb8(r: 252, g: 165, b: 165),
+                            titleColor: colorRgb8(r: 252, g: 165, b: 165),
+                            key: "dd-act-reset")
+                    }
+                }
+
+                DropdownButton(
+                    label: state.ddSelectedModel,
+                    open: state.ddModelOpen,
+                    onToggle: .ToggleModelDropdown,
+                    onDismiss: .CloseModelDropdown,
+                    icon: .Some(.Sparkles),
+                    showChevron: true,
+                    placement: .BottomStart,
+                    menuWidth: 230.0,
+                    buttonBackground: tc.subtleBg,
+                    buttonBorder: tc.border,
+                    buttonActiveBorder: tc.accent,
+                    menuBackground: tc.surfaceBg,
+                    menuBorder: tc.border,
+                    key: "gallery-model-dd") {
+                    VStack(gap: 2.0, styles: [.Padding(6.0)]) {
+                        for m in models {
+                            DropdownMenuItem(
+                                title: m,
+                                onClick: .SelectModelDropdownItem(m),
+                                icon: .Some(.Sparkles),
+                                selected: state.ddSelectedModel == m,
+                                titleColor: tc.textPrimary)
+                        }
+                    }
+                }
+
+                Spacer()
+                Text(value: "Last action: \(state.ddLastAction)", styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textMuted)])
+            }
+        }
+
+        codeSnippetCard(
+            code: "DropdownButton(\n    label: \"Add provider\",\n    open: state.menuOpen,\n    onToggle: .ToggleMenu,\n    onDismiss: .CloseMenu,\n    icon: .Some(.Plus),\n    placement: .BottomEnd,\n    menuWidth: 336.0) {\n    DropdownMenuItem(title: \"Ollama (Local)\", description: \"...\", onClick: .Add(.Ollama))\n}",
             tc: tc)
     }
 }

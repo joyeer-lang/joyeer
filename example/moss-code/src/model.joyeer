@@ -41,8 +41,7 @@ extension CanvasView: Equatable {}
 
 enum SettingsTab {
     General,
-    Ollama,
-    Copilot,
+    ModelProviders,
     Mcp,
 }
 
@@ -109,23 +108,33 @@ struct TargetWorkspace {
     var errorMessage: String
 }
 
-struct OllamaConfig {
-    var baseUrl: String
-    var model: String
-    var discoveredModels: [String]
-    var statusText: String
-    var busy: Bool
+struct OllamaModelInfo {
+    let name: String
+    let parameterSize: String
+    let quantization: String
+    let sizeLabel: String
 }
 
-struct CopilotConfig {
+struct ConfiguredProvider {
+    let id: Int
+    let kind: ProviderKind
+    var name: String
+    var model: String
+    // Ollama / HTTP fields
+    var baseUrl: String
+    var discoveredModels: [OllamaModelInfo]
+    var ollamaReachable: Bool
+    var autoFetched: Bool
+    // GitHub Copilot fields
     var oauthToken: String
     var clientId: String
-    var model: String
+    var accountLogin: String
     var sessionToken: String
     var sessionEndpoint: String
     var sessionExpiresAt: Int
     var deviceUserCode: String
     var deviceVerificationUri: String
+    // Transient UI status
     var statusText: String
     var busy: Bool
 }
@@ -176,10 +185,14 @@ struct AppState {
     var showSettings: Bool
     var settingsTab: SettingsTab
     var settingsSearch: String
-    var provider: ProviderKind
+    var showAddProviderMenu: Bool
+    var providerPickerSearch: String
+    var expandedProviderId: Int
+    var providers: [ConfiguredProvider]
+    var activeProviderId: Int
+    var nextProviderId: Int
+    var autoDiscoverProviders: Bool
     var attachActiveContext: Bool
-    var ollama: OllamaConfig
-    var copilot: CopilotConfig
     var mcp: McpServerConfig
     var targetInput: String
     var workspace: TargetWorkspace
@@ -204,26 +217,40 @@ enum AppAction {
     SelectInspectorTab(InspectorTab),
     SelectCanvasView(CanvasView),
     ToggleSettings,
+    OpenSettingsTab(SettingsTab),
     CloseSettings,
     SelectSettingsTab(SettingsTab),
     SettingsSearchChanged(String),
-    SelectProvider(ProviderKind),
+    ToggleAddProviderMenu,
+    CloseAddProviderMenu,
+    ProviderPickerSearchChanged(String),
+    AddProvider(ProviderKind),
+    RemoveProvider(Int),
+    ToggleExpandProvider(Int),
+    SetActiveProvider(Int),
     ToggleAttachContext,
-    OllamaUrlChanged(String),
-    OllamaModelChanged(String),
-    SelectOllamaModel(String),
-    FetchOllamaModels,
-    OllamaModelsFetched(ok: Bool, models: [String], status: String),
-    CopilotTokenChanged(String),
-    CopilotModelChanged(String),
-    SelectCopilotModel(String),
-    DetectLocalCopilotToken,
-    StartCopilotDeviceFlow,
-    CopilotDeviceCodeReady(userCode: String, verificationUri: String, status: String),
-    CopilotAuthComplete(ok: Bool, oauthToken: String, status: String),
-    CopyCopilotDeviceCode,
-    TestCopilotConnection,
-    CopilotSessionReady(ok: Bool, sessionToken: String, endpoint: String, expiresAt: Int, status: String),
+    EditProviderNameChanged(String),
+    EditProviderUrlChanged(String),
+    EditProviderModelChanged(String),
+    EditProviderTokenChanged(String),
+    SelectProviderModel(providerId: Int, model: String),
+    AutoDiscoverOllama,
+    FetchOllamaModels(providerId: Int),
+    OllamaModelsFetched(providerId: Int, ok: Bool, models: [OllamaModelInfo], status: String),
+    DetectLocalCopilotToken(providerId: Int),
+    StartCopilotDeviceFlow(providerId: Int),
+    CopilotDeviceCodeReady(providerId: Int, userCode: String, verificationUri: String, status: String),
+    CopilotAuthComplete(providerId: Int, ok: Bool, oauthToken: String, accountLogin: String, status: String),
+    CopyCopilotDeviceCode(providerId: Int),
+    TestCopilotConnection(providerId: Int),
+    CopilotSessionReady(
+        providerId: Int,
+        ok: Bool,
+        sessionToken: String,
+        endpoint: String,
+        expiresAt: Int,
+        accountLogin: String,
+        status: String),
     SaveSettings,
     ToggleMcpServer,
     ToggleMcpReadOnly,
@@ -270,39 +297,111 @@ func makeEntryFilterChanged(value: String): AppAction {
     return .EntryFilterChanged(value)
 }
 
-func makeOllamaUrlChanged(value: String): AppAction {
-    return .OllamaUrlChanged(value)
-}
-
 func makeSettingsSearchChanged(value: String): AppAction {
     return .SettingsSearchChanged(value)
 }
 
-func makeOllamaModelChanged(value: String): AppAction {
-    return .OllamaModelChanged(value)
+func makeProviderPickerSearchChanged(value: String): AppAction {
+    return .ProviderPickerSearchChanged(value)
 }
 
-func makeCopilotTokenChanged(value: String): AppAction {
-    return .CopilotTokenChanged(value)
+func makeEditProviderNameChanged(value: String): AppAction {
+    return .EditProviderNameChanged(value)
 }
 
-func makeCopilotModelChanged(value: String): AppAction {
-    return .CopilotModelChanged(value)
+func makeEditProviderUrlChanged(value: String): AppAction {
+    return .EditProviderUrlChanged(value)
+}
+
+func makeEditProviderModelChanged(value: String): AppAction {
+    return .EditProviderModelChanged(value)
+}
+
+func makeEditProviderTokenChanged(value: String): AppAction {
+    return .EditProviderTokenChanged(value)
 }
 
 func providerDisplayName(provider: ProviderKind): String {
     return match provider {
-        .Ollama => "Ollama",
+        .Ollama => "Ollama (Local)",
         .GitHubCopilot => "GitHub Copilot",
-        .Demo => "Demo (Offline)",
+        .Demo => "Offline Demo",
     }
 }
 
+func findProviderIndex(providers: borrowing [ConfiguredProvider], id: Int): Int {
+    var i = 0
+    while i < providers.count {
+        if providers[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func activeProviderIndex(state: borrowing AppState): Int {
+    let idx = findProviderIndex(providers: state.providers, id: state.activeProviderId)
+    if idx >= 0 { return idx }
+    if state.providers.count > 0 { return 0 }
+    return -1
+}
+
+func activeProviderName(state: borrowing AppState): String {
+    let idx = activeProviderIndex(state: state)
+    if idx >= 0 {
+        let p = state.providers[idx]
+        if p.name.count > 0 { return p.name }
+        return providerDisplayName(provider: p.kind)
+    }
+    return "Offline Demo"
+}
+
 func activeModelName(state: borrowing AppState): String {
-    return match state.provider {
-        .Ollama => state.ollama.model,
-        .GitHubCopilot => state.copilot.model,
-        .Demo => "moss-local-demo",
+    let idx = activeProviderIndex(state: state)
+    if idx >= 0 {
+        let p = state.providers[idx]
+        if p.model.count > 0 { return p.model }
+        return match p.kind {
+            .Ollama => "",
+            .GitHubCopilot => defaultCopilotModel,
+            .Demo => "moss-local-demo",
+        }
+    }
+    return "moss-local-demo"
+}
+
+func activeModelDisplayLabel(state: borrowing AppState): String {
+    let m = activeModelName(state: state)
+    if m.count > 0 { return m }
+    let idx = activeProviderIndex(state: state)
+    if idx >= 0 && state.providers[idx].busy {
+        return "Scanning..."
+    }
+    return "No model"
+}
+
+func providerCardSubtitle(p: borrowing ConfiguredProvider): String {
+    return match p.kind {
+        .Ollama => {
+            if p.busy {
+                return "Connecting to local Ollama at " + p.baseUrl + "..."
+            }
+            if p.ollamaReachable {
+                return "Local runtime at " + p.baseUrl + " · \(p.discoveredModels.count) local model(s)"
+            }
+            return "Local runtime at " + p.baseUrl
+        },
+        .GitHubCopilot => {
+            if p.accountLogin.count > 0 {
+                return "Provided by the GitHub account @" + p.accountLogin + " on github.com"
+            }
+            if p.oauthToken.count > 0 {
+                return "Provided by a GitHub Copilot OAuth token on github.com"
+            }
+            return "Not signed in yet — click to sign in with GitHub or paste a token"
+        },
+        .Demo => "Built-in offline preview powered by in-process Moss disassembly",
     }
 }
 

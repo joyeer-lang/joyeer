@@ -138,8 +138,67 @@ func sleepMillis(ms: Int): Void {
 // =========================================================================
 
 struct OllamaFetchJob {
+    let providerId: Int
     let baseUrl: String
     var reply: TaskReply<AppAction>
+}
+
+func formatModelSizeBytes(bytes: Int): String {
+    if bytes <= 0 { return "" }
+    let mb = bytes / (1024 * 1024)
+    if mb >= 1024 {
+        let tenths = (bytes * 10) / (1024 * 1024 * 1024)
+        let whole = tenths / 10
+        let frac = tenths % 10
+        return "\(whole).\(frac) GB"
+    }
+    if mb > 0 {
+        return "\(mb) MB"
+    }
+    let kb = bytes / 1024
+    return "\(kb) KB"
+}
+
+func parseOllamaTagsJson(body: borrowing String): Result<[OllamaModelInfo], String> {
+    let doc = match parseJson(input: body) {
+        .Ok(v) => v,
+        .Err(err) => { return .Err("Failed to parse Ollama /api/tags JSON: " + err) },
+    }
+    var models: [OllamaModelInfo] = []
+    match jsonObjectGet(value: doc, key: "models") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    var i = 0
+                    while i < items.count {
+                        let item = items[i]
+                        let name = jsonStringOrDefault(obj: item, key: "name", fallback: "")
+                        if name.count > 0 {
+                            let sizeBytes = jsonIntOrDefault(obj: item, key: "size", fallback: 0)
+                            var paramSize = ""
+                            var quant = ""
+                            match jsonObjectGet(value: item, key: "details") {
+                                .Some(detObj) => {
+                                    paramSize = jsonStringOrDefault(obj: detObj, key: "parameter_size", fallback: "")
+                                    quant = jsonStringOrDefault(obj: detObj, key: "quantization_level", fallback: "")
+                                },
+                                .None => {},
+                            }
+                            &models.append(element: OllamaModelInfo(
+                                name: name,
+                                parameterSize: paramSize,
+                                quantization: quant,
+                                sizeLabel: formatModelSizeBytes(bytes: sizeBytes)))
+                        }
+                        i += 1
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    return .Ok(models)
 }
 
 func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
@@ -147,6 +206,7 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
         .Ok(v) => v,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
                 status: "Invalid Ollama URL: " + err))
@@ -162,11 +222,12 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
         path: path,
         headers: "Accept: application/json\r\n",
         body: [],
-        timeoutMs: 8000,
+        timeoutMs: 3000,
         userAgent: "MossCode/0.1.0") {
         .Ok(r) => r,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
                 status: "Cannot reach Ollama at \(job.baseUrl): " + err))
@@ -175,46 +236,30 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
     }
     if resp.statusCode < 200 || resp.statusCode >= 300 {
         let _s = consume job.reply.send(action: .OllamaModelsFetched(
+            providerId: job.providerId,
             ok: false,
             models: [],
             status: "Ollama HTTP \(resp.statusCode): " + truncateText(text: resp.body, maxBytes: 240)))
         return
     }
-    let doc = match parseJson(input: resp.body) {
-        .Ok(v) => v,
+    let models = match parseOllamaTagsJson(body: resp.body) {
+        .Ok(list) => list,
         .Err(err) => {
             let _s = consume job.reply.send(action: .OllamaModelsFetched(
+                providerId: job.providerId,
                 ok: false,
                 models: [],
-                status: "Failed to parse Ollama /api/tags JSON: " + err))
+                status: err))
             return
         },
     }
-    var models: [String] = []
-    match jsonObjectGet(value: doc, key: "models") {
-        .Some(arrVal) => {
-            match jsonAsArray(value: arrVal) {
-                .Some(items) => {
-                    var i = 0
-                    while i < items.count {
-                        let name = jsonStringOrDefault(obj: items[i], key: "name", fallback: "")
-                        if name.count > 0 {
-                            &models.append(element: name)
-                        }
-                        i += 1
-                    }
-                },
-                .None => {},
-            }
-        },
-        .None => {},
-    }
     let msg = if models.count > 0 {
-        "Connected to Ollama (\(models.count) local models found)."
+        "Connected to local Ollama (\(models.count) installed model(s) loaded from /api/tags)."
     } else {
-        "Connected to Ollama, but no local models are installed yet (run `ollama pull qwen2.5-coder:7b`)."
+        "Connected to Ollama, but no local models are installed yet (run `ollama pull <model>`)."
     }
     let _s = consume job.reply.send(action: .OllamaModelsFetched(
+        providerId: job.providerId,
         ok: true,
         models: models,
         status: msg))
@@ -228,6 +273,31 @@ struct CopilotSessionInfo {
     let token: String
     let endpoint: String
     let expiresAt: Int
+}
+
+func fetchGitHubAccountLogin(oauthToken: borrowing String): String {
+    if oauthToken.count == 0 { return "" }
+    let headers = "Authorization: token " + oauthToken + "\r\nAccept: application/json\r\n"
+    let resp = match httpRequest(
+        method: "GET",
+        useTls: true,
+        host: "api.github.com",
+        port: 443,
+        path: "/user",
+        headers: headers,
+        body: [],
+        timeoutMs: 8000,
+        userAgent: "MossCode/0.1.0") {
+        .Ok(r) => r,
+        .Err(_) => { return "" },
+    }
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        return ""
+    }
+    return match parseJson(input: resp.body) {
+        .Ok(doc) => jsonStringOrDefault(obj: doc, key: "login", fallback: ""),
+        .Err(_) => "",
+    }
 }
 
 func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSessionInfo, String> {
@@ -271,32 +341,40 @@ func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSe
 }
 
 struct CopilotTestJob {
+    let providerId: Int
     let oauthToken: String
     var reply: TaskReply<AppAction>
 }
 
 func testCopilotWorker(job: consuming CopilotTestJob): Void {
+    let login = fetchGitHubAccountLogin(oauthToken: job.oauthToken)
     match exchangeCopilotSessionToken(oauthToken: job.oauthToken) {
         .Ok(info) => {
+            let acctPart = if login.count > 0 { " for @" + login } else { "" }
             let _s = consume job.reply.send(action: .CopilotSessionReady(
+                providerId: job.providerId,
                 ok: true,
                 sessionToken: info.token,
                 endpoint: info.endpoint,
                 expiresAt: info.expiresAt,
-                status: "Copilot subscription verified (" + info.endpoint + ")."))
+                accountLogin: login,
+                status: "Copilot subscription verified" + acctPart + " (" + info.endpoint + ")."))
         },
         .Err(err) => {
             let _s = consume job.reply.send(action: .CopilotSessionReady(
+                providerId: job.providerId,
                 ok: false,
                 sessionToken: "",
                 endpoint: "",
                 expiresAt: 0,
+                accountLogin: login,
                 status: err))
         },
     }
 }
 
 struct CopilotDeviceFlowJob {
+    let providerId: Int
     let clientId: String
     var stream: StreamSender<AppAction>
 }
@@ -320,8 +398,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Ok(r) => r,
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
+                providerId: job.providerId,
                 ok: false,
                 oauthToken: "",
+                accountLogin: "",
                 status: "Failed to start GitHub Device Flow: " + err))
             consume job.stream.finish()
             return
@@ -329,8 +409,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     }
     if initResp.statusCode < 200 || initResp.statusCode >= 300 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
+            providerId: job.providerId,
             ok: false,
             oauthToken: "",
+            accountLogin: "",
             status: "GitHub Device Flow HTTP \(initResp.statusCode): " + truncateText(text: initResp.body, maxBytes: 240)))
         consume job.stream.finish()
         return
@@ -339,8 +421,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Ok(v) => v,
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
+                providerId: job.providerId,
                 ok: false,
                 oauthToken: "",
+                accountLogin: "",
                 status: "Invalid JSON from GitHub Device Flow: " + err))
             consume job.stream.finish()
             return
@@ -353,14 +437,17 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     if intervalSec < 5 { intervalSec = 5 }
     if deviceCode.count == 0 || userCode.count == 0 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
+            providerId: job.providerId,
             ok: false,
             oauthToken: "",
+            accountLogin: "",
             status: "GitHub Device Flow response missing device_code/user_code."))
         consume job.stream.finish()
         return
     }
 
     let okReady = job.stream.emit(action: .CopilotDeviceCodeReady(
+        providerId: job.providerId,
         userCode: userCode,
         verificationUri: verifyUri,
         status: "Open \(verifyUri) in your browser and enter code \(userCode). Waiting for authorization..."))
@@ -398,10 +485,14 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
             .Ok(doc) => {
                 let tok = jsonStringOrDefault(obj: doc, key: "access_token", fallback: "")
                 if tok.count > 0 {
+                    let login = fetchGitHubAccountLogin(oauthToken: tok)
+                    let acctPart = if login.count > 0 { " as @" + login } else { "" }
                     let _ok = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
                         ok: true,
                         oauthToken: tok,
-                        status: "Signed in to GitHub Copilot! Click 'Test Copilot' or start chatting."))
+                        accountLogin: login,
+                        status: "Signed in to GitHub Copilot" + acctPart + "! Click 'Test & Verify' or start chatting."))
                     consume job.stream.finish()
                     return
                 }
@@ -413,8 +504,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
                     continue
                 } else if errCode.count > 0 {
                     let _e = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
                         ok: false,
                         oauthToken: "",
+                        accountLogin: "",
                         status: "GitHub Device Flow stopped: " + errCode))
                     consume job.stream.finish()
                     return
@@ -424,8 +517,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         }
     }
     let _e = job.stream.emit(action: .CopilotAuthComplete(
+        providerId: job.providerId,
         ok: false,
         oauthToken: "",
+        accountLogin: "",
         status: "GitHub Device Flow timed out. Please try signing in again."))
     consume job.stream.finish()
 }
@@ -451,6 +546,7 @@ struct TurnStreamOutcome {
 struct AgentStreamRequest {
     let sessionId: Int
     let messageId: Int
+    let providerId: Int
     let provider: ProviderKind
     let model: String
     let ollamaBaseUrl: String
@@ -861,19 +957,27 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
             runDemoDecompileWorker(req: req)
         },
         .Ollama => {
-            match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
-                .Ok(ep) => {
-                    let path = ep.basePath + "/v1/chat/completions"
-                    let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
-                    ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
-                },
-                .Err(err) => {
-                    let _e = req.stream.emit(action: .StreamError(
-                        sessionId: req.sessionId,
-                        messageId: req.messageId,
-                        error: "Invalid Ollama URL: " + err))
-                    ok = false
-                },
+            if req.model.count == 0 {
+                let _e = req.stream.emit(action: .StreamError(
+                    sessionId: req.sessionId,
+                    messageId: req.messageId,
+                    error: "No Ollama model selected. Ensure your local Ollama server is running and select an installed model in Settings → Model providers."))
+                ok = false
+            } else {
+                match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
+                    .Ok(ep) => {
+                        let path = ep.basePath + "/v1/chat/completions"
+                        let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
+                        ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
+                    },
+                    .Err(err) => {
+                        let _e = req.stream.emit(action: .StreamError(
+                            sessionId: req.sessionId,
+                            messageId: req.messageId,
+                            error: "Invalid Ollama URL: " + err))
+                        ok = false
+                    },
+                }
             }
         },
         .GitHubCopilot => {
@@ -885,10 +989,12 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
                         sessToken = info.token
                         endpointUrl = info.endpoint
                         let _sr = req.stream.emit(action: .CopilotSessionReady(
+                            providerId: req.providerId,
                             ok: true,
                             sessionToken: info.token,
                             endpoint: info.endpoint,
                             expiresAt: info.expiresAt,
+                            accountLogin: "",
                             status: "Copilot session active (" + info.endpoint + ")."))
                     },
                     .Err(err) => {

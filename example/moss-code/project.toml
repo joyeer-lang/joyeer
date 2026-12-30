@@ -20,6 +20,7 @@ sources = [
     "src/markdown.joyeer",
     "src/providers.joyeer",
     "src/mcp.joyeer",
+    "src/settings_view.joyeer",
     "src/main.joyeer",
 ]
 dependencies = [
