@@ -5,13 +5,13 @@ name = "moss_code"
 kind = "bin"
 output = "moss-code"
 path-dependencies = [
-    "../../tools/moss/src",
-    "../../tools/moss/src/analysis",
-    "../../tools/moss/src/archive",
-    "../../tools/moss/src/binary",
-    "../../tools/moss/src/jvm",
-    "../../tools/moss/src/model",
-    "../../tools/moss/src/output",
+    "../moss/src",
+    "../moss/src/analysis",
+    "../moss/src/archive",
+    "../moss/src/binary",
+    "../moss/src/jvm",
+    "../moss/src/model",
+    "../moss/src/output",
 ]
 sources = [
     "src/model.joyeer",

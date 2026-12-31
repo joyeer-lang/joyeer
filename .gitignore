@@ -17,6 +17,8 @@ cmake-build-debug
 /target
 /example/*/target/
 /example/**/target/
+/tools/*/target/
+/tools/**/target/
 
 # Claude Code: share agents/skills/commands/settings.json, ignore local scratch
 /.claude/*

@@ -693,9 +693,9 @@ func deserializeConfigJson(text: borrowing String, defaults: borrowing Persisted
 
 func defaultSampleTargetPath(): String {
     let candidates: [String] = [
-        "../../tools/moss/tests/fixtures/jvm/Fixtures.jar",
+        "../moss/tests/fixtures/jvm/Fixtures.jar",
         "tools/moss/tests/fixtures/jvm/Fixtures.jar",
-        "../../tools/moss/tests/fixtures/jvm/Example25.class",
+        "../moss/tests/fixtures/jvm/Example25.class",
         "tools/moss/tests/fixtures/jvm/Example25.class",
     ]
     var i = 0
