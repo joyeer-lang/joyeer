@@ -64,6 +64,9 @@ private func nativeClipboardRead(outUtf8: inout [UInt8], outCap: Int32): Int32
 @c_extern(symbol: "joyeer_ui_clipboard_write")
 private func nativeClipboardWrite(text: String): Int32
 
+@c_extern(symbol: "joyeer_ui_open_url")
+private func nativeOpenUrl(url: String): Int32
+
 @c_extern(symbol: "joyeer_string_clone_abi", pointer: "bytes")
 private func cloneUtf8String(output: initializing String, bytes: [UInt8], count: Int): Void
 
@@ -135,6 +138,12 @@ public func clipboardRead(): Result<String, HalError> {
 
 public func clipboardWrite(text: String): Result<Void, HalError> {
     let status = nativeClipboardWrite(text: text)
+    if status != 0 { return .Err(halErrorFromStatus(status: status)) }
+    return .Ok(())
+}
+
+public func openUrl(url: String): Result<Void, HalError> {
+    let status = nativeOpenUrl(url: url)
     if status != 0 { return .Err(halErrorFromStatus(status: status)) }
     return .Ok(())
 }

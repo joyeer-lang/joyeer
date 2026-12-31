@@ -1,0 +1,351 @@
+import UI.PlatformHAL
+
+// =========================================================================
+// Conversation Timeline State Helpers (Chronological Thinking / Text / Tasks)
+// =========================================================================
+
+func currentMonotonicMs(): Int {
+    return (UI.PlatformHAL.monotonicNanoseconds() / 1000000) as Int
+}
+
+func newUserMessage(id: Int, content: String): ChatMessage {
+    return ChatMessage(
+        id: id,
+        role: .User,
+        modelLabel: "",
+        content: content,
+        timeline: [.Text(0)],
+        thinkingSteps: [],
+        textBlocks: [content],
+        taskSteps: [],
+        errorBlocks: [],
+        expandedGroups: [],
+        diff: nil,
+        streaming: false,
+        startedAtMs: currentMonotonicMs(),
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
+}
+
+func newAssistantMessage(id: Int, modelLabel: String, streaming: Bool): ChatMessage {
+    return ChatMessage(
+        id: id,
+        role: .Assistant,
+        modelLabel: modelLabel,
+        content: "",
+        timeline: [],
+        thinkingSteps: [],
+        textBlocks: [],
+        taskSteps: [],
+        errorBlocks: [],
+        expandedGroups: [],
+        diff: nil,
+        streaming: streaming,
+        startedAtMs: currentMonotonicMs(),
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
+}
+
+func newCommandMessage(id: Int, content: String): ChatMessage {
+    return ChatMessage(
+        id: id,
+        role: .Assistant,
+        modelLabel: "command",
+        content: content,
+        timeline: [.Text(0)],
+        thinkingSteps: [],
+        textBlocks: [content],
+        taskSteps: [],
+        errorBlocks: [],
+        expandedGroups: [],
+        diff: nil,
+        streaming: false,
+        startedAtMs: currentMonotonicMs(),
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
+}
+
+func recordMessageUsage(
+    msg: inout ChatMessage,
+    promptTokens: Int,
+    completionTokens: Int,
+    cachedTokens: Int,
+    reasoningTokens: Int,
+    finishReason: borrowing String,
+    reasoningOpaque: borrowing String,
+    reasoningId: borrowing String): Void {
+    if promptTokens > 0 || completionTokens > 0 {
+        &msg.usage = TokenUsage(
+            promptTokens: msg.usage.promptTokens + promptTokens,
+            completionTokens: msg.usage.completionTokens + completionTokens,
+            cachedTokens: msg.usage.cachedTokens + cachedTokens,
+            reasoningTokens: msg.usage.reasoningTokens + reasoningTokens)
+    }
+    if finishReason.count > 0 {
+        &msg.finishReason = finishReason
+    }
+    if reasoningOpaque.count > 0 {
+        &msg.lastReasoningOpaque = reasoningOpaque
+    }
+    if reasoningId.count > 0 {
+        &msg.lastReasoningId = reasoningId
+    }
+}
+
+func joinMessageThinkingText(msg: borrowing ChatMessage): String {
+    var out = ""
+    var i = 0
+    while i < msg.thinkingSteps.count {
+        if msg.thinkingSteps[i].text.count > 0 {
+            if out.count > 0 { out = out + "\n\n" }
+            out = out + msg.thinkingSteps[i].text
+        }
+        i += 1
+    }
+    return out
+}
+
+func finishActiveThinkingStep(msg: inout ChatMessage, nowMs: Int): Void {
+    var i = msg.thinkingSteps.count - 1
+    while i >= 0 {
+        if !msg.thinkingSteps[i].finished {
+            &msg.thinkingSteps[i].finished = true
+            let elapsed = nowMs - msg.thinkingSteps[i].startedAtMs
+            &msg.thinkingSteps[i].durationMs = if elapsed > 0 { elapsed } else { 0 }
+        }
+        i -= 1
+    }
+}
+
+func appendThinkingDelta(msg: inout ChatMessage, delta: borrowing String): Void {
+    if delta.count == 0 { return }
+    let nowMs = currentMonotonicMs()
+    if msg.timeline.count > 0 {
+        match msg.timeline[msg.timeline.count - 1] {
+            .Thinking(idx) => {
+                if idx >= 0 && idx < msg.thinkingSteps.count && !msg.thinkingSteps[idx].finished {
+                    &msg.thinkingSteps[idx].text = msg.thinkingSteps[idx].text + delta
+                    let elapsed = nowMs - msg.thinkingSteps[idx].startedAtMs
+                    &msg.thinkingSteps[idx].durationMs = if elapsed > 0 { elapsed } else { 0 }
+                    return
+                }
+            },
+            _ => {},
+        }
+    }
+    let idx = msg.thinkingSteps.count
+    let stepId = idx + 1
+    &msg.thinkingSteps.append(element: ThinkingStep(
+        id: stepId,
+        text: delta,
+        expanded: false,
+        finished: false,
+        startedAtMs: nowMs,
+        durationMs: 0))
+    &msg.timeline.append(element: .Thinking(idx))
+}
+
+func appendTextDelta(msg: inout ChatMessage, delta: borrowing String): Void {
+    if delta.count == 0 { return }
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    &msg.content = msg.content + delta
+    if msg.timeline.count > 0 {
+        match msg.timeline[msg.timeline.count - 1] {
+            .Text(idx) => {
+                if idx >= 0 && idx < msg.textBlocks.count {
+                    &msg.textBlocks[idx] = msg.textBlocks[idx] + delta
+                    return
+                }
+            },
+            _ => {},
+        }
+    }
+    let idx = msg.textBlocks.count
+    &msg.textBlocks.append(element: delta)
+    &msg.timeline.append(element: .Text(idx))
+}
+
+func startTaskStep(
+    msg: inout ChatMessage,
+    callId: Int,
+    kind: TaskKind,
+    name: borrowing String,
+    summary: borrowing String,
+    arguments: borrowing String): Void {
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    let title = formatTaskTitle(name: name, rawArgs: arguments, fallbackSummary: summary)
+    let subtitle = formatTaskSubtitle(name: name, rawArgs: arguments, fallbackSummary: summary)
+    let idx = msg.taskSteps.count
+    &msg.taskSteps.append(element: TaskStep(
+        id: callId,
+        kind: kind,
+        name: name,
+        title: title,
+        summary: subtitle,
+        inputDetail: arguments,
+        outputDetail: "",
+        status: .Running,
+        expanded: false,
+        startedAtMs: nowMs,
+        durationMs: 0))
+    &msg.timeline.append(element: .Task(idx))
+}
+
+func finishTaskStep(
+    msg: inout ChatMessage,
+    callId: Int,
+    detail: borrowing String,
+    status: ToolStatus): Void {
+    let nowMs = currentMonotonicMs()
+    var ti = 0
+    while ti < msg.taskSteps.count {
+        if msg.taskSteps[ti].id == callId {
+            &msg.taskSteps[ti].outputDetail = detail
+            &msg.taskSteps[ti].status = status
+            let elapsed = nowMs - msg.taskSteps[ti].startedAtMs
+            &msg.taskSteps[ti].durationMs = if elapsed > 0 { elapsed } else { 0 }
+            return
+        }
+        ti += 1
+    }
+}
+
+func appendInstantTaskStep(
+    msg: inout ChatMessage,
+    kind: TaskKind,
+    name: borrowing String,
+    summary: borrowing String,
+    detail: borrowing String,
+    status: ToolStatus): Void {
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    let stepId = msg.taskSteps.count + 100
+    let title = formatTaskTitle(name: name, rawArgs: "", fallbackSummary: summary)
+    let idx = msg.taskSteps.count
+    &msg.taskSteps.append(element: TaskStep(
+        id: stepId,
+        kind: kind,
+        name: name,
+        title: title,
+        summary: summary,
+        inputDetail: "",
+        outputDetail: detail,
+        status: status,
+        expanded: false,
+        startedAtMs: nowMs,
+        durationMs: 0))
+    &msg.timeline.append(element: .Task(idx))
+}
+
+func appendErrorBlock(msg: inout ChatMessage, errorText: borrowing String): Void {
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    let idx = msg.errorBlocks.count
+    &msg.errorBlocks.append(element: errorText)
+    &msg.timeline.append(element: .Error(idx))
+    &msg.streaming = false
+    let elapsed = nowMs - msg.startedAtMs
+    &msg.durationMs = if elapsed > 0 { elapsed } else { 0 }
+}
+
+func finalizeMessageTurn(msg: inout ChatMessage): Void {
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    &msg.streaming = false
+    let elapsed = nowMs - msg.startedAtMs
+    &msg.durationMs = if elapsed > 0 { elapsed } else { 0 }
+}
+
+func stopMessageTurn(msg: inout ChatMessage): Void {
+    let nowMs = currentMonotonicMs()
+    finishActiveThinkingStep(msg: &msg, nowMs: nowMs)
+    var ti = 0
+    while ti < msg.taskSteps.count {
+        if msg.taskSteps[ti].status == .Running {
+            &msg.taskSteps[ti].status = .Error
+            &msg.taskSteps[ti].outputDetail = "Stopped by user."
+            let te = nowMs - msg.taskSteps[ti].startedAtMs
+            &msg.taskSteps[ti].durationMs = if te > 0 { te } else { 0 }
+        }
+        ti += 1
+    }
+    let stopNote = if msg.content.count > 0 { "\n\n*(stopped)*" } else { "*(stopped)*" }
+    appendTextDelta(msg: &msg, delta: stopNote)
+    &msg.streaming = false
+    let elapsed = nowMs - msg.startedAtMs
+    &msg.durationMs = if elapsed > 0 { elapsed } else { 0 }
+}
+
+func toggleThinkingStep(msg: inout ChatMessage, stepId: Int): Void {
+    var i = 0
+    while i < msg.thinkingSteps.count {
+        if msg.thinkingSteps[i].id == stepId {
+            let cur = msg.thinkingSteps[i].expanded
+            &msg.thinkingSteps[i].expanded = !cur
+            return
+        }
+        i += 1
+    }
+}
+
+func toggleTaskStep(msg: inout ChatMessage, stepId: Int): Void {
+    var i = 0
+    while i < msg.taskSteps.count {
+        if msg.taskSteps[i].id == stepId {
+            let cur = msg.taskSteps[i].expanded
+            &msg.taskSteps[i].expanded = !cur
+            return
+        }
+        i += 1
+    }
+}
+
+func isActivityGroupExplicitlyToggled(msg: borrowing ChatMessage, groupKey: Int): Bool {
+    var i = 0
+    while i < msg.expandedGroups.count {
+        if msg.expandedGroups[i] == groupKey {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func toggleActivityGroup(msg: inout ChatMessage, groupKey: Int): Void {
+    var next: [Int] = []
+    var found = false
+    var i = 0
+    while i < msg.expandedGroups.count {
+        if msg.expandedGroups[i] == groupKey {
+            found = true
+        } else {
+            &next.append(element: msg.expandedGroups[i])
+        }
+        i += 1
+    }
+    if !found {
+        &next.append(element: groupKey)
+    }
+    &msg.expandedGroups = next
+}
+
+// An activity group is open by default while any step in it is still running,
+// and collapses cleanly once complete unless the user explicitly toggles it.
+func isActivityGroupExpanded(
+    msg: borrowing ChatMessage,
+    groupKey: Int,
+    hasRunning: Bool): Bool {
+    let toggled = isActivityGroupExplicitlyToggled(msg: msg, groupKey: groupKey)
+    return if hasRunning { !toggled } else { toggled }
+}
