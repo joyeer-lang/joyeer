@@ -1383,10 +1383,17 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
             }
         },
         .GitHubCopilot => {
+            if req.model.count == 0 {
+                let _e = req.stream.emit(action: .StreamError(
+                    sessionId: req.sessionId,
+                    messageId: req.messageId,
+                    error: "No GitHub Copilot model selected. Sign in and load models in Settings → Model providers."))
+                ok = false
+            }
             var sessToken = req.copilotSessionToken
             var endpointUrl = req.copilotEndpoint
             var usedCachedSession = true
-            if isCopilotSessionExpired(
+            if ok && isCopilotSessionExpired(
                 sessionToken: sessToken,
                 endpoint: endpointUrl,
                 expiresAt: req.copilotSessionExpiresAt,

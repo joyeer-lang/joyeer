@@ -539,8 +539,10 @@ func update(
                 &state.providers[idx].deviceVerificationUri = ""
                 &state.providers[idx].copilotModels = []
                 &state.providers[idx].copilotModelsFetched = false
+                &state.providers[idx].model = ""
                 &state.providers[idx].showTokenPlaintext = false
                 &state.providers[idx].statusText = "Signed out of GitHub Copilot. Click 'Sign in with GitHub' to reconnect."
+                updateActiveSessionLabels(state: &state)
                 if state.autoDiscoverProviders {
                     let cfg = makePersistedConfig(state: state)
                     let _saved = savePersistedConfig(cfg: cfg)
@@ -2128,6 +2130,30 @@ func testSlashCommandsAndComposer(): Bool {
     state.autoDiscoverProviders = false
     state.composerModelMenuOpen = true
 
+    // Populate a Copilot provider with 18 live models to verify scrollable popover layout
+    // never crushes or overlaps DropdownMenuItem rows.
+    var manyModels: [CopilotModelInfo] = []
+    var mi = 0
+    while mi < 18 {
+        let mid = "model-\(mi)"
+        &manyModels.append(element: CopilotModelInfo(
+            id: mid,
+            name: mid,
+            vendor: "Vendor",
+            family: "chat"))
+        mi += 1
+    }
+    var cp = makeDefaultProvider(id: state.nextProviderId, kind: .GitHubCopilot)
+    state.nextProviderId += 1
+    cp.oauthToken = "gho_test"
+    cp.accountLogin = "octocat"
+    cp.copilotModels = manyModels
+    cp.copilotModelsFetched = true
+    cp.model = "model-0"
+    let cpId = cp.id
+    &state.providers.append(element: cp)
+    state.activeProviderId = cpId
+
     // Verify composer upward DropdownButton model picker renders and registers topmostPopoverNode.
     var tree = newRetainedTree()
     var actions: [AppAction] = []
@@ -2141,6 +2167,42 @@ func testSlashCommandsAndComposer(): Bool {
     let trigR = tree.nodes[tree.nodes[tree.topmostPopoverNode].parentIdx].paintRect
     if popR.y + popR.height > trigR.y + 1.0 {
         print(value: "FAIL: composer model picker did not open upward above composer")
+        return false
+    }
+
+    // Verify model rows stay uncrushed (>= 28px), non-overlapping, and inside a scrollable list.
+    var scrollIdx = -1
+    var m0Idx = -1
+    var m1Idx = -1
+    var ni = 0
+    while ni < tree.nodes.count {
+        let id = tree.nodes[ni].identity
+        if hasSuffix(text: id, suffix: "/k:composer-model-scroll") { scrollIdx = ni }
+        if hasSuffix(text: id, suffix: "/k:cmp-copilot-\(cpId)-model-0") { m0Idx = ni }
+        if hasSuffix(text: id, suffix: "/k:cmp-copilot-\(cpId)-model-1") { m1Idx = ni }
+        ni += 1
+    }
+    if scrollIdx < 0 || !tree.nodes[scrollIdx].isScrollView {
+        print(value: "FAIL: composer model picker missing ScrollView for overflowing model list")
+        return false
+    }
+    if tree.nodes[scrollIdx].contentHeight <= tree.nodes[scrollIdx].paintRect.height + 1.0 {
+        print(value: "FAIL: composer model picker ScrollView did not overflow with 18 models")
+        return false
+    }
+    if m0Idx < 0 || m1Idx < 0 {
+        print(value: "FAIL: composer model picker missing Copilot model rows")
+        return false
+    }
+    let r0 = tree.nodes[m0Idx].paintRect
+    let r1 = tree.nodes[m1Idx].paintRect
+    if r0.height < 28.0 || r1.height < 28.0 || r0.y + r0.height > r1.y + 0.5 {
+        print(value: "FAIL: composer model picker rows crushed or overlapping (r0=\(r0.y),\(r0.height) r1=\(r1.y),\(r1.height))")
+        return false
+    }
+    let sr = tree.nodes[scrollIdx].paintRect
+    if !scrollAt(tree: &tree, x: sr.x + 20.0, y: sr.y + 20.0, deltaY: -1.5) {
+        print(value: "FAIL: composer model picker ScrollView did not scroll on wheel event")
         return false
     }
 
@@ -2258,11 +2320,30 @@ func testCopilotDeviceFlowStateTransitions(): Bool {
         state.providers[idx2].oauthToken != "gho_deviceflowtesttoken" ||
         state.providers[idx2].accountLogin != "octocat" ||
         state.providers[idx2].deviceUserCode.count != 0 ||
+        state.providers[idx2].model.count != 0 ||
         state.activeProviderId != pid2 {
         consume tasks.shutdown()
         consume win.close()
         print(value: "FAIL: CopilotAuthComplete state mismatch")
         return false
+    }
+
+    // Before live /models completes, Settings must not render hardcoded mock model presets.
+    state.showSettings = true
+    state.settingsTab = .ModelProviders
+    var preTree = newRetainedTree()
+    var preActions: [AppAction] = []
+    reconcile(tree: &preTree, root: view(state: state), actions: &preActions)
+    var pi = 0
+    while pi < preTree.nodes.count {
+        let txt = preTree.nodes[pi].text
+        if txt == "o3-mini" || txt == "claude-3.5-sonnet" || txt == "gpt-4o" {
+            consume tasks.shutdown()
+            consume win.close()
+            print(value: "FAIL: Settings rendered hardcoded mock Copilot model preset '\(txt)' before live fetch")
+            return false
+        }
+        pi += 1
     }
 
     let _c3 = update(

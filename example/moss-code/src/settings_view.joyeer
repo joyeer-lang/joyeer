@@ -289,7 +289,6 @@ func ollamaModelMetaLabel(m: borrowing OllamaModelInfo): String {
 }
 
 func viewProviderConfigBody(p: ConfiguredProvider, isActive: Bool): Element<AppAction> {
-    let copilotPresets: [String] = ["gpt-4o", "claude-sonnet-4", "claude-3.5-sonnet", "o3-mini"]
     let rowDivider = colorRgba8(r: 255, g: 255, b: 255, a: 14)
 
     return VStack(
@@ -490,13 +489,24 @@ func viewProviderConfigBody(p: ConfiguredProvider, isActive: Bool): Element<AppA
                         key: "btn-copilot-signout-\(p.id)")
                 }
             }
-            if p.oauthToken.count > 0 {
+            if p.oauthToken.count > 0 && (p.copilotModels.count > 0 || p.busy) {
                 VStack(gap: 6.0) {
                     HStack(gap: 8.0, styles: [.Align(.Center)]) {
                         Text(
                             value: "Model",
                             styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(colorRgb8(r: 148, g: 163, b: 184))])
-                        if p.copilotModels.count > 0 {
+                        if p.busy {
+                            Text(
+                                value: "Loading...",
+                                styles: [
+                                    .FontSize(10.5),
+                                    .FontWeight(.SemiBold),
+                                    .Color(colorRgb8(r: 253, g: 224, b: 71)),
+                                    .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                                    .CornerRadius(999.0),
+                                    .Background(colorRgb8(r: 82, g: 56, b: 22)),
+                                ])
+                        } else if p.copilotModels.count > 0 {
                             Text(
                                 value: "\(p.copilotModels.count) available",
                                 styles: [
@@ -521,6 +531,7 @@ func viewProviderConfigBody(p: ConfiguredProvider, isActive: Bool): Element<AppA
                                         .Align(.Center),
                                         .PaddingXY(horizontal: 10.0, vertical: 6.5),
                                         .CornerRadius(7.0),
+                                        .FlexShrink(0.0),
                                         .Background(if isSel { colorRgba8(r: 99, g: 102, b: 241, a: 36) } else { colorRgb8(r: 23, g: 30, b: 44) }),
                                         .Border(
                                             width: 1.0,
@@ -552,20 +563,6 @@ func viewProviderConfigBody(p: ConfiguredProvider, isActive: Bool): Element<AppA
                                         Icon(name: .Check, size: 13.5, color: colorRgb8(r: 165, g: 180, b: 252))
                                     }
                                 }
-                            }
-                        }
-                    } else {
-                        HStack(gap: 6.0) {
-                            for m in copilotPresets {
-                                let isSel = p.model == m
-                                Button(
-                                    label: m,
-                                    onClick: .SelectProviderModel(providerId: p.id, model: m),
-                                    styles: [
-                                        .FontSize(11.5),
-                                        .PaddingXY(horizontal: 10.0, vertical: 5.0),
-                                        .Background(if isSel { colorRgb8(r: 217, g: 119, b: 87) } else { colorRgb8(r: 26, g: 34, b: 49) }),
-                                    ])
                             }
                         }
                     }

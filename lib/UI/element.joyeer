@@ -712,6 +712,7 @@ public func DropdownMenuItem<A: Copyable>(
             .Align(if hasDesc { .Start } else { .Center }),
             .PaddingXY(horizontal: 10.0, vertical: if hasDesc { 9.5 } else { 7.5 }),
             .CornerRadius(8.0),
+            .FlexShrink(0.0),
             .Background(if selected { selectedBackground } else { colorTransparent() }),
             .Transition(ms: 90),
             .Hover([.Background(if selected { selectedBackground } else { hoverBackground })]),

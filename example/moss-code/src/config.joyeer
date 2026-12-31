@@ -405,7 +405,7 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             id: id,
             kind: .GitHubCopilot,
             name: "GitHub Copilot",
-            model: defaultCopilotModel,
+            model: "",
             baseUrl: "",
             discoveredModels: [],
             ollamaReachable: false,

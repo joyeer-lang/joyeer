@@ -421,7 +421,7 @@ func activeModelName(state: borrowing AppState): String {
         if p.model.count > 0 { return p.model }
         return match p.kind {
             .Ollama => "",
-            .GitHubCopilot => defaultCopilotModel,
+            .GitHubCopilot => "",
             .Demo => "moss-local-demo",
         }
     }

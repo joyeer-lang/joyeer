@@ -440,7 +440,9 @@ func viewComposerModelPicker(state: AppState): Element<AppAction> {
         buttonIconColor: colorRgb8(r: 232, g: 140, b: 108),
         buttonStyles: [.PaddingXY(horizontal: 10.0, vertical: 5.5), .CornerRadius(8.0)],
         key: "composer-model-picker") {
-        VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+        ScrollView(
+            styles: [.Gap(3.0), .Padding(6.0)],
+            key: "composer-model-scroll") {
             var pi = 0
             while pi < state.providers.count {
                 let p = state.providers[pi]
@@ -509,28 +511,24 @@ func viewComposerModelPicker(state: AppState): Element<AppAction> {
                                 selected: isSel,
                                 key: "cmp-copilot-\(p.id)-" + cm.id)
                         }
-                    } else {
-                        let isSel = p.id == activeId
+                    } else if p.oauthToken.count > 0 {
                         DropdownMenuItem(
-                            title: p.model,
-                            onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
+                            title: if p.busy { "Loading Copilot models..." } else { "Refresh Copilot models" },
+                            onClick: .FetchCopilotModels(providerId: p.id),
+                            description: "Click to load available models from your Copilot subscription.",
+                            icon: .Some(.RefreshCw),
+                            iconColor: providerIconFg(kind: .GitHubCopilot),
+                            iconBackground: providerIconBg(kind: .GitHubCopilot),
+                            key: "cmp-copilot-refresh-\(p.id)")
+                    } else {
+                        DropdownMenuItem(
+                            title: "Sign in with GitHub Copilot...",
+                            onClick: .OpenSettingsTab(.ModelProviders),
+                            description: "Authorize in Settings to load available models.",
                             icon: .Some(.Sparkles),
                             iconColor: providerIconFg(kind: .GitHubCopilot),
                             iconBackground: providerIconBg(kind: .GitHubCopilot),
-                            badge: sub,
-                            badgeColor: providerIconFg(kind: .GitHubCopilot),
-                            badgeBackground: providerIconBg(kind: .GitHubCopilot),
-                            selected: isSel,
-                            key: "cmp-copilot-\(p.id)")
-                        if p.oauthToken.count > 0 {
-                            DropdownMenuItem(
-                                title: if p.busy { "Loading Copilot models..." } else { "Refresh Copilot models" },
-                                onClick: .FetchCopilotModels(providerId: p.id),
-                                icon: .Some(.RefreshCw),
-                                iconColor: providerIconFg(kind: .GitHubCopilot),
-                                iconBackground: providerIconBg(kind: .GitHubCopilot),
-                                key: "cmp-copilot-refresh-\(p.id)")
-                        }
+                            key: "cmp-copilot-signin-\(p.id)")
                     }
                 } else {
                     let isSel = p.id == activeId
@@ -545,7 +543,9 @@ func viewComposerModelPicker(state: AppState): Element<AppAction> {
                 }
                 pi += 1
             }
-            Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 16))
+        View(styles: [.Padding(6.0), .FlexShrink(0.0)]) {
             DropdownMenuItem(
                 title: "Manage model providers...",
                 onClick: .OpenSettingsTab(.ModelProviders),
