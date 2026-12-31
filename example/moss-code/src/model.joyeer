@@ -150,6 +150,14 @@ struct CopilotModelInfo {
     let name: String
     let vendor: String
     let family: String
+    let supportsChatCompletions: Bool = true
+    let supportsResponses: Bool = false
+    let supportsToolCalls: Bool = true
+    let supportsStreaming: Bool = true
+    let supportsReasoningEffort: Bool = false
+    let defaultReasoningEffort: String = ""
+    let maxPromptTokens: Int = 64000
+    let maxOutputTokens: Int = 8192
 }
 
 struct ConfiguredProvider {
@@ -188,9 +196,27 @@ struct McpServerConfig {
     var statusText: String
 }
 
+struct TokenUsage {
+    let promptTokens: Int = 0
+    let completionTokens: Int = 0
+    let cachedTokens: Int = 0
+    let reasoningTokens: Int = 0
+}
+
+struct HistoryToolCall {
+    let id: String
+    let name: String
+    let arguments: String
+}
+
 struct HistoryTurn {
     let role: Role
     let content: String
+    let reasoningText: String = ""
+    let reasoningOpaque: String = ""
+    let reasoningId: String = ""
+    let toolCalls: [HistoryToolCall] = []
+    let toolCallId: String = ""
 }
 
 struct ChatMessage {
@@ -208,6 +234,10 @@ struct ChatMessage {
     var streaming: Bool
     let startedAtMs: Int
     var durationMs: Int
+    var usage: TokenUsage
+    var finishReason: String
+    var lastReasoningOpaque: String
+    var lastReasoningId: String
 }
 
 struct ChatSession {
@@ -359,6 +389,16 @@ enum AppAction {
     StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String, arguments: String),
     StreamToolFinish(sessionId: Int, messageId: Int, callId: Int, detail: String, status: ToolStatus),
     StreamToolCall(sessionId: Int, messageId: Int, name: String, summary: String, detail: String, status: ToolStatus),
+    StreamUsage(
+        sessionId: Int,
+        messageId: Int,
+        promptTokens: Int,
+        completionTokens: Int,
+        cachedTokens: Int,
+        reasoningTokens: Int,
+        finishReason: String,
+        reasoningOpaque: String,
+        reasoningId: String),
     StreamDecompiledCode(code: String),
     StreamDone(sessionId: Int, messageId: Int),
     StreamError(sessionId: Int, messageId: Int, error: String),

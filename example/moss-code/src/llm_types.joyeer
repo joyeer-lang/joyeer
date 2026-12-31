@@ -1,0 +1,298 @@
+import Foundation
+
+// =========================================================================
+// Provider-Agnostic LLM Conversation IR, Capabilities, & Wire Abstractions
+// =========================================================================
+// Shared across GitHub Copilot, Ollama, OpenAI, and future OpenAI-compatible
+// or Anthropic providers.
+
+enum WireProtocol {
+    ChatCompletions,
+    Responses,
+}
+
+extension WireProtocol: Equatable {}
+
+enum LlmRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+extension LlmRole: Equatable {}
+
+struct LlmToolCall {
+    var id: String
+    var name: String
+    var arguments: String
+}
+
+struct LlmReasoning {
+    let id: String
+    let text: String
+    let opaque: String
+}
+
+// Canonical conversation item converted to wire JSON by each protocol adapter.
+struct LlmMessage {
+    let role: LlmRole
+    let content: String
+    let reasoning: LlmReasoning
+    let toolCalls: [LlmToolCall]
+    let toolCallId: String
+}
+
+struct LlmCapabilities {
+    let wire: WireProtocol
+    let supportsTools: Bool
+    let supportsStreaming: Bool
+    let supportsReasoningEffort: Bool
+    let defaultReasoningEffort: String
+    let maxPromptTokens: Int
+    let maxOutputTokens: Int
+}
+
+struct LlmRequestConfig {
+    let endpoint: ParsedEndpoint
+    let path: String
+    let baseHeaders: String
+    let userAgent: String
+    let model: String
+    let modelFamily: String
+    let capabilities: LlmCapabilities
+    let sendCopilotInitiator: Bool
+    let promptCacheKey: String
+}
+
+struct LlmTurnOutcome {
+    let ok: Bool
+    let retryWithoutTools: Bool
+    let unauthorized: Bool
+    let rateLimited: Bool
+    let contextLengthExceeded: Bool
+    let cancelled: Bool
+    let assistantText: String
+    let reasoning: LlmReasoning
+    let toolCalls: [LlmToolCall]
+    let usage: TokenUsage
+    let finishReason: String
+    let responseId: String
+    let errorMessage: String
+}
+
+func emptyReasoning(): LlmReasoning {
+    return LlmReasoning(id: "", text: "", opaque: "")
+}
+
+func emptyTurnOutcome(
+    ok: Bool = false,
+    retryWithoutTools: Bool = false,
+    unauthorized: Bool = false,
+    rateLimited: Bool = false,
+    contextLengthExceeded: Bool = false,
+    cancelled: Bool = false,
+    errorMessage: String = ""): LlmTurnOutcome {
+    return LlmTurnOutcome(
+        ok: ok,
+        retryWithoutTools: retryWithoutTools,
+        unauthorized: unauthorized,
+        rateLimited: rateLimited,
+        contextLengthExceeded: contextLengthExceeded,
+        cancelled: cancelled,
+        assistantText: "",
+        reasoning: emptyReasoning(),
+        toolCalls: [],
+        usage: TokenUsage(),
+        finishReason: "",
+        responseId: "",
+        errorMessage: errorMessage)
+}
+
+func makeSystemLlmMessage(content: String): LlmMessage {
+    return LlmMessage(
+        role: .System,
+        content: content,
+        reasoning: emptyReasoning(),
+        toolCalls: [],
+        toolCallId: "")
+}
+
+func makeUserLlmMessage(content: String): LlmMessage {
+    return LlmMessage(
+        role: .User,
+        content: content,
+        reasoning: emptyReasoning(),
+        toolCalls: [],
+        toolCallId: "")
+}
+
+func makeAssistantLlmMessage(
+    content: String,
+    reasoning: LlmReasoning,
+    toolCalls: [LlmToolCall]): LlmMessage {
+    return LlmMessage(
+        role: .Assistant,
+        content: content,
+        reasoning: reasoning,
+        toolCalls: toolCalls,
+        toolCallId: "")
+}
+
+func makeToolLlmMessage(callId: String, content: String): LlmMessage {
+    return LlmMessage(
+        role: .Tool,
+        content: content,
+        reasoning: emptyReasoning(),
+        toolCalls: [],
+        toolCallId: callId)
+}
+
+func defaultCapabilitiesForCopilotModel(info: borrowing CopilotModelInfo): LlmCapabilities {
+    // Match vscode-copilot-chat: prefer /responses whenever supported_endpoints includes it.
+    let wire: WireProtocol = if info.supportsResponses {
+        .Responses
+    } else {
+        .ChatCompletions
+    }
+    return LlmCapabilities(
+        wire: wire,
+        supportsTools: info.supportsToolCalls,
+        supportsStreaming: info.supportsStreaming,
+        supportsReasoningEffort: info.supportsReasoningEffort,
+        defaultReasoningEffort: info.defaultReasoningEffort,
+        maxPromptTokens: if info.maxPromptTokens > 0 { info.maxPromptTokens } else { 64000 },
+        maxOutputTokens: if info.maxOutputTokens > 0 { info.maxOutputTokens } else { 8192 })
+}
+
+func defaultOllamaCapabilities(): LlmCapabilities {
+    return LlmCapabilities(
+        wire: .ChatCompletions,
+        supportsTools: true,
+        supportsStreaming: true,
+        supportsReasoningEffort: false,
+        defaultReasoningEffort: "",
+        maxPromptTokens: 32000,
+        maxOutputTokens: 4096)
+}
+
+func buildHeadersForRound(cfg: borrowing LlmRequestConfig, round: Int, requestId: borrowing String): String {
+    var h = cfg.baseHeaders
+    if cfg.sendCopilotInitiator {
+        let initiator = if round <= 1 { "user" } else { "agent" }
+        h = h + "X-Initiator: " + initiator + "\r\n"
+        h = h + "Openai-Intent: conversation-panel\r\n"
+    }
+    if requestId.count > 0 {
+        h = h + "X-Request-Id: " + requestId + "\r\n"
+    }
+    return h
+}
+
+// Conservative UTF-8 byte -> token estimator (~3.5 bytes/token) for context budgeting.
+func estimateTokensFromBytes(bytes: Int): Int {
+    if bytes <= 0 { return 0 }
+    return (bytes + 3) / 4 + 4
+}
+
+func estimateLlmMessageTokens(msg: borrowing LlmMessage): Int {
+    var total = estimateTokensFromBytes(bytes: msg.content.count)
+    total += estimateTokensFromBytes(bytes: msg.reasoning.text.count)
+    var i = 0
+    while i < msg.toolCalls.count {
+        total += estimateTokensFromBytes(bytes: msg.toolCalls[i].name.count + msg.toolCalls[i].arguments.count)
+        i += 1
+    }
+    return total + 8
+}
+
+// Builds canonical conversation history while respecting the model's prompt token budget.
+// Always preserves the system prompt and the latest user message, filling backwards from
+// the most recent history turns until the budget is reached.
+func buildBudgetedConversationMessages(
+    systemPrompt: String,
+    history: borrowing [HistoryTurn],
+    currentUserPrompt: String,
+    maxPromptTokens: Int): [LlmMessage] {
+    let hasSystem = systemPrompt.count > 0
+    let sysMsg = makeSystemLlmMessage(content: systemPrompt)
+    let curUserMsg = makeUserLlmMessage(content: currentUserPrompt)
+    let effectiveMax = if maxPromptTokens > 0 { maxPromptTokens } else { 16384 }
+    // Reserve ~25% headroom for tool definitions and tool-calling rounds.
+    let sysTokens = if hasSystem { estimateLlmMessageTokens(msg: sysMsg) } else { 0 }
+    let historyBudget = (effectiveMax * 3) / 4 -
+        sysTokens -
+        estimateLlmMessageTokens(msg: curUserMsg)
+
+    var keptRev: [LlmMessage] = []
+    var usedTokens = 0
+    var i = history.count - 1
+    while i >= 0 && historyBudget > 0 {
+        let h = history[i]
+        var tcs: [LlmToolCall] = []
+        var ti = 0
+        while ti < h.toolCalls.count {
+            &tcs.append(element: LlmToolCall(
+                id: h.toolCalls[ti].id,
+                name: h.toolCalls[ti].name,
+                arguments: h.toolCalls[ti].arguments))
+            ti += 1
+        }
+        let llmRole: LlmRole = if h.toolCallId.count > 0 {
+            .Tool
+        } else {
+            match h.role {
+                .User => .User,
+                .Assistant => .Assistant,
+            }
+        }
+        let maxContentBytes = if llmRole == .Tool { 4000 } else { 12000 }
+        let msg = LlmMessage(
+            role: llmRole,
+            content: truncateText(text: h.content, maxBytes: maxContentBytes),
+            reasoning: LlmReasoning(
+                id: h.reasoningId,
+                text: truncateText(text: h.reasoningText, maxBytes: 4000),
+                opaque: h.reasoningOpaque),
+            toolCalls: tcs,
+            toolCallId: h.toolCallId)
+        let tok = estimateLlmMessageTokens(msg: msg)
+        if usedTokens + tok > historyBudget && keptRev.count > 0 {
+            break
+        }
+        &keptRev.append(element: msg)
+        usedTokens += tok
+        i -= 1
+    }
+
+    var out: [LlmMessage] = []
+    if hasSystem {
+        &out.append(element: sysMsg)
+    }
+    var k = keptRev.count - 1
+    while k >= 0 {
+        &out.append(element: keptRev[k])
+        k -= 1
+    }
+    &out.append(element: curUserMsg)
+    return out
+}
+
+func classifyHttpErrorMessage(statusCode: Int, errBody: borrowing String): String {
+    let snippet = truncateText(text: errBody, maxBytes: 360)
+    if statusCode == 401 {
+        return "Authentication failed (HTTP 401). Please re-authorize your provider in Settings. " + snippet
+    }
+    if statusCode == 403 {
+        return "Access denied (HTTP 403). Verify your model/subscription entitlement. " + snippet
+    }
+    if statusCode == 429 {
+        return "Rate limited by provider (HTTP 429). Wait a moment and try again. " + snippet
+    }
+    if containsAsciiCaseInsensitive(haystack: errBody, needle: "context_length_exceeded") ||
+        containsAsciiCaseInsensitive(haystack: errBody, needle: "maximum context length") ||
+        containsAsciiCaseInsensitive(haystack: errBody, needle: "prompt is too long") {
+        return "Prompt exceeded model context window (HTTP \(statusCode)). Try `/clear` or toggle `@Context` off. " + snippet
+    }
+    return "HTTP \(statusCode): " + snippet
+}

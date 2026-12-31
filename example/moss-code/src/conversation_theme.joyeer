@@ -48,6 +48,20 @@ func formatDurationMs(ms: Int): String {
     return "\(mins)m \(remSecs)s"
 }
 
+func formatCompactTokenCount(total: Int): String {
+    if total <= 0 { return "" }
+    if total < 1000 {
+        return "\(total) tok"
+    }
+    let tenths = (total * 10) / 1000
+    let whole = tenths / 10
+    let frac = tenths % 10
+    if frac == 0 {
+        return "\(whole)k tok"
+    }
+    return "\(whole).\(frac)k tok"
+}
+
 func countTextLines(text: borrowing String): Int {
     if text.count == 0 { return 0 }
     var count = 1

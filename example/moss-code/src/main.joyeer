@@ -26,6 +26,7 @@ func maxProviderId(providers: borrowing [ConfiguredProvider]): Int {
 
 func initialAppState(overrideTarget: borrowing String): AppState {
     let cfg = loadPersistedConfig()
+    let cleanStart = overrideTarget.count == 0
     let targetPath = if overrideTarget.count > 0 { overrideTarget } else { cfg.lastTargetPath }
     let ws = if targetPath.count > 0 {
         openTargetWorkspace(path: targetPath)
@@ -45,7 +46,7 @@ func initialAppState(overrideTarget: borrowing String): AppState {
     return AppState(
         sidebarVisible: true,
         sidebarWidth: defaultSidebarWidth,
-        inspectorVisible: true,
+        inspectorVisible: !cleanStart,
         inspectorWidth: defaultInspectorWidth,
         inspectorTab: .Files,
         canvasView: .Bytecode,
@@ -61,7 +62,7 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         activeProviderId: cfg.activeProviderId,
         nextProviderId: maxProviderId(providers: cfg.providers) + 1,
         autoDiscoverProviders: true,
-        attachActiveContext: cfg.attachActiveContext,
+        attachActiveContext: false,
         mcp: McpServerConfig(
             port: cfg.mcpPort,
             running: false,
@@ -779,12 +780,12 @@ func update(
         .NewSession => {
             let id = state.nextSessionId
             &state.nextSessionId += 1
-            let targetLbl = activeContextSummary(ws: state.workspace)
             let modelLbl = activeModelName(state: state)
+            &state.attachActiveContext = false
             &state.sessions.append(element: ChatSession(
                 id: id,
                 title: "Session #\(id)",
-                targetLabel: targetLbl,
+                targetLabel: "",
                 model: modelLbl,
                 messages: [],
                 tokenCount: 0))
@@ -908,13 +909,18 @@ func update(
                 rawPrompt
             }
 
-            // Collect prior turns for multi-turn conversation memory before appending the new turn.
+            // Collect prior turns for multi-turn conversation memory (including opaque reasoning signatures).
             var history: [HistoryTurn] = []
             var hi = 0
             while hi < state.sessions[sIdx].messages.count {
                 let m = state.sessions[sIdx].messages[hi]
                 if m.modelLabel != "command" && m.content.count > 0 {
-                    &history.append(element: HistoryTurn(role: m.role, content: m.content))
+                    &history.append(element: HistoryTurn(
+                        role: m.role,
+                        content: m.content,
+                        reasoningText: joinMessageThinkingText(msg: m),
+                        reasoningOpaque: m.lastReasoningOpaque,
+                        reasoningId: m.lastReasoningId))
                 }
                 hi += 1
             }
@@ -942,6 +948,7 @@ func update(
             &state.isStreaming = true
             &state.activeStreamMessageId = asstMsgId
 
+            let selectedModel = activeModelName(state: state)
             var activeProvId = 0
             var activeKind: ProviderKind = .Demo
             var activeOllamaUrl = defaultOllamaUrl
@@ -950,6 +957,8 @@ func update(
             var activeCopilotSess = ""
             var activeCopilotEp = ""
             var activeCopilotExp = 0
+            var modelFamily = selectedModel
+            var resolvedCaps = defaultOllamaCapabilities()
             let pIdx = activeProviderIndex(state: state)
             if pIdx >= 0 {
                 let p = state.providers[pIdx]
@@ -961,6 +970,30 @@ func update(
                 activeCopilotSess = p.sessionToken
                 activeCopilotEp = p.sessionEndpoint
                 activeCopilotExp = p.sessionExpiresAt
+                if p.kind == .GitHubCopilot {
+                    var foundMeta = false
+                    var cmi = 0
+                    while cmi < p.copilotModels.count {
+                        if p.copilotModels[cmi].id == selectedModel {
+                            let info = p.copilotModels[cmi]
+                            if info.family.count > 0 { modelFamily = info.family }
+                            resolvedCaps = defaultCapabilitiesForCopilotModel(info: info)
+                            foundMeta = true
+                            break
+                        }
+                        cmi += 1
+                    }
+                    if !foundMeta {
+                        resolvedCaps = LlmCapabilities(
+                            wire: .ChatCompletions,
+                            supportsTools: true,
+                            supportsStreaming: true,
+                            supportsReasoningEffort: false,
+                            defaultReasoningEffort: "",
+                            maxPromptTokens: 64000,
+                            maxOutputTokens: 8192)
+                    }
+                }
             }
 
             var rx: ChannelReceiver<AppAction?>
@@ -971,7 +1004,9 @@ func update(
                 messageId: asstMsgId,
                 providerId: activeProvId,
                 provider: activeKind,
-                model: activeModelName(state: state),
+                model: selectedModel,
+                modelFamily: modelFamily,
+                capabilities: resolvedCaps,
                 ollamaBaseUrl: activeOllamaUrl,
                 copilotGitHubHost: activeCopilotHost,
                 copilotOAuthToken: activeCopilotTok,
@@ -1091,6 +1126,42 @@ func update(
                                 summary: tsum,
                                 detail: tdet,
                                 status: tstat)
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamUsage(
+            sessionId: sid,
+            messageId: mid,
+            promptTokens: pTok,
+            completionTokens: cTok,
+            cachedTokens: cacheTok,
+            reasoningTokens: rTok,
+            finishReason: fr,
+            reasoningOpaque: rOp,
+            reasoningId: rId) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            recordMessageUsage(
+                                msg: &state.sessions[si].messages[mi],
+                                promptTokens: pTok,
+                                completionTokens: cTok,
+                                cachedTokens: cacheTok,
+                                reasoningTokens: rTok,
+                                finishReason: fr,
+                                reasoningOpaque: rOp,
+                                reasoningId: rId)
+                            if pTok + cTok > 0 {
+                                &state.sessions[si].tokenCount = pTok + cTok
+                            }
                         }
                         mi += 1
                     }
@@ -2597,8 +2668,203 @@ func testConversationTimelineAndBackgroundTasks(): Bool {
     return true
 }
 
+func testGenericLlmProtocols(): Bool {
+    // 1. Copilot /models rich capability + supported_endpoints routing
+    let richModelsJson = "{\"data\":[" +
+        "{\"id\":\"gpt-5.3-codex\",\"name\":\"GPT-5.3 Codex\",\"vendor\":\"OpenAI\",\"model_picker_enabled\":true,\"supported_endpoints\":[\"/responses\"],\"capabilities\":{\"type\":\"chat\",\"family\":\"gpt-5.3-codex\",\"supports\":{\"tool_calls\":true,\"streaming\":true,\"reasoning_effort\":[\"low\",\"medium\",\"high\"]},\"limits\":{\"max_prompt_tokens\":128000,\"max_output_tokens\":16384}}}," +
+        "{\"id\":\"claude-sonnet-4\",\"name\":\"Claude Sonnet 4\",\"vendor\":\"Anthropic\",\"model_picker_enabled\":true,\"supported_endpoints\":[\"/chat/completions\"],\"capabilities\":{\"type\":\"chat\",\"family\":\"claude-sonnet-4\",\"supports\":{\"tool_calls\":true,\"streaming\":true},\"limits\":{\"max_prompt_tokens\":90000,\"max_output_tokens\":8192}}}" +
+        "]}"
+    match parseCopilotModelsJson(body: richModelsJson) {
+        .Ok(parsed) => {
+            if parsed.count != 2 ||
+                !parsed[0].supportsResponses || parsed[0].supportsChatCompletions ||
+                !parsed[0].supportsReasoningEffort || parsed[0].defaultReasoningEffort != "medium" ||
+                parsed[0].maxPromptTokens != 128000 || parsed[0].maxOutputTokens != 16384 ||
+                parsed[1].supportsResponses || !parsed[1].supportsChatCompletions ||
+                parsed[1].maxPromptTokens != 90000 {
+                print(value: "FAIL: rich Copilot /models capability parsing mismatch")
+                return false
+            }
+            let codexCaps = defaultCapabilitiesForCopilotModel(info: parsed[0])
+            let claudeCaps = defaultCapabilitiesForCopilotModel(info: parsed[1])
+            if codexCaps.wire != .Responses || claudeCaps.wire != .ChatCompletions {
+                print(value: "FAIL: automatic WireProtocol routing mismatch")
+                return false
+            }
+        },
+        .Err(err) => {
+            print(value: "FAIL: rich Copilot /models parse error: " + err)
+            return false
+        },
+    }
+
+    // 2. X-Initiator (user vs agent) + Openai-Intent header generation
+    let dummyEp = ParsedEndpoint(useTls: true, host: "api.githubcopilot.com", port: 443, basePath: "")
+    let copilotCfg = LlmRequestConfig(
+        endpoint: dummyEp,
+        path: "/responses",
+        baseHeaders: "Authorization: Bearer tok\r\n",
+        userAgent: "GitHubCopilotChat/0.26.7",
+        model: "gpt-5.3-codex",
+        modelFamily: "gpt-5.3-codex",
+        capabilities: LlmCapabilities(
+            wire: .Responses,
+            supportsTools: true,
+            supportsStreaming: true,
+            supportsReasoningEffort: true,
+            defaultReasoningEffort: "medium",
+            maxPromptTokens: 128000,
+            maxOutputTokens: 16384),
+        sendCopilotInitiator: true,
+        promptCacheKey: "moss-code-1:gpt-5.3-codex")
+    let h1 = buildHeadersForRound(cfg: copilotCfg, round: 1, requestId: "req-1")
+    let h2 = buildHeadersForRound(cfg: copilotCfg, round: 2, requestId: "req-2")
+    if !containsAsciiCaseInsensitive(haystack: h1, needle: "X-Initiator: user") ||
+        !containsAsciiCaseInsensitive(haystack: h1, needle: "Openai-Intent: conversation-panel") ||
+        !containsAsciiCaseInsensitive(haystack: h2, needle: "X-Initiator: agent") {
+        print(value: "FAIL: Copilot round headers X-Initiator/Openai-Intent mismatch")
+        return false
+    }
+    let ollamaCfg = LlmRequestConfig(
+        endpoint: ParsedEndpoint(useTls: false, host: "127.0.0.1", port: 11434, basePath: ""),
+        path: "/v1/chat/completions",
+        baseHeaders: "Content-Type: application/json\r\n",
+        userAgent: "MossCode/0.1.0",
+        model: "qwen3:8b",
+        modelFamily: "qwen3",
+        capabilities: defaultOllamaCapabilities(),
+        sendCopilotInitiator: false,
+        promptCacheKey: "")
+    let ho = buildHeadersForRound(cfg: ollamaCfg, round: 1, requestId: "req-o")
+    if containsAsciiCaseInsensitive(haystack: ho, needle: "X-Initiator:") {
+        print(value: "FAIL: non-Copilot provider unexpectedly included X-Initiator header")
+        return false
+    }
+
+    // 3. Chat Completions adapter: reasoning_text + reasoning_opaque + tool_calls + usage + round-trip
+    var ccAcc = newChatCompletionsStreamAcc()
+    let e1 = applyChatCompletionsChunkJson(
+        acc: &ccAcc,
+        payload: "{\"choices\":[{\"index\":0,\"delta\":{\"reasoning_text\":\"Checking CFG...\",\"reasoning_opaque\":\"op_sig_42\"}}]}")
+    let e2 = applyChatCompletionsChunkJson(
+        acc: &ccAcc,
+        payload: "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Found loop.\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"moss_cfg\",\"arguments\":\"{\\\"method\\\":\\\"m0\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":45,\"prompt_tokens_details\":{\"cached_tokens\":80},\"completion_tokens_details\":{\"reasoning_tokens\":20}}}")
+    if e1.thinkingDelta != "Checking CFG..." || e2.visibleDelta != "Found loop." ||
+        ccAcc.reasoningOpaque != "op_sig_42" || ccAcc.toolCalls.count != 1 ||
+        ccAcc.toolCalls[0].name != "moss_cfg" || ccAcc.finishReason != "tool_calls" ||
+        ccAcc.usage.promptTokens != 120 || ccAcc.usage.completionTokens != 45 || ccAcc.usage.cachedTokens != 80 {
+        print(value: "FAIL: ChatCompletions SSE reasoning/tool/usage parsing mismatch")
+        return false
+    }
+    let ccWireBody = buildChatCompletionsRequestBody(
+        cfg: ollamaCfg,
+        messages: [
+            makeSystemLlmMessage(content: "sys"),
+            makeAssistantLlmMessage(
+                content: "Found loop.",
+                reasoning: LlmReasoning(id: "op_sig_42", text: "Checking CFG...", opaque: "op_sig_42"),
+                toolCalls: ccAcc.toolCalls),
+            makeToolLlmMessage(callId: "call_1", content: "BB0 -> EXIT"),
+        ],
+        includeTools: true)
+    if !containsAsciiCaseInsensitive(haystack: ccWireBody, needle: "reasoning_opaque") ||
+        !containsAsciiCaseInsensitive(haystack: ccWireBody, needle: "op_sig_42") {
+        print(value: "FAIL: ChatCompletions serialization dropped reasoning_opaque round-trip")
+        return false
+    }
+
+    // 4. Responses API adapter: request body, SSE reasoning + output_text + function_call + usage + encrypted_content round-trip
+    let respReq = buildResponsesRequestBody(
+        cfg: copilotCfg,
+        messages: [
+            makeSystemLlmMessage(content: "sys"),
+            makeUserLlmMessage(content: "Disassemble m0"),
+            makeAssistantLlmMessage(
+                content: "Inspecting...",
+                reasoning: LlmReasoning(id: "rs_1", text: "plan", opaque: "enc_blob_99"),
+                toolCalls: [LlmToolCall(id: "fc_1", name: "moss_disasm", arguments: "{\"method\":\"m0\"}")]),
+            makeToolLlmMessage(callId: "fc_1", content: "0: ireturn"),
+        ],
+        includeTools: true)
+    if !containsAsciiCaseInsensitive(haystack: respReq, needle: "reasoning.encrypted_content") ||
+        !containsAsciiCaseInsensitive(haystack: respReq, needle: "prompt_cache_key") ||
+        !containsAsciiCaseInsensitive(haystack: respReq, needle: "enc_blob_99") ||
+        !containsAsciiCaseInsensitive(haystack: respReq, needle: "function_call_output") {
+        print(value: "FAIL: Responses API request body serialization mismatch")
+        return false
+    }
+    var rAcc = newResponsesStreamAcc()
+    let re1 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_7\",\"delta\":\"Inspecting bytecode\"}")
+    let re2 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_7\",\"delta\":\" details\"}")
+    let re3 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.output_text.delta\",\"delta\":\"Result: returns 0.\"}")
+    let _re4 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_r1\",\"name\":\"moss_disasm\"}}")
+    let _re5 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"delta\":\"{\\\"method\\\":\\\"m0\\\"}\"}")
+    let _re6 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_7\",\"encrypted_content\":\"enc_resp_77\",\"summary\":[]}}")
+    let _re7 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_r1\",\"name\":\"moss_disasm\",\"arguments\":\"{\\\"method\\\":\\\"m0\\\"}\"}}")
+    let _re8 = applyResponsesEventJson(
+        acc: &rAcc,
+        payload: "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_abc\",\"usage\":{\"input_tokens\":300,\"output_tokens\":90,\"input_tokens_details\":{\"cached_tokens\":150},\"output_tokens_details\":{\"reasoning_tokens\":35}}}}")
+    if re1.thinkingDelta != "Inspecting bytecode" || re2.thinkingDelta != " details" ||
+        re3.visibleDelta != "Result: returns 0." ||
+        rAcc.reasoningOpaque != "enc_resp_77" || rAcc.reasoningId != "rs_7" ||
+        rAcc.completedCalls.count != 1 || rAcc.completedCalls[0].id != "call_r1" ||
+        rAcc.responseId != "resp_abc" || rAcc.usage.promptTokens != 300 ||
+        rAcc.usage.completionTokens != 90 || rAcc.usage.cachedTokens != 150 {
+        print(value: "FAIL: Responses API SSE stream parsing mismatch")
+        return false
+    }
+
+    // 5. Token-budgeted history builder trims older turns when budget is constrained
+    var longHist: [HistoryTurn] = []
+    var hi = 0
+    while hi < 20 {
+        &longHist.append(element: HistoryTurn(
+            role: if (hi % 2) == 0 { .User } else { .Assistant },
+            content: "Turn \(hi): 01234567890123456789012345678901234567890123456789012345678901234567890123456789"))
+        hi += 1
+    }
+    let budgeted = buildBudgetedConversationMessages(
+        systemPrompt: "sys",
+        history: longHist,
+        currentUserPrompt: "latest question",
+        maxPromptTokens: 400)
+    if budgeted.count < 3 || budgeted.count >= 22 ||
+        budgeted[0].role != .System ||
+        budgeted[budgeted.count - 1].content != "latest question" {
+        print(value: "FAIL: buildBudgetedConversationMessages did not trim within budget (count=\(budgeted.count))")
+        return false
+    }
+
+    // 6. Clean session (attachActiveContext = false) sends zero system prompt and zero extra context.
+    let cleanMsgs = buildBudgetedConversationMessages(
+        systemPrompt: "",
+        history: [],
+        currentUserPrompt: "hello",
+        maxPromptTokens: 64000)
+    if cleanMsgs.count != 1 || cleanMsgs[0].role != .User || cleanMsgs[0].content != "hello" {
+        print(value: "FAIL: clean session injected unexpected system/context messages (count=\(cleanMsgs.count))")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     if !testConfigAndEndpoints() { return 1 }
+    if !testGenericLlmProtocols() { return 1 }
     if !testInProcessMossAndMcp() { return 1 }
     if !testSettingsSplitDialog() { return 1 }
     if !testSlashCommandsAndComposer() { return 1 }

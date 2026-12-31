@@ -23,7 +23,11 @@ func newUserMessage(id: Int, content: String): ChatMessage {
         diff: nil,
         streaming: false,
         startedAtMs: currentMonotonicMs(),
-        durationMs: 0)
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
 }
 
 func newAssistantMessage(id: Int, modelLabel: String, streaming: Bool): ChatMessage {
@@ -41,7 +45,11 @@ func newAssistantMessage(id: Int, modelLabel: String, streaming: Bool): ChatMess
         diff: nil,
         streaming: streaming,
         startedAtMs: currentMonotonicMs(),
-        durationMs: 0)
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
 }
 
 func newCommandMessage(id: Int, content: String): ChatMessage {
@@ -59,7 +67,51 @@ func newCommandMessage(id: Int, content: String): ChatMessage {
         diff: nil,
         streaming: false,
         startedAtMs: currentMonotonicMs(),
-        durationMs: 0)
+        durationMs: 0,
+        usage: TokenUsage(),
+        finishReason: "",
+        lastReasoningOpaque: "",
+        lastReasoningId: "")
+}
+
+func recordMessageUsage(
+    msg: inout ChatMessage,
+    promptTokens: Int,
+    completionTokens: Int,
+    cachedTokens: Int,
+    reasoningTokens: Int,
+    finishReason: borrowing String,
+    reasoningOpaque: borrowing String,
+    reasoningId: borrowing String): Void {
+    if promptTokens > 0 || completionTokens > 0 {
+        &msg.usage = TokenUsage(
+            promptTokens: msg.usage.promptTokens + promptTokens,
+            completionTokens: msg.usage.completionTokens + completionTokens,
+            cachedTokens: msg.usage.cachedTokens + cachedTokens,
+            reasoningTokens: msg.usage.reasoningTokens + reasoningTokens)
+    }
+    if finishReason.count > 0 {
+        &msg.finishReason = finishReason
+    }
+    if reasoningOpaque.count > 0 {
+        &msg.lastReasoningOpaque = reasoningOpaque
+    }
+    if reasoningId.count > 0 {
+        &msg.lastReasoningId = reasoningId
+    }
+}
+
+func joinMessageThinkingText(msg: borrowing ChatMessage): String {
+    var out = ""
+    var i = 0
+    while i < msg.thinkingSteps.count {
+        if msg.thinkingSteps[i].text.count > 0 {
+            if out.count > 0 { out = out + "\n\n" }
+            out = out + msg.thinkingSteps[i].text
+        }
+        i += 1
+    }
+    return out
 }
 
 func finishActiveThinkingStep(msg: inout ChatMessage, nowMs: Int): Void {

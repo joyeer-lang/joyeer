@@ -689,10 +689,10 @@ func loadPersistedConfig(): PersistedConfig {
     let defaults = PersistedConfig(
         activeProviderId: activeId,
         providers: initialProviders,
-        attachActiveContext: true,
+        attachActiveContext: false,
         mcpPort: defaultMcpPort,
         mcpReadOnly: false,
-        lastTargetPath: defaultSampleTargetPath())
+        lastTargetPath: "")
 
     let path = configFilePath()
     return match readFileUtf8(path: path) {

@@ -1,0 +1,543 @@
+import UI
+import Foundation
+import Http
+
+// =========================================================================
+// Generic OpenAI Responses API Wire Adapter
+// Works with GitHub Copilot (/responses), OpenAI direct (/v1/responses),
+// and any Responses-API-compatible gateway (Codex, GPT-5/6+, Azure OpenAI).
+// Mirrors microsoft/vscode-copilot-chat responsesApi.ts wire semantics.
+// =========================================================================
+
+// Converts OpenAI Chat Completions tool definitions into flattened Responses API tools.
+func buildResponsesMossTools(): JsonValue {
+    let chatTools = buildOpenAiMossTools()
+    var out: [JsonValue] = []
+    match jsonAsArray(value: chatTools) {
+        .Some(arr) => {
+            var i = 0
+            while i < arr.count {
+                match jsonObjectGet(value: arr[i], key: "function") {
+                    .Some(fnObj) => {
+                        let name = jsonStringOrDefault(obj: fnObj, key: "name", fallback: "")
+                        let desc = jsonStringOrDefault(obj: fnObj, key: "description", fallback: "")
+                        let params = match jsonObjectGet(value: fnObj, key: "parameters") {
+                            .Some(p) => p,
+                            .None => JsonValue.ObjectVal([]),
+                        }
+                        &out.append(element: .ObjectVal([
+                            JsonField(key: "type", value: .StringVal("function")),
+                            JsonField(key: "name", value: .StringVal(name)),
+                            JsonField(key: "description", value: .StringVal(desc)),
+                            JsonField(key: "parameters", value: params),
+                            JsonField(key: "strict", value: .BoolVal(false)),
+                        ]))
+                    },
+                    .None => {},
+                }
+                i += 1
+            }
+        },
+        .None => {},
+    }
+    return .ArrayVal(out)
+}
+
+func serializeResponsesInput(messages: borrowing [LlmMessage]): [JsonValue] {
+    var input: [JsonValue] = []
+    var i = 0
+    while i < messages.count {
+        let m = messages[i]
+        match m.role {
+            .System => {
+                &input.append(element: .ObjectVal([
+                    JsonField(key: "role", value: .StringVal("system")),
+                    JsonField(key: "content", value: .ArrayVal([
+                        .ObjectVal([
+                            JsonField(key: "type", value: .StringVal("input_text")),
+                            JsonField(key: "text", value: .StringVal(m.content)),
+                        ]),
+                    ])),
+                ]))
+            },
+            .User => {
+                &input.append(element: .ObjectVal([
+                    JsonField(key: "role", value: .StringVal("user")),
+                    JsonField(key: "content", value: .ArrayVal([
+                        .ObjectVal([
+                            JsonField(key: "type", value: .StringVal("input_text")),
+                            JsonField(key: "text", value: .StringVal(m.content)),
+                        ]),
+                    ])),
+                ]))
+            },
+            .Assistant => {
+                // Round-trip encrypted reasoning items so multi-turn tool calls retain reasoning state.
+                if m.reasoning.opaque.count > 0 {
+                    let rid = if m.reasoning.id.count > 0 { m.reasoning.id } else { "rs_\(i)" }
+                    &input.append(element: .ObjectVal([
+                        JsonField(key: "type", value: .StringVal("reasoning")),
+                        JsonField(key: "id", value: .StringVal(rid)),
+                        JsonField(key: "summary", value: .ArrayVal([])),
+                        JsonField(key: "encrypted_content", value: .StringVal(m.reasoning.opaque)),
+                    ]))
+                }
+                if m.content.count > 0 {
+                    &input.append(element: .ObjectVal([
+                        JsonField(key: "type", value: .StringVal("message")),
+                        JsonField(key: "role", value: .StringVal("assistant")),
+                        JsonField(key: "status", value: .StringVal("completed")),
+                        JsonField(key: "content", value: .ArrayVal([
+                            .ObjectVal([
+                                JsonField(key: "type", value: .StringVal("output_text")),
+                                JsonField(key: "text", value: .StringVal(m.content)),
+                            ]),
+                        ])),
+                    ]))
+                }
+                var ti = 0
+                while ti < m.toolCalls.count {
+                    let tc = m.toolCalls[ti]
+                    &input.append(element: .ObjectVal([
+                        JsonField(key: "type", value: .StringVal("function_call")),
+                        JsonField(key: "call_id", value: .StringVal(tc.id)),
+                        JsonField(key: "name", value: .StringVal(tc.name)),
+                        JsonField(key: "arguments", value: .StringVal(if tc.arguments.count > 0 { tc.arguments } else { "{}" })),
+                    ]))
+                    ti += 1
+                }
+            },
+            .Tool => {
+                &input.append(element: .ObjectVal([
+                    JsonField(key: "type", value: .StringVal("function_call_output")),
+                    JsonField(key: "call_id", value: .StringVal(m.toolCallId)),
+                    JsonField(key: "output", value: .StringVal(m.content)),
+                ]))
+            },
+        }
+        i += 1
+    }
+    return input
+}
+
+func buildResponsesRequestBody(
+    cfg: borrowing LlmRequestConfig,
+    messages: borrowing [LlmMessage],
+    includeTools: Bool): String {
+    let inputItems = serializeResponsesInput(messages: messages)
+    var fields: [JsonField] = [
+        JsonField(key: "model", value: .StringVal(cfg.model)),
+        JsonField(key: "input", value: .ArrayVal(inputItems)),
+        JsonField(key: "stream", value: .BoolVal(true)),
+        JsonField(key: "store", value: .BoolVal(false)),
+        JsonField(key: "include", value: .ArrayVal([.StringVal("reasoning.encrypted_content")])),
+    ]
+    if includeTools && cfg.capabilities.supportsTools {
+        &fields.append(element: JsonField(key: "tools", value: buildResponsesMossTools()))
+    }
+    if cfg.capabilities.maxOutputTokens > 0 {
+        &fields.append(element: JsonField(
+            key: "max_output_tokens",
+            value: .IntVal(cfg.capabilities.maxOutputTokens)))
+    }
+    if cfg.capabilities.supportsReasoningEffort {
+        let effort = if cfg.capabilities.defaultReasoningEffort.count > 0 {
+            cfg.capabilities.defaultReasoningEffort
+        } else {
+            "medium"
+        }
+        &fields.append(element: JsonField(
+            key: "reasoning",
+            value: .ObjectVal([
+                JsonField(key: "effort", value: .StringVal(effort)),
+                JsonField(key: "summary", value: .StringVal("auto")),
+            ])))
+    }
+    if cfg.promptCacheKey.count > 0 {
+        &fields.append(element: JsonField(
+            key: "prompt_cache_key",
+            value: .StringVal(cfg.promptCacheKey)))
+    }
+    return stringifyJson(value: .ObjectVal(fields))
+}
+
+struct ResponsesPendingCall {
+    let outputIndex: Int
+    var callId: String
+    var name: String
+    var arguments: String
+}
+
+struct ResponsesStreamAcc {
+    var textAcc: String
+    var reasoningTextAcc: String
+    var reasoningOpaque: String
+    var reasoningId: String
+    var receivedReasoningDelta: Bool
+    var pendingCalls: [ResponsesPendingCall]
+    var completedCalls: [LlmToolCall]
+    var usage: TokenUsage
+    var finishReason: String
+    var responseId: String
+    var errorMessage: String
+}
+
+func newResponsesStreamAcc(): ResponsesStreamAcc {
+    return ResponsesStreamAcc(
+        textAcc: "",
+        reasoningTextAcc: "",
+        reasoningOpaque: "",
+        reasoningId: "",
+        receivedReasoningDelta: false,
+        pendingCalls: [],
+        completedCalls: [],
+        usage: TokenUsage(),
+        finishReason: "",
+        responseId: "",
+        errorMessage: "")
+}
+
+struct ResponsesDeltaEmit {
+    let visibleDelta: String
+    let thinkingDelta: String
+    let failed: Bool
+}
+
+func findResponsesCallByOutputIndex(calls: borrowing [ResponsesPendingCall], outputIndex: Int): Int {
+    var i = 0
+    while i < calls.count {
+        if calls[i].outputIndex == outputIndex { return i }
+        i += 1
+    }
+    return -1
+}
+
+func containsCompletedCallId(calls: borrowing [LlmToolCall], callId: borrowing String): Bool {
+    if callId.count == 0 { return false }
+    var i = 0
+    while i < calls.count {
+        if calls[i].id == callId { return true }
+        i += 1
+    }
+    return false
+}
+
+func parseResponsesUsage(respObj: borrowing JsonValue): TokenUsage {
+    return match jsonObjectGet(value: respObj, key: "usage") {
+        .Some(uObj) => {
+            let inTok = jsonIntOrDefault(obj: uObj, key: "input_tokens", fallback: 0)
+            let outTok = jsonIntOrDefault(obj: uObj, key: "output_tokens", fallback: 0)
+            var cachedTok = 0
+            match jsonObjectGet(value: uObj, key: "input_tokens_details") {
+                .Some(idObj) => {
+                    cachedTok = jsonIntOrDefault(obj: idObj, key: "cached_tokens", fallback: 0)
+                },
+                .None => {},
+            }
+            var reasonTok = 0
+            match jsonObjectGet(value: uObj, key: "output_tokens_details") {
+                .Some(odObj) => {
+                    reasonTok = jsonIntOrDefault(obj: odObj, key: "reasoning_tokens", fallback: 0)
+                },
+                .None => {},
+            }
+            return TokenUsage(
+                promptTokens: inTok,
+                completionTokens: outTok,
+                cachedTokens: cachedTok,
+                reasoningTokens: reasonTok)
+        },
+        .None => TokenUsage(),
+    }
+}
+
+// Pure SSE event processor for OpenAI Responses API streams (`data: {"type":"response....", ...}`).
+func applyResponsesEventJson(
+    acc: inout ResponsesStreamAcc,
+    payload: borrowing String): ResponsesDeltaEmit {
+    let obj = match parseJson(input: payload) {
+        .Ok(v) => v,
+        .Err(_) => { return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false) },
+    }
+    let evType = jsonStringOrDefault(obj: obj, key: "type", fallback: "")
+
+    if evType == "response.output_text.delta" {
+        let delta = jsonStringOrDefault(obj: obj, key: "delta", fallback: "")
+        if delta.count > 0 {
+            &acc.textAcc = acc.textAcc + delta
+        }
+        return ResponsesDeltaEmit(visibleDelta: delta, thinkingDelta: "", failed: false)
+    }
+
+    // Handle both summary reasoning deltas and raw reasoning_text deltas.
+    if evType == "response.reasoning_summary_text.delta" || evType == "response.reasoning_text.delta" {
+        let delta = jsonStringOrDefault(obj: obj, key: "delta", fallback: "")
+        let itemId = jsonStringOrDefault(obj: obj, key: "item_id", fallback: "")
+        if itemId.count > 0 {
+            &acc.reasoningId = itemId
+        }
+        if delta.count > 0 {
+            &acc.receivedReasoningDelta = true
+            &acc.reasoningTextAcc = acc.reasoningTextAcc + delta
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: delta, failed: false)
+    }
+
+    if evType == "response.reasoning_summary_part.done" {
+        if acc.reasoningTextAcc.count > 0 {
+            &acc.reasoningTextAcc = acc.reasoningTextAcc + "\n"
+            return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "\n", failed: false)
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+    }
+
+    if evType == "response.output_item.added" {
+        let outIdx = jsonIntOrDefault(obj: obj, key: "output_index", fallback: acc.pendingCalls.count)
+        match jsonObjectGet(value: obj, key: "item") {
+            .Some(itemObj) => {
+                if jsonStringOrDefault(obj: itemObj, key: "type", fallback: "") == "function_call" {
+                    let cid = jsonStringOrDefault(obj: itemObj, key: "call_id", fallback: "")
+                    let name = jsonStringOrDefault(obj: itemObj, key: "name", fallback: "")
+                    let existing = findResponsesCallByOutputIndex(calls: acc.pendingCalls, outputIndex: outIdx)
+                    if existing < 0 {
+                        &acc.pendingCalls.append(element: ResponsesPendingCall(
+                            outputIndex: outIdx,
+                            callId: cid,
+                            name: name,
+                            arguments: ""))
+                    }
+                }
+            },
+            .None => {},
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+    }
+
+    if evType == "response.function_call_arguments.delta" {
+        let outIdx = jsonIntOrDefault(obj: obj, key: "output_index", fallback: -1)
+        let delta = jsonStringOrDefault(obj: obj, key: "delta", fallback: "")
+        let pos = findResponsesCallByOutputIndex(calls: acc.pendingCalls, outputIndex: outIdx)
+        if pos >= 0 && delta.count > 0 {
+            &acc.pendingCalls[pos].arguments = acc.pendingCalls[pos].arguments + delta
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+    }
+
+    if evType == "response.output_item.done" {
+        match jsonObjectGet(value: obj, key: "item") {
+            .Some(itemObj) => {
+                let itemType = jsonStringOrDefault(obj: itemObj, key: "type", fallback: "")
+                if itemType == "function_call" {
+                    let cid = jsonStringOrDefault(obj: itemObj, key: "call_id", fallback: "")
+                    let name = jsonStringOrDefault(obj: itemObj, key: "name", fallback: "")
+                    let args = jsonStringOrDefault(obj: itemObj, key: "arguments", fallback: "{}")
+                    if name.count > 0 && !containsCompletedCallId(calls: acc.completedCalls, callId: cid) {
+                        &acc.completedCalls.append(element: LlmToolCall(
+                            id: cid,
+                            name: name,
+                            arguments: args))
+                    }
+                } else if itemType == "reasoning" {
+                    let rid = jsonStringOrDefault(obj: itemObj, key: "id", fallback: "")
+                    let enc = jsonStringOrDefault(obj: itemObj, key: "encrypted_content", fallback: "")
+                    if rid.count > 0 { &acc.reasoningId = rid }
+                    if enc.count > 0 { &acc.reasoningOpaque = enc }
+                    // Some providers omit streaming reasoning deltas and only include summary in item.done.
+                    if !acc.receivedReasoningDelta {
+                        var sumText = ""
+                        match jsonObjectGet(value: itemObj, key: "summary") {
+                            .Some(sumVal) => match jsonAsArray(value: sumVal) {
+                                .Some(sumArr) => {
+                                    var si = 0
+                                    while si < sumArr.count {
+                                        let part = jsonStringOrDefault(obj: sumArr[si], key: "text", fallback: "")
+                                        if part.count > 0 {
+                                            if sumText.count > 0 { sumText = sumText + "\n" }
+                                            sumText = sumText + part
+                                        }
+                                        si += 1
+                                    }
+                                },
+                                .None => {},
+                            },
+                            .None => {},
+                        }
+                        if sumText.count > 0 {
+                            &acc.reasoningTextAcc = acc.reasoningTextAcc + sumText
+                            return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: sumText, failed: false)
+                        }
+                    }
+                }
+            },
+            .None => {},
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+    }
+
+    if evType == "response.completed" || evType == "response.incomplete" {
+        match jsonObjectGet(value: obj, key: "response") {
+            .Some(respObj) => {
+                let rid = jsonStringOrDefault(obj: respObj, key: "id", fallback: "")
+                if rid.count > 0 { &acc.responseId = rid }
+                let u = parseResponsesUsage(respObj: respObj)
+                if u.promptTokens > 0 || u.completionTokens > 0 {
+                    &acc.usage = u
+                }
+                if evType == "response.incomplete" {
+                    &acc.finishReason = "length"
+                } else if acc.completedCalls.count > 0 {
+                    &acc.finishReason = "tool_calls"
+                } else {
+                    &acc.finishReason = "stop"
+                }
+            },
+            .None => {},
+        }
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+    }
+
+    if evType == "error" || evType == "response.failed" {
+        var msg = jsonStringOrDefault(obj: obj, key: "message", fallback: "")
+        if msg.count == 0 {
+            match jsonObjectGet(value: obj, key: "response") {
+                .Some(respObj) => match jsonObjectGet(value: respObj, key: "error") {
+                    .Some(errObj) => {
+                        msg = jsonStringOrDefault(obj: errObj, key: "message", fallback: "")
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+        }
+        if msg.count == 0 { msg = "Responses stream failed." }
+        &acc.errorMessage = msg
+        return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: true)
+    }
+
+    return ResponsesDeltaEmit(visibleDelta: "", thinkingDelta: "", failed: false)
+}
+
+func streamResponsesTurn(
+    cfg: borrowing LlmRequestConfig,
+    headers: borrowing String,
+    messages: borrowing [LlmMessage],
+    includeTools: Bool,
+    sessionId: Int,
+    messageId: Int,
+    stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
+    let bodyJson = buildResponsesRequestBody(
+        cfg: cfg,
+        messages: messages,
+        includeTools: includeTools)
+    let openRes = openHttpStream(
+        method: "POST",
+        useTls: cfg.endpoint.useTls,
+        host: cfg.endpoint.host,
+        port: cfg.endpoint.port,
+        path: cfg.path,
+        headers: headers,
+        body: stringToBytes(text: bodyJson),
+        timeoutMs: 120000,
+        userAgent: cfg.userAgent)
+
+    var httpStream: HttpLineStream
+    match consume openRes {
+        .Ok(s) => { httpStream = consume s },
+        .Err(err) => {
+            return emptyTurnOutcome(
+                errorMessage: "HTTP connection failed (\(cfg.endpoint.host):\(cfg.endpoint.port)\(cfg.path)): " + err)
+        },
+    }
+
+    if httpStream.statusCode < 200 || httpStream.statusCode >= 300 {
+        let errBody = match &httpStream.readAllRemaining() {
+            .Ok(b) => b,
+            .Err(_) => "",
+        }
+        let toolUnsupported = includeTools &&
+            (containsAsciiCaseInsensitive(haystack: errBody, needle: "does not support tools") ||
+             containsAsciiCaseInsensitive(haystack: errBody, needle: "tools is not supported"))
+        let ctxExceeded = containsAsciiCaseInsensitive(haystack: errBody, needle: "context_length_exceeded") ||
+            containsAsciiCaseInsensitive(haystack: errBody, needle: "maximum context length") ||
+            containsAsciiCaseInsensitive(haystack: errBody, needle: "prompt is too long")
+        return emptyTurnOutcome(
+            retryWithoutTools: toolUnsupported,
+            unauthorized: httpStream.statusCode == 401,
+            rateLimited: httpStream.statusCode == 429,
+            contextLengthExceeded: ctxExceeded,
+            errorMessage: classifyHttpErrorMessage(statusCode: httpStream.statusCode, errBody: errBody))
+    }
+
+    var acc = newResponsesStreamAcc()
+    var reading = true
+    var cancelled = false
+    while reading {
+        match &httpStream.readNextLine() {
+            .Ok(.Some(line)) => {
+                match parseSseLine(line: line) {
+                    .Data(payload) => {
+                        let emitted = applyResponsesEventJson(acc: &acc, payload: payload)
+                        if emitted.failed {
+                            return emptyTurnOutcome(errorMessage: acc.errorMessage)
+                        }
+                        if emitted.thinkingDelta.count > 0 {
+                            if !stream.emit(action: .StreamThinkingChunk(
+                                sessionId: sessionId,
+                                messageId: messageId,
+                                delta: emitted.thinkingDelta)) {
+                                cancelled = true
+                                reading = false
+                            }
+                        }
+                        if reading && emitted.visibleDelta.count > 0 {
+                            if !stream.emit(action: .StreamChunk(
+                                sessionId: sessionId,
+                                messageId: messageId,
+                                delta: emitted.visibleDelta)) {
+                                cancelled = true
+                                reading = false
+                            }
+                        }
+                    },
+                    .Done => { reading = false },
+                    .Ignore => {},
+                }
+            },
+            .Ok(.None) => { reading = false },
+            .Err(err) => {
+                return emptyTurnOutcome(errorMessage: "Stream read error: " + err)
+            },
+        }
+    }
+
+    // Flush any pending tool calls that didn't emit output_item.done before EOF.
+    var pi = 0
+    while pi < acc.pendingCalls.count {
+        let pc = acc.pendingCalls[pi]
+        if pc.name.count > 0 && !containsCompletedCallId(calls: acc.completedCalls, callId: pc.callId) {
+            &acc.completedCalls.append(element: LlmToolCall(
+                id: pc.callId,
+                name: pc.name,
+                arguments: if pc.arguments.count > 0 { pc.arguments } else { "{}" }))
+        }
+        pi += 1
+    }
+
+    return LlmTurnOutcome(
+        ok: !cancelled,
+        retryWithoutTools: false,
+        unauthorized: false,
+        rateLimited: false,
+        contextLengthExceeded: false,
+        cancelled: cancelled,
+        assistantText: acc.textAcc,
+        reasoning: LlmReasoning(
+            id: acc.reasoningId,
+            text: acc.reasoningTextAcc,
+            opaque: acc.reasoningOpaque),
+        toolCalls: acc.completedCalls,
+        usage: acc.usage,
+        finishReason: acc.finishReason,
+        responseId: acc.responseId,
+        errorMessage: "")
+}

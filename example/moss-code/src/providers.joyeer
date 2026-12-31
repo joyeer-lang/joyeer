@@ -419,20 +419,103 @@ func parseCopilotModelsJson(body: borrowing String): Result<[CopilotModelInfo], 
             let vendor = jsonStringOrDefault(obj: item, key: "vendor", fallback: "")
             var family = ""
             var capType = ""
+            var supportsTools = true
+            var supportsStream = true
+            var supportsReasoningEffort = false
+            var defaultEffort = ""
+            var maxPromptTok = 64000
+            var maxOutputTok = 8192
+
             match jsonObjectGet(value: item, key: "capabilities") {
                 .Some(capObj) => {
                     family = jsonStringOrDefault(obj: capObj, key: "family", fallback: "")
                     capType = jsonStringOrDefault(obj: capObj, key: "type", fallback: "")
+                    match jsonObjectGet(value: capObj, key: "supports") {
+                        .Some(supObj) => {
+                            supportsTools = jsonBoolOrDefault(obj: supObj, key: "tool_calls", fallback: true)
+                            supportsStream = jsonBoolOrDefault(obj: supObj, key: "streaming", fallback: true)
+                            match jsonObjectGet(value: supObj, key: "reasoning_effort") {
+                                .Some(reVal) => match jsonAsArray(value: reVal) {
+                                    .Some(reArr) => {
+                                        if reArr.count > 0 {
+                                            supportsReasoningEffort = true
+                                            var ri = 0
+                                            while ri < reArr.count {
+                                                match reArr[ri] {
+                                                    .StringVal(s) => {
+                                                        if defaultEffort.count == 0 { defaultEffort = s }
+                                                        if s == "medium" { defaultEffort = "medium" }
+                                                    },
+                                                    _ => {},
+                                                }
+                                                ri += 1
+                                            }
+                                        }
+                                    },
+                                    .None => {},
+                                },
+                                .None => {},
+                            }
+                        },
+                        .None => {},
+                    }
+                    match jsonObjectGet(value: capObj, key: "limits") {
+                        .Some(limObj) => {
+                            let mp = jsonIntOrDefault(obj: limObj, key: "max_prompt_tokens", fallback: 0)
+                            let mo = jsonIntOrDefault(obj: limObj, key: "max_output_tokens", fallback: 0)
+                            if mp > 0 { maxPromptTok = mp }
+                            if mo > 0 { maxOutputTok = mo }
+                        },
+                        .None => {},
+                    }
                 },
                 .None => {},
             }
+
+            var hasSupportedEndpoints = false
+            var supportsChat = false
+            var supportsResp = false
+            match jsonObjectGet(value: item, key: "supported_endpoints") {
+                .Some(epVal) => match jsonAsArray(value: epVal) {
+                    .Some(epArr) => {
+                        if epArr.count > 0 {
+                            hasSupportedEndpoints = true
+                            var ei = 0
+                            while ei < epArr.count {
+                                match epArr[ei] {
+                                    .StringVal(epStr) => {
+                                        if epStr == "/chat/completions" { supportsChat = true }
+                                        if epStr == "/responses" { supportsResp = true }
+                                    },
+                                    _ => {},
+                                }
+                                ei += 1
+                            }
+                        }
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+            if !hasSupportedEndpoints {
+                supportsChat = true
+            }
+
             let isChatModel = capType.count == 0 || capType == "chat"
             if isChatModel {
                 let info = CopilotModelInfo(
                     id: id,
                     name: if name.count > 0 { name } else { id },
                     vendor: vendor,
-                    family: family)
+                    family: family,
+                    supportsChatCompletions: supportsChat,
+                    supportsResponses: supportsResp,
+                    supportsToolCalls: supportsTools,
+                    supportsStreaming: supportsStream,
+                    supportsReasoningEffort: supportsReasoningEffort,
+                    defaultReasoningEffort: defaultEffort,
+                    maxPromptTokens: maxPromptTok,
+                    maxOutputTokens: maxOutputTok)
                 let pickerEnabled = jsonBoolOrDefault(obj: item, key: "model_picker_enabled", fallback: true)
                 if pickerEnabled && !containsCopilotModelId(models: pickerModels, id: id) {
                     &pickerModels.append(element: info)
@@ -740,27 +823,13 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
 }
 
 // =========================================================================
-// Agentic Decompilation Streaming Worker (Ollama + GitHub Copilot + Demo)
+// Generic Agentic Streaming Loop (Copilot + Ollama + Future Providers)
 // =========================================================================
-
-struct PendingToolCall {
-    var id: String
-    var name: String
-    var arguments: String
-}
-
-struct TurnStreamOutcome {
-    let ok: Bool
-    let retryWithoutTools: Bool
-    let unauthorized: Bool
-    let assistantText: String
-    let toolCalls: [PendingToolCall]
-    let errorMessage: String
-}
 
 struct AgentLoopOutcome {
     let ok: Bool
     let unauthorized: Bool
+    let cancelled: Bool
 }
 
 struct AgentStreamRequest {
@@ -769,6 +838,8 @@ struct AgentStreamRequest {
     let providerId: Int
     let provider: ProviderKind
     let model: String
+    let modelFamily: String
+    let capabilities: LlmCapabilities
     let ollamaBaseUrl: String
     let copilotGitHubHost: String
     let copilotOAuthToken: String
@@ -786,112 +857,12 @@ struct AgentStreamRequest {
     var stream: StreamSender<AppAction>
 }
 
-// Incremental splitter for models that emit `<think>...</think>` inline inside `delta.content`.
-struct ThinkStreamFilter {
-    var inThink: Bool
-    var pending: String
-}
-
-struct ThinkFilterOut {
-    let visibleDelta: String
-    let thinkingDelta: String
-}
-
-func newThinkStreamFilter(): ThinkStreamFilter {
-    return ThinkStreamFilter(inThink: false, pending: "")
-}
-
-func findTagIndex(text: borrowing String, tag: borrowing String): Int {
-    if tag.count == 0 || text.count < tag.count { return -1 }
-    var i = 0
-    while i + tag.count <= text.count {
-        if substring(text: text, start: i, end: i + tag.count) == tag {
-            return i
-        }
-        i += 1
-    }
-    return -1
-}
-
-// Returns length of the longest suffix of `text` that is a proper prefix of `tag`.
-func partialTagSuffixLen(text: borrowing String, tag: borrowing String): Int {
-    var maxLen = tag.count - 1
-    if maxLen > text.count { maxLen = text.count }
-    var len = maxLen
-    while len > 0 {
-        let suf = substring(text: text, start: text.count - len, end: text.count)
-        let pre = substring(text: tag, start: 0, end: len)
-        if suf == pre { return len }
-        len -= 1
-    }
-    return 0
-}
-
-func feedThinkFilter(filter: inout ThinkStreamFilter, chunk: borrowing String): ThinkFilterOut {
-    var buf = filter.pending + chunk
-    &filter.pending = ""
-    var vis = ""
-    var thk = ""
-    var running = true
-    while running && buf.count > 0 {
-        if !filter.inThink {
-            let openPos = findTagIndex(text: buf, tag: "<think>")
-            if openPos >= 0 {
-                if openPos > 0 {
-                    vis = vis + substring(text: buf, start: 0, end: openPos)
-                }
-                buf = substring(text: buf, start: openPos + 7, end: buf.count)
-                &filter.inThink = true
-            } else {
-                let hold = partialTagSuffixLen(text: buf, tag: "<think>")
-                if hold > 0 {
-                    vis = vis + substring(text: buf, start: 0, end: buf.count - hold)
-                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
-                } else {
-                    vis = vis + buf
-                }
-                running = false
-            }
-        } else {
-            let closePos = findTagIndex(text: buf, tag: "</think>")
-            if closePos >= 0 {
-                if closePos > 0 {
-                    thk = thk + substring(text: buf, start: 0, end: closePos)
-                }
-                buf = substring(text: buf, start: closePos + 8, end: buf.count)
-                &filter.inThink = false
-                // Trim leading newlines immediately after </think>
-                while buf.count > 0 && (buf[0] == 10 || buf[0] == 13) {
-                    buf = substring(text: buf, start: 1, end: buf.count)
-                }
-            } else {
-                let hold = partialTagSuffixLen(text: buf, tag: "</think>")
-                if hold > 0 {
-                    thk = thk + substring(text: buf, start: 0, end: buf.count - hold)
-                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
-                } else {
-                    thk = thk + buf
-                }
-                running = false
-            }
-        }
-    }
-    return ThinkFilterOut(visibleDelta: vis, thinkingDelta: thk)
-}
-
-func flushThinkFilter(filter: inout ThinkStreamFilter): ThinkFilterOut {
-    let rem = filter.pending
-    &filter.pending = ""
-    if rem.count == 0 {
-        return ThinkFilterOut(visibleDelta: "", thinkingDelta: "")
-    }
-    if filter.inThink {
-        return ThinkFilterOut(visibleDelta: "", thinkingDelta: rem)
-    }
-    return ThinkFilterOut(visibleDelta: rem, thinkingDelta: "")
-}
-
 func buildDecompilerSystemPrompt(req: borrowing AgentStreamRequest): String {
+    // Keep general chat sessions completely clean with zero hidden prompt/context
+    // until the user explicitly enables binary context attachment.
+    if !req.attachActiveContext {
+        return ""
+    }
     var text = "You are Moss Code, a concise, capable AI coding and JVM reverse-engineering assistant.\n" +
         "Respond directly and clearly in the user's language, using clean Markdown and fenced code blocks.\n" +
         "When inspecting or decompiling JVM bytecode/CFG, treat bytecode and CFG as strict ground truth—never invent behavior absent from the instructions. " +
@@ -921,260 +892,59 @@ func buildInitialUserMessage(req: borrowing AgentStreamRequest): String {
     return msg
 }
 
-func ensureToolSlot(calls: inout [PendingToolCall], index: Int): Void {
-    while calls.count <= index {
-        &calls.append(element: PendingToolCall(id: "", name: "", arguments: ""))
-    }
-}
-
-func streamOpenAiCompatTurn(
-    ep: borrowing ParsedEndpoint,
-    path: borrowing String,
+// Dispatches one LLM turn through the selected wire protocol adapter.
+func dispatchModelTurn(
+    cfg: borrowing LlmRequestConfig,
     headers: borrowing String,
-    model: borrowing String,
-    messages: borrowing [JsonValue],
+    messages: borrowing [LlmMessage],
     includeTools: Bool,
     sessionId: Int,
     messageId: Int,
-    stream: borrowing StreamSender<AppAction>): TurnStreamOutcome {
-    var bodyFields: [JsonField] = [
-        JsonField(key: "model", value: .StringVal(model)),
-        JsonField(key: "stream", value: .BoolVal(true)),
-        JsonField(key: "messages", value: .ArrayVal(messages)),
-    ]
-    if includeTools {
-        &bodyFields.append(element: JsonField(key: "tools", value: buildOpenAiMossTools()))
-    }
-    let bodyJson = stringifyJson(value: .ObjectVal(bodyFields))
-    let openRes = openHttpStream(
-        method: "POST",
-        useTls: ep.useTls,
-        host: ep.host,
-        port: ep.port,
-        path: path,
-        headers: headers,
-        body: stringToBytes(text: bodyJson),
-        timeoutMs: 120000,
-        userAgent: "MossCode/0.1.0")
-
-    var httpStream: HttpLineStream
-    match consume openRes {
-        .Ok(s) => { httpStream = consume s },
-        .Err(err) => {
-            return TurnStreamOutcome(
-                ok: false,
-                retryWithoutTools: false,
-                unauthorized: false,
-                assistantText: "",
-                toolCalls: [],
-                errorMessage: "HTTP connection failed (\(ep.host):\(ep.port)\(path)): " + err)
-        },
-    }
-
-    if httpStream.statusCode < 200 || httpStream.statusCode >= 300 {
-        let errBody = match &httpStream.readAllRemaining() {
-            .Ok(b) => b,
-            .Err(_) => "",
-        }
-        // Local Ollama models often return HTTP 400 "does not support tools"; retry cleanly without tools!
-        let toolUnsupported = includeTools &&
-            (containsAsciiCaseInsensitive(haystack: errBody, needle: "does not support tools") ||
-             containsAsciiCaseInsensitive(haystack: errBody, needle: "tools is not supported"))
-        return TurnStreamOutcome(
-            ok: false,
-            retryWithoutTools: toolUnsupported,
-            unauthorized: httpStream.statusCode == 401,
-            assistantText: "",
-            toolCalls: [],
-            errorMessage: "HTTP \(httpStream.statusCode): " + truncateText(text: errBody, maxBytes: 400))
-    }
-
-    var textAcc = ""
-    var toolCalls: [PendingToolCall] = []
-    var thinkFilter = newThinkStreamFilter()
-    var reading = true
-    while reading {
-        match &httpStream.readNextLine() {
-            .Ok(.Some(line)) => {
-                match parseSseLine(line: line) {
-                    .Data(payload) => {
-                        match parseJson(input: payload) {
-                            .Ok(obj) => {
-                                match jsonObjectGet(value: obj, key: "choices") {
-                                    .Some(choicesVal) => {
-                                        match jsonAsArray(value: choicesVal) {
-                                            .Some(choices) => {
-                                                if choices.count > 0 {
-                                                    match jsonObjectGet(value: choices[0], key: "delta") {
-                                                        .Some(deltaObj) => {
-                                                            // Capture native reasoning fields (Ollama qwen3 / deepseek-r1 / OpenAI-compat)
-                                                            let reasonA = jsonStringOrDefault(obj: deltaObj, key: "reasoning", fallback: "")
-                                                            let reasonB = jsonStringOrDefault(obj: deltaObj, key: "reasoning_content", fallback: "")
-                                                            let reasonPiece = if reasonA.count > 0 { reasonA } else { reasonB }
-                                                            if reasonPiece.count > 0 {
-                                                                let _rok = stream.emit(action: .StreamThinkingChunk(
-                                                                    sessionId: sessionId,
-                                                                    messageId: messageId,
-                                                                    delta: reasonPiece))
-                                                            }
-                                                            let piece = jsonStringOrDefault(obj: deltaObj, key: "content", fallback: "")
-                                                            if piece.count > 0 {
-                                                                let filtered = feedThinkFilter(filter: &thinkFilter, chunk: piece)
-                                                                if filtered.thinkingDelta.count > 0 {
-                                                                    let _tok = stream.emit(action: .StreamThinkingChunk(
-                                                                        sessionId: sessionId,
-                                                                        messageId: messageId,
-                                                                        delta: filtered.thinkingDelta))
-                                                                }
-                                                                if filtered.visibleDelta.count > 0 {
-                                                                    textAcc = textAcc + filtered.visibleDelta
-                                                                    let _ok = stream.emit(action: .StreamChunk(
-                                                                        sessionId: sessionId,
-                                                                        messageId: messageId,
-                                                                        delta: filtered.visibleDelta))
-                                                                }
-                                                            }
-                                                            // Accumulate OpenAI streaming tool_calls deltas
-                                                            match jsonObjectGet(value: deltaObj, key: "tool_calls") {
-                                                                .Some(tcVal) => {
-                                                                    match jsonAsArray(value: tcVal) {
-                                                                        .Some(tcArr) => {
-                                                                            var ti = 0
-                                                                            while ti < tcArr.count {
-                                                                                let entry = tcArr[ti]
-                                                                                let idx = jsonIntOrDefault(obj: entry, key: "index", fallback: ti)
-                                                                                if idx >= 0 && idx < 32 {
-                                                                                    ensureToolSlot(calls: &toolCalls, index: idx)
-                                                                                    let idPart = jsonStringOrDefault(obj: entry, key: "id", fallback: "")
-                                                                                    if idPart.count > 0 {
-                                                                                        &toolCalls[idx].id = idPart
-                                                                                    }
-                                                                                    match jsonObjectGet(value: entry, key: "function") {
-                                                                                        .Some(fnObj) => {
-                                                                                            let namePart = jsonStringOrDefault(obj: fnObj, key: "name", fallback: "")
-                                                                                            if namePart.count > 0 {
-                                                                                                &toolCalls[idx].name = toolCalls[idx].name + namePart
-                                                                                            }
-                                                                                            let argsPart = jsonStringOrDefault(obj: fnObj, key: "arguments", fallback: "")
-                                                                                            if argsPart.count > 0 {
-                                                                                                &toolCalls[idx].arguments = toolCalls[idx].arguments + argsPart
-                                                                                            }
-                                                                                        },
-                                                                                        .None => {},
-                                                                                    }
-                                                                                }
-                                                                                ti += 1
-                                                                            }
-                                                                        },
-                                                                        .None => {},
-                                                                    }
-                                                                },
-                                                                .None => {},
-                                                            }
-                                                        },
-                                                        .None => {},
-                                                    }
-                                                }
-                                            },
-                                            .None => {},
-                                        }
-                                    },
-                                    .None => {},
-                                }
-                            },
-                            .Err(_) => {},
-                        }
-                    },
-                    .Done => { reading = false },
-                    .Ignore => {},
-                }
-            },
-            .Ok(.None) => { reading = false },
-            .Err(err) => {
-                return TurnStreamOutcome(
-                    ok: false,
-                    retryWithoutTools: false,
-                    unauthorized: false,
-                    assistantText: textAcc,
-                    toolCalls: [],
-                    errorMessage: "Stream read error: " + err)
-            },
-        }
-    }
-    let tail = flushThinkFilter(filter: &thinkFilter)
-    if tail.thinkingDelta.count > 0 {
-        let _tok2 = stream.emit(action: .StreamThinkingChunk(
+    stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
+    return match cfg.capabilities.wire {
+        .ChatCompletions => streamChatCompletionsTurn(
+            cfg: cfg,
+            headers: headers,
+            messages: messages,
+            includeTools: includeTools,
             sessionId: sessionId,
             messageId: messageId,
-            delta: tail.thinkingDelta))
-    }
-    if tail.visibleDelta.count > 0 {
-        textAcc = textAcc + tail.visibleDelta
-        let _ok2 = stream.emit(action: .StreamChunk(
+            stream: stream),
+        .Responses => streamResponsesTurn(
+            cfg: cfg,
+            headers: headers,
+            messages: messages,
+            includeTools: includeTools,
             sessionId: sessionId,
             messageId: messageId,
-            delta: tail.visibleDelta))
+            stream: stream),
     }
-    return TurnStreamOutcome(
-        ok: true,
-        retryWithoutTools: false,
-        unauthorized: false,
-        assistantText: textAcc,
-        toolCalls: toolCalls,
-        errorMessage: "")
-}
-
-func buildConversationMessagesJson(req: borrowing AgentStreamRequest): [JsonValue] {
-    var messages: [JsonValue] = [
-        .ObjectVal([
-            JsonField(key: "role", value: .StringVal("system")),
-            JsonField(key: "content", value: .StringVal(buildDecompilerSystemPrompt(req: req))),
-        ]),
-    ]
-    // Replay up to the last 16 turns for multi-turn context continuity.
-    let startIdx = if req.history.count > 16 { req.history.count - 16 } else { 0 }
-    var hi = startIdx
-    while hi < req.history.count {
-        let h = req.history[hi]
-        if h.content.count > 0 {
-            let roleStr = match h.role {
-                .User => "user",
-                .Assistant => "assistant",
-            }
-            &messages.append(element: .ObjectVal([
-                JsonField(key: "role", value: .StringVal(roleStr)),
-                JsonField(key: "content", value: .StringVal(truncateText(text: h.content, maxBytes: 8000))),
-            ]))
-        }
-        hi += 1
-    }
-    &messages.append(element: .ObjectVal([
-        JsonField(key: "role", value: .StringVal("user")),
-        JsonField(key: "content", value: .StringVal(buildInitialUserMessage(req: req))),
-    ]))
-    return messages
 }
 
 func runAgentLoop(
     req: borrowing AgentStreamRequest,
-    ep: borrowing ParsedEndpoint,
-    path: borrowing String,
-    headers: borrowing String,
+    cfg: borrowing LlmRequestConfig,
     deferAuthError: Bool): AgentLoopOutcome {
-    var messages = buildConversationMessagesJson(req: req)
+    var messages = buildBudgetedConversationMessages(
+        systemPrompt: buildDecompilerSystemPrompt(req: req),
+        history: req.history,
+        currentUserPrompt: buildInitialUserMessage(req: req),
+        maxPromptTokens: cfg.capabilities.maxPromptTokens)
 
     var mossSession = newSession()
-    var allowTools = true
+    // Only advertise moss_* reverse-engineering tools when binary context is explicitly attached.
+    var allowTools = req.attachActiveContext && req.targetPath.count > 0 && cfg.capabilities.supportsTools
     var fullAssistantText = ""
     var nextToolUiId = 1
     var round = 0
-    while round < 6 {
+    while round < 8 {
         round += 1
-        var outcome = streamOpenAiCompatTurn(
-            ep: ep,
-            path: path,
-            headers: headers,
-            model: req.model,
+        let reqId = "moss-\(req.sessionId)-\(req.messageId)-r\(round)"
+        let roundHeaders = buildHeadersForRound(cfg: cfg, round: round, requestId: reqId)
+
+        var outcome = dispatchModelTurn(
+            cfg: cfg,
+            headers: roundHeaders,
             messages: messages,
             includeTools: allowTools,
             sessionId: req.sessionId,
@@ -1187,14 +957,12 @@ func runAgentLoop(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 name: "Provider",
-                summary: "Model '\(req.model)' has no native tool-calling; using pinned bytecode context",
+                summary: "Model '\(cfg.model)' has no native tool-calling; using pinned bytecode context",
                 detail: outcome.errorMessage,
                 status: .Done))
-            outcome = streamOpenAiCompatTurn(
-                ep: ep,
-                path: path,
-                headers: headers,
-                model: req.model,
+            outcome = dispatchModelTurn(
+                cfg: cfg,
+                headers: roundHeaders,
                 messages: messages,
                 includeTools: false,
                 sessionId: req.sessionId,
@@ -1202,15 +970,33 @@ func runAgentLoop(
                 stream: req.stream)
         }
 
+        if outcome.cancelled {
+            return AgentLoopOutcome(ok: false, unauthorized: false, cancelled: true)
+        }
+
         if !outcome.ok {
             if deferAuthError && outcome.unauthorized && round == 1 {
-                return AgentLoopOutcome(ok: false, unauthorized: true)
+                return AgentLoopOutcome(ok: false, unauthorized: true, cancelled: false)
             }
             let _e = req.stream.emit(action: .StreamError(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 error: outcome.errorMessage))
-            return AgentLoopOutcome(ok: false, unauthorized: outcome.unauthorized)
+            return AgentLoopOutcome(ok: false, unauthorized: outcome.unauthorized, cancelled: false)
+        }
+
+        if outcome.usage.promptTokens > 0 || outcome.usage.completionTokens > 0 ||
+            outcome.finishReason.count > 0 || outcome.reasoning.opaque.count > 0 {
+            let _u = req.stream.emit(action: .StreamUsage(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                promptTokens: outcome.usage.promptTokens,
+                completionTokens: outcome.usage.completionTokens,
+                cachedTokens: outcome.usage.cachedTokens,
+                reasoningTokens: outcome.usage.reasoningTokens,
+                finishReason: outcome.finishReason,
+                reasoningOpaque: outcome.reasoning.opaque,
+                reasoningId: outcome.reasoning.id))
         }
 
         if outcome.assistantText.count > 0 {
@@ -1223,79 +1009,82 @@ func runAgentLoop(
             if extracted.count > 0 {
                 let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
             }
-            return AgentLoopOutcome(ok: true, unauthorized: false)
+            return AgentLoopOutcome(ok: true, unauthorized: false, cancelled: false)
         }
 
-        // Build assistant message containing tool_calls for the next turn.
-        var tcJsonArr: [JsonValue] = []
+        // Normalize call IDs and append canonical assistant turn (preserving opaque reasoning).
+        var normCalls: [LlmToolCall] = []
         var ti = 0
         while ti < outcome.toolCalls.count {
             let tc = outcome.toolCalls[ti]
             let callId = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ti)" }
-            &tcJsonArr.append(element: .ObjectVal([
-                JsonField(key: "id", value: .StringVal(callId)),
-                JsonField(key: "type", value: .StringVal("function")),
-                JsonField(key: "function", value: .ObjectVal([
-                    JsonField(key: "name", value: .StringVal(tc.name)),
-                    JsonField(key: "arguments", value: .StringVal(if tc.arguments.count > 0 { tc.arguments } else { "{}" })),
-                ])),
-            ]))
+            &normCalls.append(element: LlmToolCall(
+                id: callId,
+                name: tc.name,
+                arguments: if tc.arguments.count > 0 { tc.arguments } else { "{}" }))
             ti += 1
         }
-        &messages.append(element: .ObjectVal([
-            JsonField(key: "role", value: .StringVal("assistant")),
-            JsonField(key: "content", value: .StringVal(outcome.assistantText)),
-            JsonField(key: "tool_calls", value: .ArrayVal(tcJsonArr)),
-        ]))
+        &messages.append(element: makeAssistantLlmMessage(
+            content: outcome.assistantText,
+            reasoning: outcome.reasoning,
+            toolCalls: normCalls))
 
-        // Execute each Moss tool in-process and emit live running -> done transitions.
+        // Execute each Moss tool in-process and append canonical tool result messages.
         var ei = 0
-        while ei < outcome.toolCalls.count {
-            let tc = outcome.toolCalls[ei]
-            let callId = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ei)" }
+        while ei < normCalls.count {
+            let tc = normCalls[ei]
             let uiToolId = nextToolUiId
             nextToolUiId += 1
             let summaryText = truncateText(text: tc.arguments, maxBytes: 72)
-            let _emitStart = req.stream.emit(action: .StreamToolStart(
+            if !req.stream.emit(action: .StreamToolStart(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 callId: uiToolId,
                 name: tc.name,
                 summary: summaryText,
-                arguments: tc.arguments))
-
-            let parsedArgs = match parseJson(input: if tc.arguments.count > 0 { tc.arguments } else { "{}" }) {
-                .Ok(v) => v,
-                .Err(_) => JsonValue.ObjectVal([]),
+                arguments: tc.arguments)) {
+                return AgentLoopOutcome(ok: false, unauthorized: false, cancelled: true)
             }
-            let toolRes = executeMossTool(
-                session: &mossSession,
-                defaultTargetPath: req.targetPath,
-                defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
-                toolName: tc.name,
-                argsJson: parsedArgs,
-                readOnly: false)
 
-            let _emitFinish = req.stream.emit(action: .StreamToolFinish(
+            var toolOk = true
+            var toolOutput = ""
+            match parseJson(input: tc.arguments) {
+                .Ok(parsedArgs) => {
+                    let toolRes = executeMossTool(
+                        session: &mossSession,
+                        defaultTargetPath: req.targetPath,
+                        defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
+                        toolName: tc.name,
+                        argsJson: parsedArgs,
+                        readOnly: false)
+                    toolOk = toolRes.ok
+                    toolOutput = toolRes.output
+                    if toolRes.proposedRename {
+                        let _ov = req.stream.emit(action: .ProposeOverlay(
+                            className: if toolRes.renameClass.count > 0 { toolRes.renameClass } else { req.classDisplayName },
+                            symbol: toolRes.renameSymbol,
+                            proposedName: toolRes.renameNewName,
+                            reason: toolRes.renameReason))
+                    }
+                },
+                .Err(parseErr) => {
+                    toolOk = false
+                    toolOutput = "Invalid JSON tool arguments for '" + tc.name + "': " + parseErr
+                },
+            }
+
+            if !req.stream.emit(action: .StreamToolFinish(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 callId: uiToolId,
-                detail: truncateText(text: toolRes.output, maxBytes: 1200),
-                status: if toolRes.ok { .Done } else { .Error }))
-
-            if toolRes.proposedRename {
-                let _ov = req.stream.emit(action: .ProposeOverlay(
-                    className: if toolRes.renameClass.count > 0 { toolRes.renameClass } else { req.classDisplayName },
-                    symbol: toolRes.renameSymbol,
-                    proposedName: toolRes.renameNewName,
-                    reason: toolRes.renameReason))
+                detail: truncateText(text: toolOutput, maxBytes: 1200),
+                status: if toolOk { .Done } else { .Error })) {
+                return AgentLoopOutcome(ok: false, unauthorized: false, cancelled: true)
             }
 
-            &messages.append(element: .ObjectVal([
-                JsonField(key: "role", value: .StringVal("tool")),
-                JsonField(key: "tool_call_id", value: .StringVal(callId)),
-                JsonField(key: "content", value: .StringVal(toolRes.output)),
-            ]))
+            &messages.append(element: makeToolLlmMessage(
+                callId: tc.id,
+                content: toolOutput))
             ei += 1
         }
     }
@@ -1304,7 +1093,7 @@ func runAgentLoop(
     if extracted.count > 0 {
         let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
     }
-    return AgentLoopOutcome(ok: true, unauthorized: false)
+    return AgentLoopOutcome(ok: true, unauthorized: false, cancelled: false)
 }
 
 func runDemoDecompileWorker(req: borrowing AgentStreamRequest): Void {
@@ -1368,9 +1157,17 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
             } else {
                 match parseEndpointUrl(rawUrl: req.ollamaBaseUrl) {
                     .Ok(ep) => {
-                        let path = ep.basePath + "/v1/chat/completions"
-                        let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
-                        let loopRes = runAgentLoop(req: req, ep: ep, path: path, headers: headers, deferAuthError: false)
+                        let cfg = LlmRequestConfig(
+                            endpoint: ep,
+                            path: ep.basePath + "/v1/chat/completions",
+                            baseHeaders: "Content-Type: application/json\r\nAccept: text/event-stream\r\n",
+                            userAgent: "MossCode/0.1.0",
+                            model: req.model,
+                            modelFamily: req.modelFamily,
+                            capabilities: req.capabilities,
+                            sendCopilotInitiator: false,
+                            promptCacheKey: "")
+                        let loopRes = runAgentLoop(req: req, cfg: cfg, deferAuthError: false)
                         ok = loopRes.ok
                     },
                     .Err(err) => {
@@ -1431,19 +1228,31 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
                     attempt += 1
                     match parseEndpointUrl(rawUrl: endpointUrl) {
                         .Ok(ep) => {
-                            let path = ep.basePath + "/chat/completions"
-                            let headers = "Authorization: Bearer " + sessToken + "\r\n" +
+                            let routePath = match req.capabilities.wire {
+                                .Responses => ep.basePath + "/responses",
+                                .ChatCompletions => ep.basePath + "/chat/completions",
+                            }
+                            let baseHeaders = "Authorization: Bearer " + sessToken + "\r\n" +
                                 "Content-Type: application/json\r\n" +
                                 "Accept: text/event-stream\r\n" +
                                 "Editor-Version: MossCode/0.1.0\r\n" +
                                 "Editor-Plugin-Version: moss-code/0.1.0\r\n" +
                                 "Copilot-Integration-Id: vscode-chat\r\n"
+                            let famKey = if req.modelFamily.count > 0 { req.modelFamily } else { req.model }
+                            let cfg = LlmRequestConfig(
+                                endpoint: ep,
+                                path: routePath,
+                                baseHeaders: baseHeaders,
+                                userAgent: "GitHubCopilotChat/0.26.7",
+                                model: req.model,
+                                modelFamily: famKey,
+                                capabilities: req.capabilities,
+                                sendCopilotInitiator: true,
+                                promptCacheKey: "moss-code-\(req.sessionId):" + famKey)
                             let canRetryAuth = usedCachedSession && attempt == 1
                             let loopRes = runAgentLoop(
                                 req: req,
-                                ep: ep,
-                                path: path,
-                                headers: headers,
+                                cfg: cfg,
                                 deferAuthError: canRetryAuth)
                             if !loopRes.ok && loopRes.unauthorized && canRetryAuth {
                                 match exchangeCopilotSessionToken(

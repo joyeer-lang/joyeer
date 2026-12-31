@@ -343,48 +343,52 @@ func viewComposerDock(state: AppState): Element<AppAction> {
                 .Shadow(blur: 20.0, offsetY: 6.0, color: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.34)),
             ],
             key: "composer-card") {
-            // Top context pill + subtle slash-command shortcuts
-            HStack(gap: 4.0, styles: [.Align(.Center)]) {
-                View(
-                    styles: [
-                        .FlexDirection(.Row),
-                        .Gap(5.0),
-                        .Align(.Center),
-                        .PaddingXY(horizontal: 8.0, vertical: 3.5),
-                        .CornerRadius(6.0),
-                        .Background(if state.attachActiveContext {
-                            colorRgba8(r: 56, g: 189, b: 248, a: 22)
-                        } else {
-                            colorRgb8(r: 24, g: 31, b: 45)
-                        }),
-                        .Border(
-                            width: 1.0,
-                            color: if state.attachActiveContext {
-                                colorRgba8(r: 56, g: 189, b: 248, a: 58)
-                            } else {
-                                convBorderSubtle()
-                            }),
-                        .Transition(ms: 90),
-                    ],
-                    key: "composer-ctx-chip",
-                    onClick: .Some(.ToggleAttachContext)) {
-                    Icon(
-                        name: .FileCode,
-                        size: 11.5,
-                        color: if state.attachActiveContext { colorRgb8(r: 125, g: 211, b: 252) } else { convTextMuted() })
-                    Text(
-                        value: if state.attachActiveContext { "@" + ctxSummary } else { "Context OFF" },
+            // Top context pill + optional decompiler slash shortcuts (only shown when a binary target is open)
+            if state.workspace.targetPath.count > 0 || state.attachActiveContext {
+                HStack(gap: 4.0, styles: [.Align(.Center)]) {
+                    View(
                         styles: [
-                            .FontFamily(.Mono),
-                            .FontSize(11.0),
-                            .Color(if state.attachActiveContext { colorRgb8(r: 186, g: 230, b: 253) } else { convTextMuted() }),
-                        ])
+                            .FlexDirection(.Row),
+                            .Gap(5.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 8.0, vertical: 3.5),
+                            .CornerRadius(6.0),
+                            .Background(if state.attachActiveContext {
+                                colorRgba8(r: 56, g: 189, b: 248, a: 22)
+                            } else {
+                                colorRgb8(r: 24, g: 31, b: 45)
+                            }),
+                            .Border(
+                                width: 1.0,
+                                color: if state.attachActiveContext {
+                                    colorRgba8(r: 56, g: 189, b: 248, a: 58)
+                                } else {
+                                    convBorderSubtle()
+                                }),
+                            .Transition(ms: 90),
+                        ],
+                        key: "composer-ctx-chip",
+                        onClick: .Some(.ToggleAttachContext)) {
+                        Icon(
+                            name: .FileCode,
+                            size: 11.5,
+                            color: if state.attachActiveContext { colorRgb8(r: 125, g: 211, b: 252) } else { convTextMuted() })
+                        Text(
+                            value: if state.attachActiveContext { "@" + ctxSummary } else { "+ Attach " + ctxSummary },
+                            styles: [
+                                .FontFamily(.Mono),
+                                .FontSize(11.0),
+                                .Color(if state.attachActiveContext { colorRgb8(r: 186, g: 230, b: 253) } else { convTextMuted() }),
+                            ])
+                    }
+                    Spacer()
+                    if state.attachActiveContext {
+                        viewSlashChip(label: "/decompile", command: "/decompile", key: "slash-decompile")
+                        viewSlashChip(label: "/cfg", command: "/cfg", key: "slash-cfg")
+                        viewSlashChip(label: "/rename", command: "/rename", key: "slash-rename")
+                    }
+                    viewSlashChip(label: "/clear", command: "/clear", key: "slash-clear")
                 }
-                Spacer()
-                viewSlashChip(label: "/decompile", command: "/decompile", key: "slash-decompile")
-                viewSlashChip(label: "/cfg", command: "/cfg", key: "slash-cfg")
-                viewSlashChip(label: "/rename", command: "/rename", key: "slash-rename")
-                viewSlashChip(label: "/clear", command: "/clear", key: "slash-clear")
             }
 
             // Multi-line borderless prompt input
