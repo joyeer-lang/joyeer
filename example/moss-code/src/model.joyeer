@@ -290,6 +290,7 @@ struct AppState {
     var isStreaming: Bool
     var activeStreamMessageId: Int
     var composerModelMenuOpen: Bool
+    var composerAttachMenuOpen: Bool
     var backgroundTasksExpanded: Bool
     var nextMessageId: Int
     var nextSessionId: Int
@@ -379,6 +380,9 @@ enum AppAction {
     ToggleComposerModelMenu,
     CloseComposerModelMenu,
     SwitchComposerModel(providerId: Int, model: String),
+    ToggleComposerAttachMenu,
+    CloseComposerAttachMenu,
+    OpenInspectorFiles,
     ToggleBackgroundTasksTray,
     ToggleThinkingStep(messageId: Int, stepId: Int),
     ToggleTaskStep(messageId: Int, stepId: Int),

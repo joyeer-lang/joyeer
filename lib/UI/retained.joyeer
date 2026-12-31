@@ -1971,7 +1971,57 @@ func paintNode(
 
     let n = tree.nodes[nodeIdx]
 
-    let style = evaluateHoverStyle(style: n.style, t: n.hoverProgress)
+    let hoverStyle = evaluateHoverStyle(style: n.style, t: n.hoverProgress)
+    let isFocusWithin = n.style.focusWithin.hasAny &&
+        tree.focusedNode >= 0 &&
+        isDescendantOrSelf(tree: tree, nodeIdx: tree.focusedNode, ancestorIdx: nodeIdx)
+    var style = hoverStyle
+    if isFocusWithin {
+        match n.style.focusWithin.background {
+            .Some(c) => {
+                style.background = c
+                style.hasBackground = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.textColor {
+            .Some(c) => { style.textColor = c },
+            .None => {},
+        }
+        match n.style.focusWithin.borderWidth {
+            .Some(w) => { style.borderWidth = w },
+            .None => {},
+        }
+        match n.style.focusWithin.borderColor {
+            .Some(c) => { style.borderColor = c },
+            .None => {},
+        }
+        match n.style.focusWithin.cornerRadii {
+            .Some(cr) => { style.cornerRadii = cr },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowBlur {
+            .Some(b) => {
+                style.shadowBlur = b
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowOffsetY {
+            .Some(oy) => {
+                style.shadowOffsetY = oy
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowColor {
+            .Some(sc) => {
+                style.shadowColor = sc
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+    }
 
     if style.hasShadow && rect.width > 0.0 && rect.height > 0.0 {
         &scene.pushLogicalShadow(
@@ -1986,12 +2036,15 @@ func paintNode(
             dpiScale: dpiScale)
     }
 
-    let borderColor = if n.isTextArea && n.focused {
+    // Only paint a TextArea's built-in focus ring when it owns a visible border;
+    // borderless embedded inputs delegate focus framing to an outer `.FocusWithin(...)` container.
+    let showTextAreaFocusRing = n.isTextArea && n.focused && style.borderWidth > 0.0
+    let borderColor = if showTextAreaFocusRing {
         colorRgb8(r: 96, g: 165, b: 250)
     } else {
         style.borderColor
     }
-    let borderWidth = if n.isTextArea && n.focused {
+    let borderWidth = if showTextAreaFocusRing {
         maxFloat(a: 1.5, b: style.borderWidth)
     } else {
         style.borderWidth

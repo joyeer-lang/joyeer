@@ -87,6 +87,7 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         isStreaming: false,
         activeStreamMessageId: -1,
         composerModelMenuOpen: false,
+        composerAttachMenuOpen: false,
         backgroundTasksExpanded: false,
         nextMessageId: 10,
         nextSessionId: 2,
@@ -320,6 +321,7 @@ func update(
         },
         .ToggleAttachContext => {
             &state.attachActiveContext = !state.attachActiveContext
+            &state.composerAttachMenuOpen = false
         },
         .EditProviderNameChanged(val) => {
             let idx = findProviderIndex(providers: state.providers, id: state.expandedProviderId)
@@ -740,6 +742,7 @@ func update(
             &state.workspace = openTargetWorkspace(path: path)
             &state.inspectorTab = .Files
             &state.inspectorVisible = true
+            &state.composerAttachMenuOpen = false
             updateActiveSessionLabels(state: &state)
         },
         .SelectArchiveEntry(entry) => {
@@ -795,6 +798,7 @@ func update(
         },
         .DraftChanged(next) => { &state.draft = next },
         .ToggleComposerModelMenu => {
+            &state.composerAttachMenuOpen = false
             &state.composerModelMenuOpen = !state.composerModelMenuOpen
             if state.composerModelMenuOpen {
                 return buildAutoDiscoverOllamaCommand(state: state)
@@ -811,6 +815,18 @@ func update(
                 &state.composerModelMenuOpen = false
                 updateActiveSessionLabels(state: &state)
             }
+        },
+        .ToggleComposerAttachMenu => {
+            &state.composerModelMenuOpen = false
+            &state.composerAttachMenuOpen = !state.composerAttachMenuOpen
+        },
+        .CloseComposerAttachMenu => {
+            &state.composerAttachMenuOpen = false
+        },
+        .OpenInspectorFiles => {
+            &state.composerAttachMenuOpen = false
+            &state.inspectorTab = .Files
+            &state.inspectorVisible = true
         },
         .ToggleBackgroundTasksTray => {
             &state.backgroundTasksExpanded = !state.backgroundTasksExpanded
@@ -859,6 +875,7 @@ func update(
             &state.draft = prompt
             &state.showSettings = false
             &state.composerModelMenuOpen = false
+            &state.composerAttachMenuOpen = false
             return commandEmit(action: .SubmitPrompt)
         },
         .SubmitPrompt => {
@@ -871,6 +888,7 @@ func update(
             }
             &state.draft = ""
             &state.composerModelMenuOpen = false
+            &state.composerAttachMenuOpen = false
             let sIdx = activeSessionIndex(state: state)
 
             // Handle Claude Code-style slash commands locally.
@@ -2272,6 +2290,50 @@ func testSlashCommandsAndComposer(): Bool {
         print(value: "FAIL: composer model picker ScrollView did not scroll on wheel event")
         return false
     }
+
+    // Verify new composer geometry: model picker sits below composer-card, attach (+) is left, send is right.
+    var cardIdx = -1
+    var attachBtnIdx = -1
+    var inputIdx = -1
+    var sendIdx = -1
+    var pickerBtnIdx = -1
+    var gi = 0
+    while gi < tree.nodes.count {
+        let id = tree.nodes[gi].identity
+        if hasSuffix(text: id, suffix: "/k:composer-card") { cardIdx = gi }
+        if hasSuffix(text: id, suffix: "/k:composer-attach-btn") { attachBtnIdx = gi }
+        if hasSuffix(text: id, suffix: "/k:prompt-composer") { inputIdx = gi }
+        if hasSuffix(text: id, suffix: "/k:btn-send-prompt") { sendIdx = gi }
+        if hasSuffix(text: id, suffix: "/k:composer-model-picker") { pickerBtnIdx = gi }
+        gi += 1
+    }
+    if cardIdx < 0 || attachBtnIdx < 0 || inputIdx < 0 || sendIdx < 0 || pickerBtnIdx < 0 {
+        print(value: "FAIL: composer layout nodes missing")
+        return false
+    }
+    let cr = tree.nodes[cardIdx].paintRect
+    let ar = tree.nodes[attachBtnIdx].paintRect
+    let ir = tree.nodes[inputIdx].paintRect
+    let sdr = tree.nodes[sendIdx].paintRect
+    let pbr = tree.nodes[pickerBtnIdx].paintRect
+    if pbr.y < cr.y + cr.height - 0.5 || ar.x + ar.width > ir.x + 0.5 || ir.x + ir.width > sdr.x + 0.5 {
+        print(value: "FAIL: composer frame geometry mismatch (cardBottom=\(cr.y + cr.height) pickerY=\(pbr.y) attachRight=\(ar.x + ar.width) inputX=\(ir.x) sendX=\(sdr.x))")
+        return false
+    }
+
+    // Verify clicking `+` opens the upward attach popover menu.
+    state.composerModelMenuOpen = false
+    state.composerAttachMenuOpen = true
+    var attachTree = newRetainedTree()
+    var attachActions: [AppAction] = []
+    reconcile(tree: &attachTree, root: view(state: state), actions: &attachActions)
+    layoutRetainedTreeHeadless(tree: &attachTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if attachTree.topmostPopoverNode < 0 ||
+        !hasSuffix(text: attachTree.nodes[attachTree.topmostPopoverNode].identity, suffix: "/k:composer-attach-popover") {
+        print(value: "FAIL: composer attach (+) button did not open attach popover")
+        return false
+    }
+    state.composerAttachMenuOpen = false
 
     // Verify /help and /clear slash commands work deterministically.
     var win: Window
