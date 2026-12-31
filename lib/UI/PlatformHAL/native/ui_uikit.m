@@ -768,6 +768,25 @@ int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
     }
 }
 
+int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
+    if (url_len <= 0 || !url_utf8) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSString* str = [[[NSString alloc] initWithBytes:url_utf8 length:(NSUInteger)url_len
+                                                encoding:NSUTF8StringEncoding] autorelease];
+        if (!str) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        NSURL* url = [NSURL URLWithString:str];
+        if (!url) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        NSString* scheme = url.scheme.lowercaseString;
+        if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {
+            return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+        });
+        return JOYEER_UI_OK;
+    }
+}
+
 int32_t joyeer_ui_window_complete_task(int64_t window, int64_t task_id) {
     if (task_id <= 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
     pthread_mutex_lock(&g_ios_lock);

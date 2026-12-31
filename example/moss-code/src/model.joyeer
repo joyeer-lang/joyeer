@@ -115,6 +115,13 @@ struct OllamaModelInfo {
     let sizeLabel: String
 }
 
+struct CopilotModelInfo {
+    let id: String
+    let name: String
+    let vendor: String
+    let family: String
+}
+
 struct ConfiguredProvider {
     let id: Int
     let kind: ProviderKind
@@ -126,6 +133,7 @@ struct ConfiguredProvider {
     var ollamaReachable: Bool
     var autoFetched: Bool
     // GitHub Copilot fields
+    var githubHost: String
     var oauthToken: String
     var clientId: String
     var accountLogin: String
@@ -134,6 +142,9 @@ struct ConfiguredProvider {
     var sessionExpiresAt: Int
     var deviceUserCode: String
     var deviceVerificationUri: String
+    var copilotModels: [CopilotModelInfo]
+    var copilotModelsFetched: Bool
+    var showTokenPlaintext: Bool
     // Transient UI status
     var statusText: String
     var busy: Bool
@@ -196,6 +207,8 @@ struct AppState {
     var showAddProviderMenu: Bool
     var providerPickerSearch: String
     var expandedProviderId: Int
+    var copilotAuthProviderId: Int
+    var copilotAuthGeneration: Int
     var providers: [ConfiguredProvider]
     var activeProviderId: Int
     var nextProviderId: Int
@@ -243,16 +256,32 @@ enum AppAction {
     EditProviderUrlChanged(String),
     EditProviderModelChanged(String),
     EditProviderTokenChanged(String),
+    EditProviderHostChanged(String),
+    EditProviderClientIdChanged(String),
+    ToggleProviderTokenVisibility(providerId: Int),
     SelectProviderModel(providerId: Int, model: String),
     AutoDiscoverOllama,
     FetchOllamaModels(providerId: Int),
     OllamaModelsFetched(providerId: Int, ok: Bool, models: [OllamaModelInfo], status: String),
     DetectLocalCopilotToken(providerId: Int),
     StartCopilotDeviceFlow(providerId: Int),
-    CopilotDeviceCodeReady(providerId: Int, userCode: String, verificationUri: String, status: String),
-    CopilotAuthComplete(providerId: Int, ok: Bool, oauthToken: String, accountLogin: String, status: String),
+    CancelCopilotDeviceFlow,
+    CopilotDeviceCodeReady(providerId: Int, generation: Int, userCode: String, verificationUri: String, status: String),
+    CopilotAuthComplete(providerId: Int, generation: Int, ok: Bool, oauthToken: String, accountLogin: String, status: String),
     CopyCopilotDeviceCode(providerId: Int),
+    OpenCopilotVerificationUrl(providerId: Int),
+    SignOutCopilot(providerId: Int),
     TestCopilotConnection(providerId: Int),
+    FetchCopilotModels(providerId: Int),
+    CopilotModelsFetched(
+        providerId: Int,
+        ok: Bool,
+        models: [CopilotModelInfo],
+        sessionToken: String,
+        endpoint: String,
+        expiresAt: Int,
+        accountLogin: String,
+        status: String),
     CopilotSessionReady(
         providerId: Int,
         ok: Bool,
@@ -261,6 +290,7 @@ enum AppAction {
         expiresAt: Int,
         accountLogin: String,
         status: String),
+    BrowserLaunchResult(ok: Bool, message: String),
     SaveSettings,
     ToggleMcpServer,
     ToggleMcpReadOnly,
@@ -340,6 +370,14 @@ func makeEditProviderTokenChanged(value: String): AppAction {
     return .EditProviderTokenChanged(value)
 }
 
+func makeEditProviderHostChanged(value: String): AppAction {
+    return .EditProviderHostChanged(value)
+}
+
+func makeEditProviderClientIdChanged(value: String): AppAction {
+    return .EditProviderClientIdChanged(value)
+}
+
 func providerDisplayName(provider: ProviderKind): String {
     return match provider {
         .Ollama => "Ollama (Local)",
@@ -412,13 +450,22 @@ func providerCardSubtitle(p: borrowing ConfiguredProvider): String {
             return "Local runtime at " + p.baseUrl
         },
         .GitHubCopilot => {
+            let hostLabel = if p.githubHost.count > 0 { p.githubHost } else { defaultGitHubHost }
+            let modelsSuffix = if p.copilotModels.count > 0 {
+                " · \(p.copilotModels.count) model(s)"
+            } else {
+                ""
+            }
+            if p.busy && p.deviceUserCode.count > 0 {
+                return "Waiting for GitHub Device Flow authorization (" + p.deviceUserCode + ") on " + hostLabel
+            }
             if p.accountLogin.count > 0 {
-                return "Provided by the GitHub account @" + p.accountLogin + " on github.com"
+                return "Signed in as @" + p.accountLogin + " on " + hostLabel + modelsSuffix
             }
             if p.oauthToken.count > 0 {
-                return "Provided by a GitHub Copilot OAuth token on github.com"
+                return "OAuth token configured on " + hostLabel + modelsSuffix
             }
-            return "Not signed in yet — click to sign in with GitHub or paste a token"
+            return "Not signed in yet — click to sign in with GitHub Device Flow"
         },
         .Demo => "Built-in offline preview powered by in-process Moss disassembly",
     }

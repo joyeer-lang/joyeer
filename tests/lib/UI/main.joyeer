@@ -998,6 +998,22 @@ func testM4TextWrapRichTextAreaAndStream(): Result<Void, String> {
         },
         .Err(_) => {},
     }
+    match UI.openUrl(url: "") {
+        .Err(.InvalidArgument) => {},
+        _ => {
+            consume textSys.close()
+            consume window.close()
+            return .Err("UI.openUrl must reject empty URL")
+        },
+    }
+    match UI.openUrl(url: "file:///etc/passwd") {
+        .Err(.InvalidArgument) => {},
+        _ => {
+            consume textSys.close()
+            consume window.close()
+            return .Err("UI.openUrl must reject non-HTTP(S) URL scheme")
+        },
+    }
 
     // 4. Multi-message StreamSender test.
     var tasks: UI.AppTasks<M2TestAction> = UI.newAppTasks(wake: window.wakeHandle())

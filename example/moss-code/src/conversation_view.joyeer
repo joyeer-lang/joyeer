@@ -484,19 +484,54 @@ func viewComposerModelPicker(state: AppState): Element<AppAction> {
                             key: "cmp-ollama-refresh-\(p.id)")
                     }
                 } else if p.kind == .GitHubCopilot {
-                    let isSel = p.id == activeId
                     let sub = if p.accountLogin.count > 0 { "@" + p.accountLogin } else { "GitHub Copilot" }
-                    DropdownMenuItem(
-                        title: p.model,
-                        onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
-                        icon: .Some(.Sparkles),
-                        iconColor: providerIconFg(kind: .GitHubCopilot),
-                        iconBackground: providerIconBg(kind: .GitHubCopilot),
-                        badge: sub,
-                        badgeColor: providerIconFg(kind: .GitHubCopilot),
-                        badgeBackground: providerIconBg(kind: .GitHubCopilot),
-                        selected: isSel,
-                        key: "cmp-copilot-\(p.id)")
+                    Text(
+                        value: p.name + " (" + sub + ")",
+                        styles: [
+                            .FontSize(10.5),
+                            .FontWeight(.SemiBold),
+                            .Color(colorRgb8(r: 100, g: 116, b: 139)),
+                            .PaddingEdges(Edges(top: 4.0, right: 8.0, bottom: 2.0, left: 8.0)),
+                        ])
+                    if p.copilotModels.count > 0 {
+                        for cm in p.copilotModels {
+                            let isSel = p.id == activeId && activeModel == cm.id
+                            let badgeText = if cm.vendor.count > 0 { cm.vendor } else { sub }
+                            DropdownMenuItem(
+                                title: cm.id,
+                                onClick: .SwitchComposerModel(providerId: p.id, model: cm.id),
+                                icon: .Some(.Sparkles),
+                                iconColor: providerIconFg(kind: .GitHubCopilot),
+                                iconBackground: providerIconBg(kind: .GitHubCopilot),
+                                badge: badgeText,
+                                badgeColor: providerIconFg(kind: .GitHubCopilot),
+                                badgeBackground: providerIconBg(kind: .GitHubCopilot),
+                                selected: isSel,
+                                key: "cmp-copilot-\(p.id)-" + cm.id)
+                        }
+                    } else {
+                        let isSel = p.id == activeId
+                        DropdownMenuItem(
+                            title: p.model,
+                            onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
+                            icon: .Some(.Sparkles),
+                            iconColor: providerIconFg(kind: .GitHubCopilot),
+                            iconBackground: providerIconBg(kind: .GitHubCopilot),
+                            badge: sub,
+                            badgeColor: providerIconFg(kind: .GitHubCopilot),
+                            badgeBackground: providerIconBg(kind: .GitHubCopilot),
+                            selected: isSel,
+                            key: "cmp-copilot-\(p.id)")
+                        if p.oauthToken.count > 0 {
+                            DropdownMenuItem(
+                                title: if p.busy { "Loading Copilot models..." } else { "Refresh Copilot models" },
+                                onClick: .FetchCopilotModels(providerId: p.id),
+                                icon: .Some(.RefreshCw),
+                                iconColor: providerIconFg(kind: .GitHubCopilot),
+                                iconBackground: providerIconBg(kind: .GitHubCopilot),
+                                key: "cmp-copilot-refresh-\(p.id)")
+                        }
+                    }
                 } else {
                     let isSel = p.id == activeId
                     DropdownMenuItem(

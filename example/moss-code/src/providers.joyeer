@@ -266,7 +266,41 @@ func fetchOllamaModelsWorker(job: consuming OllamaFetchJob): Void {
 }
 
 // =========================================================================
-// GitHub Copilot OAuth Device Flow & Session Token Exchange
+// System Browser Launcher (for GitHub Device Flow verification URL)
+// =========================================================================
+
+func openUrlInSystemBrowser(url: borrowing String): Result<Void, String> {
+    if !isSafeBrowserUrl(url: url) {
+        return .Err("Refused to open unsafe URL: " + url)
+    }
+    match UI.openUrl(url: url) {
+        .Ok(()) => { return .Ok(()) },
+        .Err(_) => { return .Err("Could not launch system browser. Open " + url + " manually.") },
+    }
+}
+
+struct OpenUrlJob {
+    let url: String
+    var reply: TaskReply<AppAction>
+}
+
+func openUrlWorker(job: consuming OpenUrlJob): Void {
+    match openUrlInSystemBrowser(url: job.url) {
+        .Ok(()) => {
+            let _s = consume job.reply.send(action: .BrowserLaunchResult(
+                ok: true,
+                message: "Opened " + job.url + " in your browser."))
+        },
+        .Err(err) => {
+            let _s = consume job.reply.send(action: .BrowserLaunchResult(
+                ok: false,
+                message: err))
+        },
+    }
+}
+
+// =========================================================================
+// GitHub Copilot OAuth Device Flow, Session Token Exchange & Model Discovery
 // =========================================================================
 
 struct CopilotSessionInfo {
@@ -275,15 +309,16 @@ struct CopilotSessionInfo {
     let expiresAt: Int
 }
 
-func fetchGitHubAccountLogin(oauthToken: borrowing String): String {
+func fetchGitHubAccountLogin(oauthToken: borrowing String, githubHost: borrowing String): String {
     if oauthToken.count == 0 { return "" }
+    let apiEp = githubApiEndpoint(githubHost: githubHost)
     let headers = "Authorization: token " + oauthToken + "\r\nAccept: application/json\r\n"
     let resp = match httpRequest(
         method: "GET",
-        useTls: true,
-        host: "api.github.com",
-        port: 443,
-        path: "/user",
+        useTls: apiEp.useTls,
+        host: apiEp.host,
+        port: apiEp.port,
+        path: apiEp.basePath + "/user",
         headers: headers,
         body: [],
         timeoutMs: 8000,
@@ -300,20 +335,23 @@ func fetchGitHubAccountLogin(oauthToken: borrowing String): String {
     }
 }
 
-func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSessionInfo, String> {
+func exchangeCopilotSessionToken(
+    oauthToken: borrowing String,
+    githubHost: borrowing String): Result<CopilotSessionInfo, String> {
     if oauthToken.count == 0 {
-        return .Err("GitHub Copilot OAuth token is empty. Sign in via Device Flow or paste a token.")
+        return .Err("GitHub Copilot OAuth token is empty. Click 'Sign in with GitHub' or paste a token.")
     }
+    let apiEp = githubApiEndpoint(githubHost: githubHost)
     let headers = "Authorization: token " + oauthToken + "\r\n" +
         "Accept: application/json\r\n" +
         "Editor-Version: MossCode/0.1.0\r\n" +
         "Editor-Plugin-Version: moss-code/0.1.0\r\n"
     let resp = httpRequest(
         method: "GET",
-        useTls: true,
-        host: "api.github.com",
-        port: 443,
-        path: "/copilot_internal/v2/token",
+        useTls: apiEp.useTls,
+        host: apiEp.host,
+        port: apiEp.port,
+        path: apiEp.basePath + "/copilot_internal/v2/token",
         headers: headers,
         body: [],
         timeoutMs: 15000,
@@ -340,46 +378,191 @@ func exchangeCopilotSessionToken(oauthToken: borrowing String): Result<CopilotSe
     return .Ok(CopilotSessionInfo(token: token, endpoint: endpoint, expiresAt: expiresAt))
 }
 
-struct CopilotTestJob {
+func containsCopilotModelId(models: borrowing [CopilotModelInfo], id: borrowing String): Bool {
+    var i = 0
+    while i < models.count {
+        if models[i].id == id { return true }
+        i += 1
+    }
+    return false
+}
+
+func parseCopilotModelsJson(body: borrowing String): Result<[CopilotModelInfo], String> {
+    let doc = match parseJson(input: body) {
+        .Ok(v) => v,
+        .Err(err) => { return .Err("Failed to parse Copilot /models JSON: " + err) },
+    }
+    var items: [JsonValue] = []
+    match jsonAsArray(value: doc) {
+        .Some(arr) => { items = arr },
+        .None => {
+            match jsonObjectGet(value: doc, key: "data") {
+                .Some(dataVal) => {
+                    match jsonAsArray(value: dataVal) {
+                        .Some(arr) => { items = arr },
+                        .None => {},
+                    }
+                },
+                .None => {},
+            }
+        },
+    }
+
+    var pickerModels: [CopilotModelInfo] = []
+    var fallbackModels: [CopilotModelInfo] = []
+    var i = 0
+    while i < items.count {
+        let item = items[i]
+        let id = jsonStringOrDefault(obj: item, key: "id", fallback: "")
+        if id.count > 0 {
+            let name = jsonStringOrDefault(obj: item, key: "name", fallback: id)
+            let vendor = jsonStringOrDefault(obj: item, key: "vendor", fallback: "")
+            var family = ""
+            var capType = ""
+            match jsonObjectGet(value: item, key: "capabilities") {
+                .Some(capObj) => {
+                    family = jsonStringOrDefault(obj: capObj, key: "family", fallback: "")
+                    capType = jsonStringOrDefault(obj: capObj, key: "type", fallback: "")
+                },
+                .None => {},
+            }
+            let isChatModel = capType.count == 0 || capType == "chat"
+            if isChatModel {
+                let info = CopilotModelInfo(
+                    id: id,
+                    name: if name.count > 0 { name } else { id },
+                    vendor: vendor,
+                    family: family)
+                let pickerEnabled = jsonBoolOrDefault(obj: item, key: "model_picker_enabled", fallback: true)
+                if pickerEnabled && !containsCopilotModelId(models: pickerModels, id: id) {
+                    &pickerModels.append(element: info)
+                }
+                if !containsCopilotModelId(models: fallbackModels, id: id) {
+                    &fallbackModels.append(element: info)
+                }
+            }
+        }
+        i += 1
+    }
+    if pickerModels.count > 0 {
+        return .Ok(pickerModels)
+    }
+    return .Ok(fallbackModels)
+}
+
+func fetchCopilotModels(
+    sessionToken: borrowing String,
+    endpoint: borrowing String): Result<[CopilotModelInfo], String> {
+    let ep = parseEndpointUrl(rawUrl: endpoint)?
+    let headers = "Authorization: Bearer " + sessionToken + "\r\n" +
+        "Accept: application/json\r\n" +
+        "Editor-Version: MossCode/0.1.0\r\n" +
+        "Editor-Plugin-Version: moss-code/0.1.0\r\n" +
+        "Copilot-Integration-Id: vscode-chat\r\n"
+    let resp = httpRequest(
+        method: "GET",
+        useTls: ep.useTls,
+        host: ep.host,
+        port: ep.port,
+        path: ep.basePath + "/models",
+        headers: headers,
+        body: [],
+        timeoutMs: 15000,
+        userAgent: "GitHubCopilotChat/0.26.7")?
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        return .Err("Copilot /models failed (HTTP \(resp.statusCode)): " +
+            truncateText(text: resp.body, maxBytes: 240))
+    }
+    return parseCopilotModelsJson(body: resp.body)
+}
+
+struct CopilotModelsJob {
     let providerId: Int
+    let githubHost: String
     let oauthToken: String
+    let cachedSessionToken: String
+    let cachedEndpoint: String
+    let cachedExpiresAt: Int
+    let forceRefresh: Bool
     var reply: TaskReply<AppAction>
 }
 
-func testCopilotWorker(job: consuming CopilotTestJob): Void {
-    let login = fetchGitHubAccountLogin(oauthToken: job.oauthToken)
-    match exchangeCopilotSessionToken(oauthToken: job.oauthToken) {
-        .Ok(info) => {
-            let acctPart = if login.count > 0 { " for @" + login } else { "" }
-            let _s = consume job.reply.send(action: .CopilotSessionReady(
+func fetchCopilotModelsWorker(job: consuming CopilotModelsJob): Void {
+    let login = fetchGitHubAccountLogin(oauthToken: job.oauthToken, githubHost: job.githubHost)
+    var sessToken = job.cachedSessionToken
+    var endpoint = job.cachedEndpoint
+    var expiresAt = job.cachedExpiresAt
+
+    let needExchange = job.forceRefresh || isCopilotSessionExpired(
+        sessionToken: sessToken,
+        endpoint: endpoint,
+        expiresAt: expiresAt,
+        nowSec: currentUnixSeconds())
+    if needExchange {
+        match exchangeCopilotSessionToken(oauthToken: job.oauthToken, githubHost: job.githubHost) {
+            .Ok(info) => {
+                sessToken = info.token
+                endpoint = info.endpoint
+                expiresAt = info.expiresAt
+            },
+            .Err(err) => {
+                let _s = consume job.reply.send(action: .CopilotModelsFetched(
+                    providerId: job.providerId,
+                    ok: false,
+                    models: [],
+                    sessionToken: "",
+                    endpoint: "",
+                    expiresAt: 0,
+                    accountLogin: login,
+                    status: err))
+                return
+            },
+        }
+    }
+
+    let acctPart = if login.count > 0 { " for @" + login } else { "" }
+    match fetchCopilotModels(sessionToken: sessToken, endpoint: endpoint) {
+        .Ok(models) => {
+            let statusMsg = if models.count > 0 {
+                "Copilot verified" + acctPart + " · \(models.count) model(s) loaded (" + endpoint + ")."
+            } else {
+                "Copilot verified" + acctPart + " (" + endpoint + "), using preset/manual model name."
+            }
+            let _s = consume job.reply.send(action: .CopilotModelsFetched(
                 providerId: job.providerId,
                 ok: true,
-                sessionToken: info.token,
-                endpoint: info.endpoint,
-                expiresAt: info.expiresAt,
+                models: models,
+                sessionToken: sessToken,
+                endpoint: endpoint,
+                expiresAt: expiresAt,
                 accountLogin: login,
-                status: "Copilot subscription verified" + acctPart + " (" + info.endpoint + ")."))
+                status: statusMsg))
         },
         .Err(err) => {
-            let _s = consume job.reply.send(action: .CopilotSessionReady(
+            // Session token is still valid even if /models failed (e.g. restricted proxy).
+            let _s = consume job.reply.send(action: .CopilotModelsFetched(
                 providerId: job.providerId,
-                ok: false,
-                sessionToken: "",
-                endpoint: "",
-                expiresAt: 0,
+                ok: true,
+                models: [],
+                sessionToken: sessToken,
+                endpoint: endpoint,
+                expiresAt: expiresAt,
                 accountLogin: login,
-                status: err))
+                status: "Copilot verified" + acctPart + " (" + endpoint + "), but model list unavailable: " + err))
         },
     }
 }
 
 struct CopilotDeviceFlowJob {
     let providerId: Int
+    let generation: Int
+    let githubHost: String
     let clientId: String
     var stream: StreamSender<AppAction>
 }
 
 func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
+    let webHost = normalizeGitHubHost(raw: job.githubHost)
     let reqBody = stringifyJson(value: .ObjectVal([
         JsonField(key: "client_id", value: .StringVal(job.clientId)),
         JsonField(key: "scope", value: .StringVal("read:user")),
@@ -388,7 +571,7 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     let initResp = match httpRequest(
         method: "POST",
         useTls: true,
-        host: "github.com",
+        host: webHost,
         port: 443,
         path: "/login/device/code",
         headers: headers,
@@ -399,10 +582,11 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
                 providerId: job.providerId,
+                generation: job.generation,
                 ok: false,
                 oauthToken: "",
                 accountLogin: "",
-                status: "Failed to start GitHub Device Flow: " + err))
+                status: "Failed to start GitHub Device Flow on " + webHost + ": " + err))
             consume job.stream.finish()
             return
         },
@@ -410,6 +594,7 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     if initResp.statusCode < 200 || initResp.statusCode >= 300 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
             providerId: job.providerId,
+            generation: job.generation,
             ok: false,
             oauthToken: "",
             accountLogin: "",
@@ -422,6 +607,7 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
         .Err(err) => {
             let _e = job.stream.emit(action: .CopilotAuthComplete(
                 providerId: job.providerId,
+                generation: job.generation,
                 ok: false,
                 oauthToken: "",
                 accountLogin: "",
@@ -432,12 +618,17 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     }
     let deviceCode = jsonStringOrDefault(obj: initDoc, key: "device_code", fallback: "")
     let userCode = jsonStringOrDefault(obj: initDoc, key: "user_code", fallback: "")
-    let verifyUri = jsonStringOrDefault(obj: initDoc, key: "verification_uri", fallback: "https://github.com/login/device")
+    let defaultVerify = "https://" + webHost + "/login/device"
+    let verifyUri = jsonStringOrDefault(obj: initDoc, key: "verification_uri", fallback: defaultVerify)
     var intervalSec = jsonIntOrDefault(obj: initDoc, key: "interval", fallback: 5)
     if intervalSec < 5 { intervalSec = 5 }
+    var expiresInSec = jsonIntOrDefault(obj: initDoc, key: "expires_in", fallback: 900)
+    if expiresInSec < 60 { expiresInSec = 60 }
+    if expiresInSec > 900 { expiresInSec = 900 }
     if deviceCode.count == 0 || userCode.count == 0 {
         let _e = job.stream.emit(action: .CopilotAuthComplete(
             providerId: job.providerId,
+            generation: job.generation,
             ok: false,
             oauthToken: "",
             accountLogin: "",
@@ -448,9 +639,10 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
 
     let okReady = job.stream.emit(action: .CopilotDeviceCodeReady(
         providerId: job.providerId,
+        generation: job.generation,
         userCode: userCode,
         verificationUri: verifyUri,
-        status: "Open \(verifyUri) in your browser and enter code \(userCode). Waiting for authorization..."))
+        status: "Code copied to clipboard. Waiting for authorization in your browser..."))
     if !okReady {
         consume job.stream.finish()
         return
@@ -463,15 +655,14 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     ]))
     let pollBytes = stringToBytes(text: pollBody)
 
-    // Poll up to ~5 minutes (60 attempts * 5s).
-    var attempt = 0
-    while attempt < 60 {
+    var elapsedSec = 0
+    while elapsedSec < expiresInSec {
         sleepMillis(ms: intervalSec * 1000)
-        attempt += 1
+        elapsedSec += intervalSec
         let pollResp = match httpRequest(
             method: "POST",
             useTls: true,
-            host: "github.com",
+            host: webHost,
             port: 443,
             path: "/login/oauth/access_token",
             headers: headers,
@@ -485,14 +676,15 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
             .Ok(doc) => {
                 let tok = jsonStringOrDefault(obj: doc, key: "access_token", fallback: "")
                 if tok.count > 0 {
-                    let login = fetchGitHubAccountLogin(oauthToken: tok)
+                    let login = fetchGitHubAccountLogin(oauthToken: tok, githubHost: webHost)
                     let acctPart = if login.count > 0 { " as @" + login } else { "" }
                     let _ok = job.stream.emit(action: .CopilotAuthComplete(
                         providerId: job.providerId,
+                        generation: job.generation,
                         ok: true,
                         oauthToken: tok,
                         accountLogin: login,
-                        status: "Signed in to GitHub Copilot" + acctPart + "! Click 'Test & Verify' or start chatting."))
+                        status: "Signed in to GitHub Copilot" + acctPart + "! Loading available models..."))
                     consume job.stream.finish()
                     return
                 }
@@ -502,9 +694,30 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
                 } else if errCode == "slow_down" {
                     intervalSec += 5
                     continue
+                } else if errCode == "expired_token" {
+                    let _e = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
+                        generation: job.generation,
+                        ok: false,
+                        oauthToken: "",
+                        accountLogin: "",
+                        status: "GitHub device code expired. Click 'Try again' to request a new code."))
+                    consume job.stream.finish()
+                    return
+                } else if errCode == "access_denied" {
+                    let _e = job.stream.emit(action: .CopilotAuthComplete(
+                        providerId: job.providerId,
+                        generation: job.generation,
+                        ok: false,
+                        oauthToken: "",
+                        accountLogin: "",
+                        status: "GitHub authorization was cancelled."))
+                    consume job.stream.finish()
+                    return
                 } else if errCode.count > 0 {
                     let _e = job.stream.emit(action: .CopilotAuthComplete(
                         providerId: job.providerId,
+                        generation: job.generation,
                         ok: false,
                         oauthToken: "",
                         accountLogin: "",
@@ -518,10 +731,11 @@ func copilotDeviceFlowWorker(job: consuming CopilotDeviceFlowJob): Void {
     }
     let _e = job.stream.emit(action: .CopilotAuthComplete(
         providerId: job.providerId,
+        generation: job.generation,
         ok: false,
         oauthToken: "",
         accountLogin: "",
-        status: "GitHub Device Flow timed out. Please try signing in again."))
+        status: "GitHub Device Flow timed out. Click 'Try again' to request a new code."))
     consume job.stream.finish()
 }
 
@@ -538,9 +752,15 @@ struct PendingToolCall {
 struct TurnStreamOutcome {
     let ok: Bool
     let retryWithoutTools: Bool
+    let unauthorized: Bool
     let assistantText: String
     let toolCalls: [PendingToolCall]
     let errorMessage: String
+}
+
+struct AgentLoopOutcome {
+    let ok: Bool
+    let unauthorized: Bool
 }
 
 struct AgentStreamRequest {
@@ -550,9 +770,11 @@ struct AgentStreamRequest {
     let provider: ProviderKind
     let model: String
     let ollamaBaseUrl: String
+    let copilotGitHubHost: String
     let copilotOAuthToken: String
     let copilotSessionToken: String
     let copilotEndpoint: String
+    let copilotSessionExpiresAt: Int
     let attachActiveContext: Bool
     let targetPath: String
     let selectedEntry: String
@@ -742,6 +964,7 @@ func streamOpenAiCompatTurn(
             return TurnStreamOutcome(
                 ok: false,
                 retryWithoutTools: false,
+                unauthorized: false,
                 assistantText: "",
                 toolCalls: [],
                 errorMessage: "HTTP connection failed (\(ep.host):\(ep.port)\(path)): " + err)
@@ -760,6 +983,7 @@ func streamOpenAiCompatTurn(
         return TurnStreamOutcome(
             ok: false,
             retryWithoutTools: toolUnsupported,
+            unauthorized: httpStream.statusCode == 401,
             assistantText: "",
             toolCalls: [],
             errorMessage: "HTTP \(httpStream.statusCode): " + truncateText(text: errBody, maxBytes: 400))
@@ -870,6 +1094,7 @@ func streamOpenAiCompatTurn(
                 return TurnStreamOutcome(
                     ok: false,
                     retryWithoutTools: false,
+                    unauthorized: false,
                     assistantText: textAcc,
                     toolCalls: [],
                     errorMessage: "Stream read error: " + err)
@@ -893,6 +1118,7 @@ func streamOpenAiCompatTurn(
     return TurnStreamOutcome(
         ok: true,
         retryWithoutTools: false,
+        unauthorized: false,
         assistantText: textAcc,
         toolCalls: toolCalls,
         errorMessage: "")
@@ -933,7 +1159,8 @@ func runAgentLoop(
     req: borrowing AgentStreamRequest,
     ep: borrowing ParsedEndpoint,
     path: borrowing String,
-    headers: borrowing String): Bool {
+    headers: borrowing String,
+    deferAuthError: Bool): AgentLoopOutcome {
     var messages = buildConversationMessagesJson(req: req)
 
     var mossSession = newSession()
@@ -976,11 +1203,14 @@ func runAgentLoop(
         }
 
         if !outcome.ok {
+            if deferAuthError && outcome.unauthorized && round == 1 {
+                return AgentLoopOutcome(ok: false, unauthorized: true)
+            }
             let _e = req.stream.emit(action: .StreamError(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 error: outcome.errorMessage))
-            return false
+            return AgentLoopOutcome(ok: false, unauthorized: outcome.unauthorized)
         }
 
         if outcome.assistantText.count > 0 {
@@ -993,7 +1223,7 @@ func runAgentLoop(
             if extracted.count > 0 {
                 let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
             }
-            return true
+            return AgentLoopOutcome(ok: true, unauthorized: false)
         }
 
         // Build assistant message containing tool_calls for the next turn.
@@ -1073,7 +1303,7 @@ func runAgentLoop(
     if extracted.count > 0 {
         let _dc = req.stream.emit(action: .StreamDecompiledCode(code: extracted))
     }
-    return true
+    return AgentLoopOutcome(ok: true, unauthorized: false)
 }
 
 func runDemoDecompileWorker(req: borrowing AgentStreamRequest): Void {
@@ -1139,7 +1369,8 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
                     .Ok(ep) => {
                         let path = ep.basePath + "/v1/chat/completions"
                         let headers = "Content-Type: application/json\r\nAccept: text/event-stream\r\n"
-                        ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
+                        let loopRes = runAgentLoop(req: req, ep: ep, path: path, headers: headers, deferAuthError: false)
+                        ok = loopRes.ok
                     },
                     .Err(err) => {
                         let _e = req.stream.emit(action: .StreamError(
@@ -1154,8 +1385,16 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
         .GitHubCopilot => {
             var sessToken = req.copilotSessionToken
             var endpointUrl = req.copilotEndpoint
-            if sessToken.count == 0 || endpointUrl.count == 0 {
-                match exchangeCopilotSessionToken(oauthToken: req.copilotOAuthToken) {
+            var usedCachedSession = true
+            if isCopilotSessionExpired(
+                sessionToken: sessToken,
+                endpoint: endpointUrl,
+                expiresAt: req.copilotSessionExpiresAt,
+                nowSec: currentUnixSeconds()) {
+                usedCachedSession = false
+                match exchangeCopilotSessionToken(
+                    oauthToken: req.copilotOAuthToken,
+                    githubHost: req.copilotGitHubHost) {
                     .Ok(info) => {
                         sessToken = info.token
                         endpointUrl = info.endpoint
@@ -1178,24 +1417,66 @@ func streamAgentReplyWorker(req: consuming AgentStreamRequest): Void {
                 }
             }
             if ok {
-                match parseEndpointUrl(rawUrl: endpointUrl) {
-                    .Ok(ep) => {
-                        let path = ep.basePath + "/chat/completions"
-                        let headers = "Authorization: Bearer " + sessToken + "\r\n" +
-                            "Content-Type: application/json\r\n" +
-                            "Accept: text/event-stream\r\n" +
-                            "Editor-Version: MossCode/0.1.0\r\n" +
-                            "Editor-Plugin-Version: moss-code/0.1.0\r\n" +
-                            "Copilot-Integration-Id: vscode-chat\r\n"
-                        ok = runAgentLoop(req: req, ep: ep, path: path, headers: headers)
-                    },
-                    .Err(err) => {
-                        let _e = req.stream.emit(action: .StreamError(
-                            sessionId: req.sessionId,
-                            messageId: req.messageId,
-                            error: "Invalid Copilot endpoint URL: " + err))
-                        ok = false
-                    },
+                var attempt = 0
+                var done = false
+                while !done && attempt < 2 {
+                    attempt += 1
+                    match parseEndpointUrl(rawUrl: endpointUrl) {
+                        .Ok(ep) => {
+                            let path = ep.basePath + "/chat/completions"
+                            let headers = "Authorization: Bearer " + sessToken + "\r\n" +
+                                "Content-Type: application/json\r\n" +
+                                "Accept: text/event-stream\r\n" +
+                                "Editor-Version: MossCode/0.1.0\r\n" +
+                                "Editor-Plugin-Version: moss-code/0.1.0\r\n" +
+                                "Copilot-Integration-Id: vscode-chat\r\n"
+                            let canRetryAuth = usedCachedSession && attempt == 1
+                            let loopRes = runAgentLoop(
+                                req: req,
+                                ep: ep,
+                                path: path,
+                                headers: headers,
+                                deferAuthError: canRetryAuth)
+                            if !loopRes.ok && loopRes.unauthorized && canRetryAuth {
+                                match exchangeCopilotSessionToken(
+                                    oauthToken: req.copilotOAuthToken,
+                                    githubHost: req.copilotGitHubHost) {
+                                    .Ok(info) => {
+                                        sessToken = info.token
+                                        endpointUrl = info.endpoint
+                                        usedCachedSession = false
+                                        let _sr2 = req.stream.emit(action: .CopilotSessionReady(
+                                            providerId: req.providerId,
+                                            ok: true,
+                                            sessionToken: info.token,
+                                            endpoint: info.endpoint,
+                                            expiresAt: info.expiresAt,
+                                            accountLogin: "",
+                                            status: "Refreshed Copilot session (" + info.endpoint + ")."))
+                                    },
+                                    .Err(err) => {
+                                        let _e = req.stream.emit(action: .StreamError(
+                                            sessionId: req.sessionId,
+                                            messageId: req.messageId,
+                                            error: err))
+                                        ok = false
+                                        done = true
+                                    },
+                                }
+                            } else {
+                                ok = loopRes.ok
+                                done = true
+                            }
+                        },
+                        .Err(err) => {
+                            let _e = req.stream.emit(action: .StreamError(
+                                sessionId: req.sessionId,
+                                messageId: req.messageId,
+                                error: "Invalid Copilot endpoint URL: " + err))
+                            ok = false
+                            done = true
+                        },
+                    }
                 }
             }
         },

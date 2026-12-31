@@ -2,6 +2,7 @@ import Foundation
 import System
 
 let defaultCopilotClientId: String = "Iv1.b507a08c87ecfe98"
+let defaultGitHubHost: String = "github.com"
 let defaultOllamaUrl: String = "http://127.0.0.1:11434"
 let defaultCopilotModel: String = "gpt-4o"
 let defaultMcpPort: Int = 9741
@@ -129,6 +130,105 @@ func parseEndpointUrl(rawUrl: borrowing String): Result<ParsedEndpoint, String> 
     return .Ok(ParsedEndpoint(useTls: useTls, host: host, port: port, basePath: basePath))
 }
 
+func normalizeGitHubHost(raw: borrowing String): String {
+    var host = trimAsciiSpaces(text: raw)
+    if hasPrefix(text: host, prefix: "https://") {
+        host = substring(text: host, start: 8, end: host.count)
+    } else if hasPrefix(text: host, prefix: "http://") {
+        host = substring(text: host, start: 7, end: host.count)
+    }
+    var slashPos = -1
+    var i = 0
+    while i < host.count {
+        if host[i] == 47 {
+            slashPos = i
+            break
+        }
+        i += 1
+    }
+    if slashPos >= 0 {
+        host = substring(text: host, start: 0, end: slashPos)
+    }
+    if host.count == 0 {
+        return defaultGitHubHost
+    }
+    return host
+}
+
+func githubApiEndpoint(githubHost: borrowing String): ParsedEndpoint {
+    let host = normalizeGitHubHost(raw: githubHost)
+    if host == "github.com" || host == "www.github.com" {
+        return ParsedEndpoint(useTls: true, host: "api.github.com", port: 443, basePath: "")
+    }
+    if hasPrefix(text: host, prefix: "api.") {
+        return ParsedEndpoint(useTls: true, host: host, port: 443, basePath: "")
+    }
+    return ParsedEndpoint(useTls: true, host: host, port: 443, basePath: "/api/v3")
+}
+
+func isSafeUrlByte(b: UInt8): Bool {
+    if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) {
+        return true
+    }
+    // Safe subset for OAuth verification URLs: . _ ~ : / ? = % - + #
+    return b == 46 || b == 95 || b == 126 || b == 58 || b == 47 ||
+        b == 63 || b == 61 || b == 37 || b == 45 || b == 43 || b == 35
+}
+
+func isSafeBrowserUrl(url: borrowing String): Bool {
+    if url.count < 10 || url.count > 512 { return false }
+    if !hasPrefix(text: url, prefix: "https://") { return false }
+    var i = 8
+    var hasHostChar = false
+    while i < url.count {
+        let b = url[i]
+        if !isSafeUrlByte(b: b) { return false }
+        if i == 8 && b != 47 && b != 63 && b != 35 { hasHostChar = true }
+        i += 1
+    }
+    return hasHostChar
+}
+
+func formatSpacedDeviceCode(code: borrowing String): String {
+    var out = ""
+    var i = 0
+    while i < code.count {
+        if i > 0 { out = out + " " }
+        out = out + substring(text: code, start: i, end: i + 1)
+        i += 1
+    }
+    return out
+}
+
+func maskSecretToken(token: borrowing String): String {
+    if token.count == 0 { return "" }
+    if token.count <= 8 { return "••••••••" }
+    let prefix = substring(text: token, start: 0, end: 4)
+    let suffix = substring(text: token, start: token.count - 4, end: token.count)
+    return prefix + "••••••••" + suffix
+}
+
+func currentUnixSeconds(): Int {
+    return match wallClockMilliseconds() {
+        .Ok(ms) => ms / 1000,
+        .Err(_) => 0,
+    }
+}
+
+func isCopilotSessionExpired(
+    sessionToken: borrowing String,
+    endpoint: borrowing String,
+    expiresAt: Int,
+    nowSec: Int): Bool {
+    if sessionToken.count == 0 || endpoint.count == 0 {
+        return true
+    }
+    if expiresAt > 0 && nowSec > 0 && (nowSec + 60) >= expiresAt {
+        return true
+    }
+    return false
+}
+
 func envOrEmpty(name: String): String {
     return match environmentVariable(name: name) {
         .Ok(.Some(v)) => trimAsciiSpaces(text: v),
@@ -211,6 +311,10 @@ func collectCopilotAccountsFromJson(value: borrowing JsonValue, out: inout [Dete
 
 func detectLocalCopilotAccounts(): [DetectedCopilotAccount] {
     var accounts: [DetectedCopilotAccount] = []
+    let copilotGhTok = envOrEmpty(name: "COPILOT_GITHUB_TOKEN")
+    if copilotGhTok.count > 0 {
+        appendUniqueCopilotAccount(accounts: &accounts, oauthToken: copilotGhTok, user: "")
+    }
     let envTok = envOrEmpty(name: "GITHUB_COPILOT_TOKEN")
     if envTok.count > 0 {
         appendUniqueCopilotAccount(accounts: &accounts, oauthToken: envTok, user: "")
@@ -283,6 +387,7 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             discoveredModels: [],
             ollamaReachable: false,
             autoFetched: false,
+            githubHost: defaultGitHubHost,
             oauthToken: "",
             clientId: defaultCopilotClientId,
             accountLogin: "",
@@ -291,6 +396,9 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             sessionExpiresAt: 0,
             deviceUserCode: "",
             deviceVerificationUri: "",
+            copilotModels: [],
+            copilotModelsFetched: false,
+            showTokenPlaintext: false,
             statusText: "Auto-discovering local models from Ollama...",
             busy: false),
         .GitHubCopilot => ConfiguredProvider(
@@ -302,6 +410,7 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             discoveredModels: [],
             ollamaReachable: false,
             autoFetched: false,
+            githubHost: defaultGitHubHost,
             oauthToken: "",
             clientId: defaultCopilotClientId,
             accountLogin: "",
@@ -310,7 +419,10 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             sessionExpiresAt: 0,
             deviceUserCode: "",
             deviceVerificationUri: "",
-            statusText: "Sign in with GitHub Device Flow, auto-detect a local token, or paste an OAuth token.",
+            copilotModels: [],
+            copilotModelsFetched: false,
+            showTokenPlaintext: false,
+            statusText: "Click 'Sign in with GitHub' to authenticate via GitHub Device Flow, auto-detect a local token, or paste an OAuth token.",
             busy: false),
         .Demo => ConfiguredProvider(
             id: id,
@@ -321,6 +433,7 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             discoveredModels: [],
             ollamaReachable: false,
             autoFetched: false,
+            githubHost: defaultGitHubHost,
             oauthToken: "",
             clientId: defaultCopilotClientId,
             accountLogin: "",
@@ -329,6 +442,9 @@ func makeDefaultProvider(id: Int, kind: ProviderKind): ConfiguredProvider {
             sessionExpiresAt: 0,
             deviceUserCode: "",
             deviceVerificationUri: "",
+            copilotModels: [],
+            copilotModelsFetched: false,
+            showTokenPlaintext: false,
             statusText: "Zero-network local preview powered by in-process Moss disassembly.",
             busy: false),
     }
@@ -341,6 +457,7 @@ func serializeProviderJson(p: borrowing ConfiguredProvider): JsonValue {
         JsonField(key: "name", value: .StringVal(p.name)),
         JsonField(key: "model", value: .StringVal(p.model)),
         JsonField(key: "base_url", value: .StringVal(p.baseUrl)),
+        JsonField(key: "github_host", value: .StringVal(normalizeGitHubHost(raw: p.githubHost))),
         JsonField(key: "oauth_token", value: .StringVal(p.oauthToken)),
         JsonField(key: "client_id", value: .StringVal(p.clientId)),
         JsonField(key: "account_login", value: .StringVal(p.accountLogin)),
@@ -403,6 +520,7 @@ func deserializeProviderJson(item: borrowing JsonValue, fallbackId: Int): Config
     let name = jsonStringOrDefault(obj: item, key: "name", fallback: p.name)
     let model = jsonStringOrDefault(obj: item, key: "model", fallback: p.model)
     let baseUrl = jsonStringOrDefault(obj: item, key: "base_url", fallback: p.baseUrl)
+    let ghHost = jsonStringOrDefault(obj: item, key: "github_host", fallback: defaultGitHubHost)
     let tok = jsonStringOrDefault(obj: item, key: "oauth_token", fallback: "")
     let cid = jsonStringOrDefault(obj: item, key: "client_id", fallback: defaultCopilotClientId)
     let login = jsonStringOrDefault(obj: item, key: "account_login", fallback: "")
@@ -413,14 +531,15 @@ func deserializeProviderJson(item: borrowing JsonValue, fallbackId: Int): Config
     } else {
         p.baseUrl = baseUrl
     }
+    p.githubHost = normalizeGitHubHost(raw: ghHost)
     p.oauthToken = tok
     p.clientId = if cid.count > 0 { cid } else { defaultCopilotClientId }
     p.accountLogin = login
     if kind == .GitHubCopilot && tok.count > 0 {
         p.statusText = if login.count > 0 {
-            "Signed in as @" + login + " (ready to exchange session token)."
+            "Signed in as @" + login + " on " + p.githubHost + " (ready to exchange session token)."
         } else {
-            "OAuth token configured (click 'Test & Verify' to check subscription)."
+            "OAuth token configured on " + p.githubHost + " (click 'Test & Refresh' to check subscription)."
         }
     }
     return p

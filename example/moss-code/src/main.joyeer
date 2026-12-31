@@ -55,6 +55,8 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         showAddProviderMenu: false,
         providerPickerSearch: "",
         expandedProviderId: -1,
+        copilotAuthProviderId: -1,
+        copilotAuthGeneration: 0,
         providers: cfg.providers,
         activeProviderId: cfg.activeProviderId,
         nextProviderId: maxProviderId(providers: cfg.providers) + 1,
@@ -115,11 +117,40 @@ func buildAutoDiscoverOllamaCommand(state: borrowing AppState): UI.Command<AppAc
         let p = state.providers[i]
         if p.kind == .Ollama && !p.busy && !p.autoFetched {
             &cmds.append(element: commandEmit(action: .FetchOllamaModels(providerId: p.id)))
+        } else if p.kind == .GitHubCopilot && p.oauthToken.count > 0 && !p.busy && !p.copilotModelsFetched {
+            &cmds.append(element: commandEmit(action: .FetchCopilotModels(providerId: p.id)))
         }
         i += 1
     }
     if cmds.count == 0 { return commandNone() }
     return commandBatch(commands: cmds)
+}
+
+func cancelPendingCopilotAuthFlow(state: inout AppState): Void {
+    let pid = state.copilotAuthProviderId
+    &state.copilotAuthGeneration += 1
+    &state.copilotAuthProviderId = -1
+    if pid > 0 {
+        let idx = findProviderIndex(providers: state.providers, id: pid)
+        if idx >= 0 {
+            if state.providers[idx].oauthToken.count == 0 {
+                &state.providers = removeProviderById(providers: state.providers, id: pid)
+                if state.expandedProviderId == pid { &state.expandedProviderId = -1 }
+                if state.activeProviderId == pid {
+                    if state.providers.count > 0 {
+                        &state.activeProviderId = state.providers[0].id
+                    } else {
+                        &state.activeProviderId = 0
+                    }
+                }
+                updateActiveSessionLabels(state: &state)
+            } else {
+                &state.providers[idx].busy = false
+                &state.providers[idx].deviceUserCode = ""
+                &state.providers[idx].deviceVerificationUri = ""
+            }
+        }
+    }
 }
 
 func containsOllamaModel(models: borrowing [OllamaModelInfo], name: borrowing String): Bool {
@@ -192,12 +223,18 @@ func update(
             }
         },
         .CloseSettings => {
+            if state.copilotAuthProviderId > 0 {
+                cancelPendingCopilotAuthFlow(state: &state)
+            }
             &state.showSettings = false
             &state.showAddProviderMenu = false
             &state.providerPickerSearch = ""
             &state.settingsNotice = ""
         },
         .SelectSettingsTab(tab) => {
+            if tab != .ModelProviders && state.copilotAuthProviderId > 0 {
+                cancelPendingCopilotAuthFlow(state: &state)
+            }
             &state.settingsTab = tab
             &state.showAddProviderMenu = false
             &state.providerPickerSearch = ""
@@ -236,6 +273,10 @@ func update(
             if kind == .Ollama && state.autoDiscoverProviders {
                 return commandEmit(action: .FetchOllamaModels(providerId: newId))
             }
+            if kind == .GitHubCopilot && state.autoDiscoverProviders {
+                &state.copilotAuthProviderId = newId
+                return commandEmit(action: .StartCopilotDeviceFlow(providerId: newId))
+            }
         },
         .RemoveProvider(targetId) => {
             &state.providers = removeProviderById(providers: state.providers, id: targetId)
@@ -261,6 +302,11 @@ func update(
                     !state.providers[idx].busy && state.providers[idx].discoveredModels.count == 0 &&
                     state.autoDiscoverProviders {
                     return commandEmit(action: .FetchOllamaModels(providerId: targetId))
+                } else if idx >= 0 && state.providers[idx].kind == .GitHubCopilot &&
+                    state.providers[idx].oauthToken.count > 0 &&
+                    !state.providers[idx].busy && !state.providers[idx].copilotModelsFetched &&
+                    state.autoDiscoverProviders {
+                    return commandEmit(action: .FetchCopilotModels(providerId: targetId))
                 }
             }
         },
@@ -300,6 +346,31 @@ func update(
                 &state.providers[idx].oauthToken = trimAsciiSpaces(text: val)
                 &state.providers[idx].sessionToken = ""
                 &state.providers[idx].sessionEndpoint = ""
+                &state.providers[idx].sessionExpiresAt = 0
+                &state.providers[idx].copilotModelsFetched = false
+            }
+        },
+        .EditProviderHostChanged(val) => {
+            let idx = findProviderIndex(providers: state.providers, id: state.expandedProviderId)
+            if idx >= 0 {
+                &state.providers[idx].githubHost = trimAsciiSpaces(text: val)
+                &state.providers[idx].sessionToken = ""
+                &state.providers[idx].sessionEndpoint = ""
+                &state.providers[idx].sessionExpiresAt = 0
+                &state.providers[idx].copilotModelsFetched = false
+            }
+        },
+        .EditProviderClientIdChanged(val) => {
+            let idx = findProviderIndex(providers: state.providers, id: state.expandedProviderId)
+            if idx >= 0 {
+                &state.providers[idx].clientId = trimAsciiSpaces(text: val)
+            }
+        },
+        .ToggleProviderTokenVisibility(providerId: pid) => {
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx >= 0 {
+                let cur = state.providers[idx].showTokenPlaintext
+                &state.providers[idx].showTokenPlaintext = !cur
             }
         },
         .SelectProviderModel(providerId: pid, model: m) => {
@@ -358,11 +429,17 @@ func update(
                     let chosen = accounts[0]
                     &state.providers[idx].oauthToken = chosen.oauthToken
                     &state.providers[idx].sessionToken = ""
+                    &state.providers[idx].sessionEndpoint = ""
+                    &state.providers[idx].sessionExpiresAt = 0
+                    &state.providers[idx].copilotModelsFetched = false
                     if chosen.user.count > 0 {
                         &state.providers[idx].accountLogin = chosen.user
                         &state.providers[idx].statusText = "Detected local GitHub Copilot token for @" + chosen.user + "."
                     } else {
                         &state.providers[idx].statusText = "Detected local GitHub Copilot OAuth token."
+                    }
+                    if state.autoDiscoverProviders {
+                        return commandEmit(action: .FetchCopilotModels(providerId: pid))
                     }
                 } else {
                     &state.providers[idx].statusText = "No local Copilot token found in env or github-copilot config directory."
@@ -377,23 +454,49 @@ func update(
             } else {
                 defaultCopilotClientId
             }
+            let ghHost = normalizeGitHubHost(raw: state.providers[idx].githubHost)
+            &state.copilotAuthGeneration += 1
+            let gen = state.copilotAuthGeneration
+            &state.copilotAuthProviderId = pid
+            &state.providers[idx].githubHost = ghHost
             &state.providers[idx].busy = true
             &state.providers[idx].deviceUserCode = ""
             &state.providers[idx].deviceVerificationUri = ""
-            &state.providers[idx].statusText = "Requesting GitHub OAuth device code..."
+            &state.providers[idx].statusText = "Requesting device code from " + ghHost + "..."
             var rx: ChannelReceiver<AppAction?>
             var stream: StreamSender<AppAction>
             let taskId = openTaskStream(tasks: &tasks, capacity: 16, receiver: &rx, stream: &stream)
-            let job = CopilotDeviceFlowJob(providerId: pid, clientId: cid, stream: consume stream)
+            let job = CopilotDeviceFlowJob(
+                providerId: pid,
+                generation: gen,
+                githubHost: ghHost,
+                clientId: cid,
+                stream: consume stream)
             let handle = spawn(function: copilotDeviceFlowWorker, input: consume job)
             &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
         },
-        .CopilotDeviceCodeReady(providerId: pid, userCode: code, verificationUri: uri, status: status) => {
+        .CancelCopilotDeviceFlow => {
+            cancelPendingCopilotAuthFlow(state: &state)
+        },
+        .CopilotDeviceCodeReady(providerId: pid, generation: gen, userCode: code, verificationUri: uri, status: status) => {
+            if gen != state.copilotAuthGeneration { return commandNone() }
             let idx = findProviderIndex(providers: state.providers, id: pid)
             if idx >= 0 {
                 &state.providers[idx].deviceUserCode = code
                 &state.providers[idx].deviceVerificationUri = uri
                 &state.providers[idx].statusText = status
+                if state.autoDiscoverProviders {
+                    let _c = UI.clipboardWrite(text: code)
+                    &state.settingsNotice = "Copied code '" + code + "' and opening " + uri + " in your browser..."
+                    if isSafeBrowserUrl(url: uri) {
+                        var rx: ChannelReceiver<AppAction>
+                        var reply: TaskReply<AppAction>
+                        let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+                        let job = OpenUrlJob(url: uri, reply: consume reply)
+                        let handle = spawn(function: openUrlWorker, input: consume job)
+                        &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+                    }
+                }
             }
         },
         .CopyCopilotDeviceCode(providerId: pid) => {
@@ -404,35 +507,160 @@ func update(
                 &state.settingsNotice = "Copied GitHub device code '" + code + "' to clipboard."
             }
         },
-        .CopilotAuthComplete(providerId: pid, ok: ok, oauthToken: tok, accountLogin: login, status: status) => {
+        .OpenCopilotVerificationUrl(providerId: pid) => {
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx >= 0 {
+                let uri = state.providers[idx].deviceVerificationUri
+                if isSafeBrowserUrl(url: uri) {
+                    var rx: ChannelReceiver<AppAction>
+                    var reply: TaskReply<AppAction>
+                    let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+                    let job = OpenUrlJob(url: uri, reply: consume reply)
+                    let handle = spawn(function: openUrlWorker, input: consume job)
+                    &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+                } else {
+                    &state.settingsNotice = "Invalid verification URL: " + uri
+                }
+            }
+        },
+        .BrowserLaunchResult(ok: _, message: msg) => {
+            &state.settingsNotice = msg
+        },
+        .SignOutCopilot(providerId: pid) => {
             let idx = findProviderIndex(providers: state.providers, id: pid)
             if idx >= 0 {
                 &state.providers[idx].busy = false
+                &state.providers[idx].oauthToken = ""
+                &state.providers[idx].accountLogin = ""
+                &state.providers[idx].sessionToken = ""
+                &state.providers[idx].sessionEndpoint = ""
+                &state.providers[idx].sessionExpiresAt = 0
+                &state.providers[idx].deviceUserCode = ""
+                &state.providers[idx].deviceVerificationUri = ""
+                &state.providers[idx].copilotModels = []
+                &state.providers[idx].copilotModelsFetched = false
+                &state.providers[idx].showTokenPlaintext = false
+                &state.providers[idx].statusText = "Signed out of GitHub Copilot. Click 'Sign in with GitHub' to reconnect."
+                if state.autoDiscoverProviders {
+                    let cfg = makePersistedConfig(state: state)
+                    let _saved = savePersistedConfig(cfg: cfg)
+                }
+                &state.settingsNotice = "Signed out of GitHub Copilot."
+            }
+        },
+        .CopilotAuthComplete(providerId: pid, generation: gen, ok: ok, oauthToken: tok, accountLogin: login, status: status) => {
+            if gen != state.copilotAuthGeneration { return commandNone() }
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx >= 0 {
+                &state.providers[idx].busy = false
+                &state.providers[idx].deviceUserCode = ""
+                &state.providers[idx].deviceVerificationUri = ""
                 &state.providers[idx].statusText = status
                 if ok {
+                    &state.copilotAuthProviderId = -1
+                    &state.expandedProviderId = pid
                     &state.providers[idx].oauthToken = tok
-                    &state.providers[idx].deviceUserCode = ""
                     &state.providers[idx].sessionToken = ""
+                    &state.providers[idx].sessionEndpoint = ""
+                    &state.providers[idx].sessionExpiresAt = 0
+                    &state.providers[idx].copilotModelsFetched = false
                     if login.count > 0 {
                         &state.providers[idx].accountLogin = login
                     }
                     &state.activeProviderId = pid
                     updateActiveSessionLabels(state: &state)
+                    if state.autoDiscoverProviders {
+                        let cfg = makePersistedConfig(state: state)
+                        match savePersistedConfig(cfg: cfg) {
+                            .Ok(path) => { &state.settingsNotice = "Signed in and saved credentials to " + path },
+                            .Err(err) => { &state.settingsNotice = err },
+                        }
+                        return commandEmit(action: .FetchCopilotModels(providerId: pid))
+                    }
                 }
             }
         },
         .TestCopilotConnection(providerId: pid) => {
             let idx = findProviderIndex(providers: state.providers, id: pid)
             if idx < 0 || state.providers[idx].busy { return commandNone() }
-            let tok = state.providers[idx].oauthToken
+            let p = state.providers[idx]
             &state.providers[idx].busy = true
-            &state.providers[idx].statusText = "Verifying GitHub account & Copilot session token..."
+            &state.providers[idx].statusText = "Verifying GitHub Copilot subscription & loading models..."
             var rx: ChannelReceiver<AppAction>
             var reply: TaskReply<AppAction>
             let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
-            let job = CopilotTestJob(providerId: pid, oauthToken: tok, reply: consume reply)
-            let handle = spawn(function: testCopilotWorker, input: consume job)
+            let job = CopilotModelsJob(
+                providerId: pid,
+                githubHost: normalizeGitHubHost(raw: p.githubHost),
+                oauthToken: p.oauthToken,
+                cachedSessionToken: p.sessionToken,
+                cachedEndpoint: p.sessionEndpoint,
+                cachedExpiresAt: p.sessionExpiresAt,
+                forceRefresh: true,
+                reply: consume reply)
+            let handle = spawn(function: fetchCopilotModelsWorker, input: consume job)
             &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .FetchCopilotModels(providerId: pid) => {
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx < 0 || state.providers[idx].busy { return commandNone() }
+            let p = state.providers[idx]
+            if p.oauthToken.count == 0 {
+                &state.providers[idx].statusText = "Sign in with GitHub or paste an OAuth token first."
+                return commandNone()
+            }
+            &state.providers[idx].busy = true
+            &state.providers[idx].statusText = "Loading available GitHub Copilot models..."
+            var rx: ChannelReceiver<AppAction>
+            var reply: TaskReply<AppAction>
+            let taskId = openTaskReply(tasks: &tasks, receiver: &rx, reply: &reply)
+            let job = CopilotModelsJob(
+                providerId: pid,
+                githubHost: normalizeGitHubHost(raw: p.githubHost),
+                oauthToken: p.oauthToken,
+                cachedSessionToken: p.sessionToken,
+                cachedEndpoint: p.sessionEndpoint,
+                cachedExpiresAt: p.sessionExpiresAt,
+                forceRefresh: false,
+                reply: consume reply)
+            let handle = spawn(function: fetchCopilotModelsWorker, input: consume job)
+            &tasks.track(taskId: taskId, receiver: consume rx, handle: consume handle)
+        },
+        .CopilotModelsFetched(
+            providerId: pid,
+            ok: ok,
+            models: models,
+            sessionToken: st,
+            endpoint: ep,
+            expiresAt: exp,
+            accountLogin: login,
+            status: status) => {
+            let idx = findProviderIndex(providers: state.providers, id: pid)
+            if idx >= 0 {
+                &state.providers[idx].busy = false
+                &state.providers[idx].copilotModelsFetched = true
+                &state.providers[idx].statusText = status
+                if login.count > 0 {
+                    &state.providers[idx].accountLogin = login
+                }
+                if ok {
+                    &state.providers[idx].sessionToken = st
+                    &state.providers[idx].sessionEndpoint = ep
+                    &state.providers[idx].sessionExpiresAt = exp
+                    if models.count > 0 {
+                        &state.providers[idx].copilotModels = models
+                        let curModel = state.providers[idx].model
+                        if curModel.count == 0 || !containsCopilotModelId(models: models, id: curModel) {
+                            if containsCopilotModelId(models: models, id: defaultCopilotModel) {
+                                &state.providers[idx].model = defaultCopilotModel
+                            } else {
+                                &state.providers[idx].model = models[0].id
+                            }
+                            updateActiveSessionLabels(state: &state)
+                        }
+                    }
+                }
+            }
         },
         .CopilotSessionReady(
             providerId: pid,
@@ -727,18 +955,22 @@ func update(
             var activeProvId = 0
             var activeKind: ProviderKind = .Demo
             var activeOllamaUrl = defaultOllamaUrl
+            var activeCopilotHost = defaultGitHubHost
             var activeCopilotTok = ""
             var activeCopilotSess = ""
             var activeCopilotEp = ""
+            var activeCopilotExp = 0
             let pIdx = activeProviderIndex(state: state)
             if pIdx >= 0 {
                 let p = state.providers[pIdx]
                 activeProvId = p.id
                 activeKind = p.kind
                 activeOllamaUrl = p.baseUrl
+                activeCopilotHost = normalizeGitHubHost(raw: p.githubHost)
                 activeCopilotTok = p.oauthToken
                 activeCopilotSess = p.sessionToken
                 activeCopilotEp = p.sessionEndpoint
+                activeCopilotExp = p.sessionExpiresAt
             }
 
             var rx: ChannelReceiver<AppAction?>
@@ -751,9 +983,11 @@ func update(
                 provider: activeKind,
                 model: activeModelName(state: state),
                 ollamaBaseUrl: activeOllamaUrl,
+                copilotGitHubHost: activeCopilotHost,
                 copilotOAuthToken: activeCopilotTok,
                 copilotSessionToken: activeCopilotSess,
                 copilotEndpoint: activeCopilotEp,
+                copilotSessionExpiresAt: activeCopilotExp,
                 attachActiveContext: state.attachActiveContext,
                 targetPath: state.workspace.targetPath,
                 selectedEntry: state.workspace.selectedEntry,
@@ -1582,6 +1816,7 @@ func testConfigAndEndpoints(): Bool {
     var p1 = makeDefaultProvider(id: 1, kind: .Ollama)
     p1.model = "qwen2.5-coder:14b"
     var p2 = makeDefaultProvider(id: 2, kind: .GitHubCopilot)
+    p2.githubHost = "ghe.example.com"
     p2.oauthToken = "ghu_testtoken"
     p2.accountLogin = "joyeer"
     p2.model = "claude-sonnet-4"
@@ -1599,9 +1834,58 @@ func testConfigAndEndpoints(): Bool {
         roundtrip.providers[0].model != "qwen2.5-coder:14b" ||
         roundtrip.providers[1].model != "claude-sonnet-4" ||
         roundtrip.providers[1].accountLogin != "joyeer" ||
+        roundtrip.providers[1].githubHost != "ghe.example.com" ||
         roundtrip.mcpPort != 9876 || !roundtrip.mcpReadOnly {
         print(value: "FAIL: Multi-provider Config JSON roundtrip mismatch")
         return false
+    }
+
+    // Verify GitHub host normalization, API routing, URL safety, token masking, and session expiry helpers.
+    if normalizeGitHubHost(raw: " https://github.com/ ") != "github.com" ||
+        normalizeGitHubHost(raw: "https://ghe.example.com/login/device") != "ghe.example.com" {
+        print(value: "FAIL: normalizeGitHubHost mismatch")
+        return false
+    }
+    let ghApi = githubApiEndpoint(githubHost: "github.com")
+    let gheApi = githubApiEndpoint(githubHost: "ghe.example.com")
+    if ghApi.host != "api.github.com" || ghApi.basePath != "" ||
+        gheApi.host != "ghe.example.com" || gheApi.basePath != "/api/v3" {
+        print(value: "FAIL: githubApiEndpoint mismatch")
+        return false
+    }
+    if !isSafeBrowserUrl(url: "https://github.com/login/device") ||
+        isSafeBrowserUrl(url: "http://github.com/login/device") ||
+        isSafeBrowserUrl(url: "https://github.com/login/device&calc.exe") ||
+        isSafeBrowserUrl(url: "https://github.com/login/device;rm") {
+        print(value: "FAIL: isSafeBrowserUrl validation mismatch")
+        return false
+    }
+    if maskSecretToken(token: "ghu_1234567890abcd") != "ghu_••••••••abcd" ||
+        maskSecretToken(token: "short") != "••••••••" {
+        print(value: "FAIL: maskSecretToken mismatch")
+        return false
+    }
+    if !isCopilotSessionExpired(sessionToken: "", endpoint: "https://api.githubcopilot.com", expiresAt: 2000, nowSec: 1000) ||
+        !isCopilotSessionExpired(sessionToken: "tok", endpoint: "https://api.githubcopilot.com", expiresAt: 1050, nowSec: 1000) ||
+        isCopilotSessionExpired(sessionToken: "tok", endpoint: "https://api.githubcopilot.com", expiresAt: 1200, nowSec: 1000) {
+        print(value: "FAIL: isCopilotSessionExpired mismatch")
+        return false
+    }
+
+    // Verify Copilot /models JSON parsing filters embeddings and picker-disabled models.
+    let copilotModelsJson = "{\"data\":[{\"id\":\"gpt-4o\",\"name\":\"GPT-4o\",\"vendor\":\"OpenAI\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"family\":\"gpt-4o\"}},{\"id\":\"claude-sonnet-4\",\"name\":\"Claude Sonnet 4\",\"vendor\":\"Anthropic\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\",\"family\":\"claude-sonnet-4\"}},{\"id\":\"text-embedding-3-small\",\"name\":\"Embedding\",\"vendor\":\"OpenAI\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"embeddings\"}},{\"id\":\"internal-hidden\",\"name\":\"Hidden\",\"vendor\":\"OpenAI\",\"model_picker_enabled\":false,\"capabilities\":{\"type\":\"chat\"}}]}"
+    match parseCopilotModelsJson(body: copilotModelsJson) {
+        .Ok(parsed) => {
+            if parsed.count != 2 || parsed[0].id != "gpt-4o" || parsed[0].vendor != "OpenAI" ||
+                parsed[1].id != "claude-sonnet-4" || parsed[1].vendor != "Anthropic" {
+                print(value: "FAIL: Copilot /models JSON parsing mismatch")
+                return false
+            }
+        },
+        .Err(err) => {
+            print(value: "FAIL: Copilot /models parse error: " + err)
+            return false
+        },
     }
 
     // Verify legacy single-provider config.json migration still succeeds.
@@ -1895,11 +2179,136 @@ func testSlashCommandsAndComposer(): Bool {
     return true
 }
 
+func testCopilotDeviceFlowStateTransitions(): Bool {
+    var state = initialAppState(overrideTarget: defaultSampleTargetPath())
+    state.autoDiscoverProviders = false
+    var win: Window
+    match openWindow(options: WindowOptions(
+        title: "Moss Code Copilot Test",
+        logicalWidth: 800,
+        logicalHeight: 600,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { win = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not open window for Copilot Device Flow test")
+            return false
+        },
+    }
+    var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
+
+    let _c0 = update(state: &state, action: .AddProvider(.GitHubCopilot), tasks: &tasks)
+    let pid = state.expandedProviderId
+    let idx = findProviderIndex(providers: state.providers, id: pid)
+    if idx < 0 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: AddProvider(.GitHubCopilot) did not create provider")
+        return false
+    }
+
+    // Enter Device Flow auth screen and verify Cancel removes the unsigned provider & ignores stale generation.
+    state.copilotAuthProviderId = pid
+    state.copilotAuthGeneration = 1
+    let _c1 = update(
+        state: &state,
+        action: .CopilotDeviceCodeReady(
+            providerId: pid,
+            generation: 1,
+            userCode: "RWLK-SPDF",
+            verificationUri: "https://github.com/login/device",
+            status: "Code copied to clipboard. Waiting for authorization in your browser..."),
+        tasks: &tasks)
+    if state.providers[idx].deviceUserCode != "RWLK-SPDF" ||
+        state.providers[idx].deviceVerificationUri != "https://github.com/login/device" ||
+        formatSpacedDeviceCode(code: "RWLK-SPDF") != "R W L K - S P D F" {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: CopilotDeviceCodeReady state mismatch")
+        return false
+    }
+
+    let _cCancel = update(state: &state, action: .CancelCopilotDeviceFlow, tasks: &tasks)
+    if state.copilotAuthProviderId != -1 || findProviderIndex(providers: state.providers, id: pid) >= 0 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: CancelCopilotDeviceFlow did not cancel and remove unsigned provider")
+        return false
+    }
+
+    // Add again and complete full Device Flow -> Models -> Sign Out.
+    let _cAdd2 = update(state: &state, action: .AddProvider(.GitHubCopilot), tasks: &tasks)
+    let pid2 = state.expandedProviderId
+    let idx2 = findProviderIndex(providers: state.providers, id: pid2)
+    state.copilotAuthProviderId = pid2
+    let gen2 = state.copilotAuthGeneration
+
+    let _c2 = update(
+        state: &state,
+        action: .CopilotAuthComplete(
+            providerId: pid2,
+            generation: gen2,
+            ok: true,
+            oauthToken: "gho_deviceflowtesttoken",
+            accountLogin: "octocat",
+            status: "Signed in as @octocat"),
+        tasks: &tasks)
+    if state.copilotAuthProviderId != -1 ||
+        state.providers[idx2].oauthToken != "gho_deviceflowtesttoken" ||
+        state.providers[idx2].accountLogin != "octocat" ||
+        state.providers[idx2].deviceUserCode.count != 0 ||
+        state.activeProviderId != pid2 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: CopilotAuthComplete state mismatch")
+        return false
+    }
+
+    let _c3 = update(
+        state: &state,
+        action: .CopilotModelsFetched(
+            providerId: pid2,
+            ok: true,
+            models: [
+                CopilotModelInfo(id: "claude-sonnet-4", name: "Claude Sonnet 4", vendor: "Anthropic", family: "claude-sonnet-4"),
+                CopilotModelInfo(id: "gpt-4o", name: "GPT-4o", vendor: "OpenAI", family: "gpt-4o"),
+            ],
+            sessionToken: "tid=sess123",
+            endpoint: "https://api.individual.githubcopilot.com",
+            expiresAt: 1999999999,
+            accountLogin: "octocat",
+            status: "Loaded 2 models"),
+        tasks: &tasks)
+    if state.providers[idx2].copilotModels.count != 2 ||
+        state.providers[idx2].sessionToken != "tid=sess123" ||
+        state.providers[idx2].sessionExpiresAt != 1999999999 ||
+        !state.providers[idx2].copilotModelsFetched {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: CopilotModelsFetched state mismatch")
+        return false
+    }
+
+    let _c5 = update(state: &state, action: .SignOutCopilot(providerId: pid2), tasks: &tasks)
+    consume tasks.shutdown()
+    consume win.close()
+    if state.providers[idx2].oauthToken.count != 0 ||
+        state.providers[idx2].sessionToken.count != 0 ||
+        state.providers[idx2].accountLogin.count != 0 ||
+        state.providers[idx2].copilotModels.count != 0 {
+        print(value: "FAIL: SignOutCopilot did not clear credentials and models")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     if !testConfigAndEndpoints() { return 1 }
     if !testInProcessMossAndMcp() { return 1 }
     if !testSettingsSplitDialog() { return 1 }
     if !testSlashCommandsAndComposer() { return 1 }
+    if !testCopilotDeviceFlowStateTransitions() { return 1 }
 
     var state = initialAppState(overrideTarget: defaultSampleTargetPath())
     state.autoDiscoverProviders = false
