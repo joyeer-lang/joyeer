@@ -1159,6 +1159,22 @@ int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
     }
 }
 
+int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
+    if (url_len <= 0 || !url_utf8) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    @autoreleasepool {
+        NSString* str = [[[NSString alloc] initWithBytes:url_utf8 length:(NSUInteger)url_len
+                                                encoding:NSUTF8StringEncoding] autorelease];
+        if (!str) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        NSURL* url = [NSURL URLWithString:str];
+        if (!url) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        NSString* scheme = url.scheme.lowercaseString;
+        if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {
+            return JOYEER_UI_ERR_INVALID_ARGUMENT;
+        }
+        return [[NSWorkspace sharedWorkspace] openURL:url] ? JOYEER_UI_OK : JOYEER_UI_ERR_PLATFORM;
+    }
+}
+
 int32_t joyeer_ui_atlas_create(
     int64_t window, uint32_t atlas_id,
     uint32_t width, uint32_t height, uint32_t format) {

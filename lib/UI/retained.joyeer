@@ -2,6 +2,7 @@
 // reverse-paint-order clipped hit testing, 120fps hover transitions, and painting (docs/impl/ui.md §6.3).
 
 public struct EphemeralState {
+    public var scrollOffsetX: Float
     public var scrollOffsetY: Float
     public var hoverProgress: Float
     public var focused: Bool
@@ -13,6 +14,7 @@ public struct EphemeralState {
 
 public func defaultEphemeralState(): EphemeralState {
     return EphemeralState(
+        scrollOffsetX: 0.0,
         scrollOffsetY: 0.0,
         hoverProgress: 0.0,
         focused: false,
@@ -42,6 +44,7 @@ public struct RetainedNode {
     public let isCheckbox: Bool
     public let isChecked: Bool
     public let isScrollView: Bool
+    public let showScrollArrows: Bool
     public let isResizeHandle: Bool
     public let resizeFromEnd: Bool
     public let isModal: Bool
@@ -54,7 +57,9 @@ public struct RetainedNode {
     public let dragHandlerIndex: Int
     public let activeColor: Color
     public var wrappedLines: [WrappedLine]
+    public var scrollOffsetX: Float
     public var scrollOffsetY: Float
+    public var contentWidth: Float
     public var contentHeight: Float
     public var hoverProgress: Float
     public var hovered: Bool
@@ -160,11 +165,17 @@ func reconcileElement<A: Copyable>(
     // rather than inflating its parent's base size with its unclipped scrollable content height.
     let isScrollElem = match element.kind {
         .ScrollView => true,
+        .HorizontalScrollView(showArrows: _) => true,
         _ => false,
+    }
+    let scrollMainAuto = if resolved.flex.direction == .Row {
+        isAutoLength(len: resolved.flex.width)
+    } else {
+        isAutoLength(len: resolved.flex.height)
     }
     if isScrollElem && resolved.flex.flexGrow > 0.0 &&
         isAutoLength(len: resolved.flex.flexBasis) &&
-        isAutoLength(len: resolved.flex.height) {
+        scrollMainAuto {
         resolved.flex = FlexStyle(
             direction: resolved.flex.direction,
             position: resolved.flex.position,
@@ -224,6 +235,7 @@ func reconcileElement<A: Copyable>(
     var isCheckbox = false
     var isChecked = false
     var isScrollView = false
+    var showScrollArrows = false
     var isResizeHandle = false
     var resizeFromEnd = false
     var isModal = false
@@ -300,6 +312,10 @@ func reconcileElement<A: Copyable>(
         .ScrollView => {
             isScrollView = true
         },
+        .HorizontalScrollView(showArrows: sa) => {
+            isScrollView = true
+            showScrollArrows = sa
+        },
         .ResizeHandle(onDrag: dragOpt, onReset: resetOpt, activeColor: ac, fromEnd: fe) => {
             isResizeHandle = true
             resizeFromEnd = fe
@@ -360,6 +376,7 @@ func reconcileElement<A: Copyable>(
     var clampedAnchor = preserved.selectionAnchor
     if clampedAnchor > text.count { clampedAnchor = text.count }
     let nextEph = EphemeralState(
+        scrollOffsetX: preserved.scrollOffsetX,
         scrollOffsetY: preserved.scrollOffsetY,
         hoverProgress: preserved.hoverProgress,
         focused: preserved.focused,
@@ -367,7 +384,7 @@ func reconcileElement<A: Copyable>(
         selectionAnchor: clampedAnchor,
         imePreedit: preserved.imePreedit,
         imePreeditCursor: preserved.imePreeditCursor)
-    if nextEph.scrollOffsetY != 0.0 || nextEph.hoverProgress != 0.0 || nextEph.focused ||
+    if nextEph.scrollOffsetX != 0.0 || nextEph.scrollOffsetY != 0.0 || nextEph.hoverProgress != 0.0 || nextEph.focused ||
         nextEph.caretByte != 0 || nextEph.selectionAnchor >= 0 || nextEph.imePreedit.count > 0 {
         &nextEphemeral[identity] = nextEph
     }
@@ -393,6 +410,7 @@ func reconcileElement<A: Copyable>(
         isCheckbox: isCheckbox,
         isChecked: isChecked,
         isScrollView: isScrollView,
+        showScrollArrows: showScrollArrows,
         isResizeHandle: isResizeHandle,
         resizeFromEnd: resizeFromEnd,
         isModal: isModal,
@@ -405,7 +423,9 @@ func reconcileElement<A: Copyable>(
         dragHandlerIndex: dragIdx,
         activeColor: activeColor,
         wrappedLines: [],
+        scrollOffsetX: nextEph.scrollOffsetX,
         scrollOffsetY: nextEph.scrollOffsetY,
+        contentWidth: 0.0,
         contentHeight: 0.0,
         hoverProgress: nextEph.hoverProgress,
         hovered: false,
@@ -468,11 +488,13 @@ public func reconcileFull<A: Copyable>(
     var previous: [String: EphemeralState] = [:]
     var i = 0
     while i < tree.nodes.count {
-        if tree.nodes[i].scrollOffsetY != 0.0 || tree.nodes[i].hoverProgress != 0.0 ||
+        if tree.nodes[i].scrollOffsetX != 0.0 || tree.nodes[i].scrollOffsetY != 0.0 ||
+            tree.nodes[i].hoverProgress != 0.0 ||
             tree.nodes[i].focused || tree.nodes[i].caretByte != 0 ||
             tree.nodes[i].selectionAnchor >= 0 || tree.nodes[i].imePreedit.count > 0 {
             let n = tree.nodes[i]
             &previous[n.identity] = EphemeralState(
+                scrollOffsetX: n.scrollOffsetX,
                 scrollOffsetY: n.scrollOffsetY,
                 hoverProgress: n.hoverProgress,
                 focused: n.focused,
@@ -790,6 +812,7 @@ func updatePaintGeometryNode(
     nodeIdx: Int,
     offsetX: Float,
     offsetY: Float,
+    scrollOffsetX: Float,
     scrollOffsetY: Float,
     clipRect: Rect,
     allowPopoverRoot: Bool): Void {
@@ -798,7 +821,7 @@ func updatePaintGeometryNode(
     }
     let raw = tree.layoutTree.layoutOf(node: tree.nodes[nodeIdx].layoutId).toRect()
     let shifted = Rect(
-        x: raw.x + offsetX,
+        x: raw.x + offsetX - scrollOffsetX,
         y: raw.y + offsetY - scrollOffsetY,
         width: raw.width,
         height: raw.height)
@@ -806,28 +829,52 @@ func updatePaintGeometryNode(
     &tree.nodes[nodeIdx].clipRect = clipRect
 
     var childClip = clipRect
+    var childScrollX = scrollOffsetX
     var childScrollY = scrollOffsetY
     if tree.nodes[nodeIdx].isScrollView {
-        // Compute total content height from children before clamping scroll offset.
-        var maxBottom: Float = raw.y + tree.nodes[nodeIdx].style.flex.padding.top
-        var c = tree.nodes[nodeIdx].firstChild
-        while c >= 0 {
-            if !tree.nodes[c].isPopover {
-                let cr = tree.layoutTree.layoutOf(node: tree.nodes[c].layoutId)
-                let cb = cr.y + cr.height + tree.nodes[c].style.flex.margin.bottom
-                if cb > maxBottom { maxBottom = cb }
+        if tree.nodes[nodeIdx].style.flex.direction == .Row {
+            // Compute total horizontal content width from children before clamping scrollOffsetX.
+            var maxRight: Float = raw.x + tree.nodes[nodeIdx].style.flex.padding.left
+            var c = tree.nodes[nodeIdx].firstChild
+            while c >= 0 {
+                if !tree.nodes[c].isPopover {
+                    let cr = tree.layoutTree.layoutOf(node: tree.nodes[c].layoutId)
+                    let cx = cr.x + cr.width + tree.nodes[c].style.flex.margin.right
+                    if cx > maxRight { maxRight = cx }
+                }
+                c = tree.nodes[c].nextSibling
             }
-            c = tree.nodes[c].nextSibling
+            let contentW = (maxRight - raw.x) + tree.nodes[nodeIdx].style.flex.padding.right
+            &tree.nodes[nodeIdx].contentWidth = contentW
+            let maxScrollX = maxFloat(a: 0.0, b: contentW - raw.width)
+            var offsetXScroll = tree.nodes[nodeIdx].scrollOffsetX
+            if offsetXScroll < 0.0 { offsetXScroll = 0.0 }
+            if offsetXScroll > maxScrollX { offsetXScroll = maxScrollX }
+            &tree.nodes[nodeIdx].scrollOffsetX = offsetXScroll
+            childScrollX = scrollOffsetX + offsetXScroll
+            childClip = intersectClipRect(a: clipRect, b: shifted)
+        } else {
+            // Compute total content height from children before clamping scroll offset.
+            var maxBottom: Float = raw.y + tree.nodes[nodeIdx].style.flex.padding.top
+            var c = tree.nodes[nodeIdx].firstChild
+            while c >= 0 {
+                if !tree.nodes[c].isPopover {
+                    let cr = tree.layoutTree.layoutOf(node: tree.nodes[c].layoutId)
+                    let cb = cr.y + cr.height + tree.nodes[c].style.flex.margin.bottom
+                    if cb > maxBottom { maxBottom = cb }
+                }
+                c = tree.nodes[c].nextSibling
+            }
+            let contentH = (maxBottom - raw.y) + tree.nodes[nodeIdx].style.flex.padding.bottom
+            &tree.nodes[nodeIdx].contentHeight = contentH
+            let maxScroll = maxFloat(a: 0.0, b: contentH - raw.height)
+            var offset = tree.nodes[nodeIdx].scrollOffsetY
+            if offset < 0.0 { offset = 0.0 }
+            if offset > maxScroll { offset = maxScroll }
+            &tree.nodes[nodeIdx].scrollOffsetY = offset
+            childScrollY = scrollOffsetY + offset
+            childClip = intersectClipRect(a: clipRect, b: shifted)
         }
-        let contentH = (maxBottom - raw.y) + tree.nodes[nodeIdx].style.flex.padding.bottom
-        &tree.nodes[nodeIdx].contentHeight = contentH
-        let maxScroll = maxFloat(a: 0.0, b: contentH - raw.height)
-        var offset = tree.nodes[nodeIdx].scrollOffsetY
-        if offset < 0.0 { offset = 0.0 }
-        if offset > maxScroll { offset = maxScroll }
-        &tree.nodes[nodeIdx].scrollOffsetY = offset
-        childScrollY = scrollOffsetY + offset
-        childClip = intersectClipRect(a: clipRect, b: shifted)
     }
 
     var child = tree.nodes[nodeIdx].firstChild
@@ -837,6 +884,7 @@ func updatePaintGeometryNode(
             nodeIdx: child,
             offsetX: offsetX,
             offsetY: offsetY,
+            scrollOffsetX: childScrollX,
             scrollOffsetY: childScrollY,
             clipRect: childClip,
             allowPopoverRoot: false)
@@ -912,6 +960,7 @@ func positionPopovers(tree: inout RetainedTree): Void {
                 nodeIdx: i,
                 offsetX: tx - raw.x,
                 offsetY: ty - raw.y,
+                scrollOffsetX: 0.0,
                 scrollOffsetY: 0.0,
                 clipRect: unclippedRect(),
                 allowPopoverRoot: true)
@@ -932,6 +981,7 @@ func updatePaintGeometry(
         nodeIdx: nodeIdx,
         offsetX: offsetX,
         offsetY: offsetY,
+        scrollOffsetX: 0.0,
         scrollOffsetY: scrollOffsetY,
         clipRect: clipRect,
         allowPopoverRoot: false)
@@ -1287,8 +1337,22 @@ public func updateHover(tree: inout RetainedTree, x: Float, y: Float): Bool {
     return true
 }
 
-// Applies a direct logical pixel vertical scroll delta to a specific ScrollView node index.
-// Positive `deltaPx` scrolls content upward (increasing `scrollOffsetY`).
+func horizontalScrollArrowRectLeft(rect: Rect): Rect {
+    let btnW: Float = 22.0
+    let btnH: Float = minFloat(a: 24.0, b: maxFloat(a: 16.0, b: rect.height - 6.0))
+    let y = rect.y + (rect.height - btnH) * 0.5
+    return Rect(x: rect.x, y: y, width: btnW, height: btnH)
+}
+
+func horizontalScrollArrowRectRight(rect: Rect): Rect {
+    let btnW: Float = 22.0
+    let btnH: Float = minFloat(a: 24.0, b: maxFloat(a: 16.0, b: rect.height - 6.0))
+    let y = rect.y + (rect.height - btnH) * 0.5
+    return Rect(x: rect.x + rect.width - btnW, y: y, width: btnW, height: btnH)
+}
+
+// Applies a direct logical pixel scroll delta to a specific ScrollView node index
+// (along X for Row ScrollViews and along Y for Column ScrollViews).
 public func scrollNodeByPx(
     tree: inout RetainedTree,
     scrollIdx: Int,
@@ -1296,17 +1360,31 @@ public func scrollNodeByPx(
     safeArea: Edges = zeroEdges()): Bool {
     if scrollIdx < 0 || scrollIdx >= tree.nodes.count { return false }
     if !tree.nodes[scrollIdx].isScrollView { return false }
-    let viewportH = tree.nodes[scrollIdx].paintRect.height
-    let maxScroll = maxFloat(a: 0.0, b: tree.nodes[scrollIdx].contentHeight - viewportH)
-    let prev = tree.nodes[scrollIdx].scrollOffsetY
-    var next = prev + deltaPx
-    if next < 0.0 { next = 0.0 }
-    if next > maxScroll { next = maxScroll }
-    let diff = next - prev
-    if diff > -0.01 && diff < 0.01 {
-        return false
+    if tree.nodes[scrollIdx].style.flex.direction == .Row {
+        let viewportW = tree.nodes[scrollIdx].paintRect.width
+        let maxScrollX = maxFloat(a: 0.0, b: tree.nodes[scrollIdx].contentWidth - viewportW)
+        let prevX = tree.nodes[scrollIdx].scrollOffsetX
+        var nextX = prevX + deltaPx
+        if nextX < 0.0 { nextX = 0.0 }
+        if nextX > maxScrollX { nextX = maxScrollX }
+        let diffX = nextX - prevX
+        if diffX > -0.01 && diffX < 0.01 {
+            return false
+        }
+        &tree.nodes[scrollIdx].scrollOffsetX = nextX
+    } else {
+        let viewportH = tree.nodes[scrollIdx].paintRect.height
+        let maxScroll = maxFloat(a: 0.0, b: tree.nodes[scrollIdx].contentHeight - viewportH)
+        let prev = tree.nodes[scrollIdx].scrollOffsetY
+        var next = prev + deltaPx
+        if next < 0.0 { next = 0.0 }
+        if next > maxScroll { next = maxScroll }
+        let diff = next - prev
+        if diff > -0.01 && diff < 0.01 {
+            return false
+        }
+        &tree.nodes[scrollIdx].scrollOffsetY = next
     }
-    &tree.nodes[scrollIdx].scrollOffsetY = next
     syncNodeEphemeral(tree: &tree, nodeIdx: scrollIdx)
     let rootIdx = tree.rootIdx
     updatePaintGeometry(
@@ -1317,6 +1395,39 @@ public func scrollNodeByPx(
         scrollOffsetY: 0.0,
         clipRect: unclippedRect())
     return true
+}
+
+// Handles clicks on visible `<` / `>` overflow arrow buttons rendered by HorizontalScrollView.
+// Returns true if an arrow button consumed the click.
+public func handleScrollArrowClick(
+    tree: inout RetainedTree,
+    x: Float,
+    y: Float,
+    stepPx: Float = 110.0,
+    safeArea: Edges = zeroEdges()): Bool {
+    if tree.topmostPopoverNode >= 0 { return false }
+    let modalRoot = tree.topmostModalNode
+    var i = tree.nodes.count - 1
+    while i >= 0 {
+        let n = tree.nodes[i]
+        if n.isScrollView && n.showScrollArrows && n.style.flex.direction == .Row &&
+            (modalRoot < 0 || isDescendantOrSelf(tree: tree, nodeIdx: i, ancestorIdx: modalRoot)) {
+            let rect = n.paintRect
+            if n.contentWidth > rect.width + 1.0 && rect.width > 48.0 && pointInClip(clip: n.clipRect, x: x, y: y) {
+                let maxScrollX = n.contentWidth - rect.width
+                if n.scrollOffsetX > 0.5 && horizontalScrollArrowRectLeft(rect: rect).contains(px: x, py: y) {
+                    let _s = scrollNodeByPx(tree: &tree, scrollIdx: i, deltaPx: 0.0 - stepPx, safeArea: safeArea)
+                    return true
+                }
+                if n.scrollOffsetX < maxScrollX - 0.5 && horizontalScrollArrowRectRight(rect: rect).contains(px: x, py: y) {
+                    let _s = scrollNodeByPx(tree: &tree, scrollIdx: i, deltaPx: stepPx, safeArea: safeArea)
+                    return true
+                }
+            }
+        }
+        i -= 1
+    }
+    return false
 }
 
 // Applies a vertical mouse-wheel delta to the innermost ScrollView under `(x, y)`.
@@ -1549,6 +1660,7 @@ public func syncNodeEphemeral(tree: inout RetainedTree, nodeIdx: Int): Void {
     if nodeIdx < 0 || nodeIdx >= tree.nodes.count { return }
     let n = tree.nodes[nodeIdx]
     &tree.ephemeral[n.identity] = EphemeralState(
+        scrollOffsetX: n.scrollOffsetX,
         scrollOffsetY: n.scrollOffsetY,
         hoverProgress: n.hoverProgress,
         focused: n.focused,
@@ -1859,7 +1971,57 @@ func paintNode(
 
     let n = tree.nodes[nodeIdx]
 
-    let style = evaluateHoverStyle(style: n.style, t: n.hoverProgress)
+    let hoverStyle = evaluateHoverStyle(style: n.style, t: n.hoverProgress)
+    let isFocusWithin = n.style.focusWithin.hasAny &&
+        tree.focusedNode >= 0 &&
+        isDescendantOrSelf(tree: tree, nodeIdx: tree.focusedNode, ancestorIdx: nodeIdx)
+    var style = hoverStyle
+    if isFocusWithin {
+        match n.style.focusWithin.background {
+            .Some(c) => {
+                style.background = c
+                style.hasBackground = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.textColor {
+            .Some(c) => { style.textColor = c },
+            .None => {},
+        }
+        match n.style.focusWithin.borderWidth {
+            .Some(w) => { style.borderWidth = w },
+            .None => {},
+        }
+        match n.style.focusWithin.borderColor {
+            .Some(c) => { style.borderColor = c },
+            .None => {},
+        }
+        match n.style.focusWithin.cornerRadii {
+            .Some(cr) => { style.cornerRadii = cr },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowBlur {
+            .Some(b) => {
+                style.shadowBlur = b
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowOffsetY {
+            .Some(oy) => {
+                style.shadowOffsetY = oy
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+        match n.style.focusWithin.shadowColor {
+            .Some(sc) => {
+                style.shadowColor = sc
+                style.hasShadow = true
+            },
+            .None => {},
+        }
+    }
 
     if style.hasShadow && rect.width > 0.0 && rect.height > 0.0 {
         &scene.pushLogicalShadow(
@@ -1874,12 +2036,15 @@ func paintNode(
             dpiScale: dpiScale)
     }
 
-    let borderColor = if n.isTextArea && n.focused {
+    // Only paint a TextArea's built-in focus ring when it owns a visible border;
+    // borderless embedded inputs delegate focus framing to an outer `.FocusWithin(...)` container.
+    let showTextAreaFocusRing = n.isTextArea && n.focused && style.borderWidth > 0.0
+    let borderColor = if showTextAreaFocusRing {
         colorRgb8(r: 96, g: 165, b: 250)
     } else {
         style.borderColor
     }
-    let borderWidth = if n.isTextArea && n.focused {
+    let borderWidth = if showTextAreaFocusRing {
         maxFloat(a: 1.5, b: style.borderWidth)
     } else {
         style.borderWidth
@@ -2122,8 +2287,81 @@ func paintNode(
         child = tree.nodes[child].nextSibling
     }
 
-    // Draw subtle vertical scrollbar thumb when ScrollView content overflows.
-    if n.isScrollView && n.contentHeight > rect.height + 1.0 && rect.height > 16.0 {
+    // Draw horizontal scrollbar thumb & optional clickable `<` / `>` arrows for Row ScrollViews.
+    if n.isScrollView && n.style.flex.direction == .Row && n.contentWidth > rect.width + 1.0 && rect.width > 24.0 {
+        let trackW = rect.width - 8.0
+        let ratio = rect.width / n.contentWidth
+        let thumbW = maxFloat(a: 24.0, b: trackW * ratio)
+        let maxScrollX = n.contentWidth - rect.width
+        let scrollFrac: Float = if maxScrollX > 0.0 { n.scrollOffsetX / maxScrollX } else { 0.0 }
+        let thumbX = rect.x + 4.0 + (trackW - thumbW) * scrollFrac
+        let barClip = intersectClipRect(a: clip, b: rect)
+        &scene.pushLogicalQuad(
+            quad: Quad(
+                bounds: Rect(x: thumbX, y: rect.y + rect.height - 3.0, width: thumbW, height: 2.5),
+                clip: barClip,
+                background: colorRgba8(r: 203, g: 213, b: 225, a: 105),
+                borderColor: colorTransparent(),
+                cornerRadii: uniformCorners(radius: 1.5),
+                borderWidths: zeroEdges()),
+            dpiScale: dpiScale)
+
+        if n.showScrollArrows && rect.width > 48.0 {
+            let iconFont = fonts.resolve(family: .Custom(builtinLucideFamily), weight: .Regular)
+            let arrowBg = colorRgb8(r: 22, g: 28, b: 40)
+            let arrowBorder = colorRgba8(r: 255, g: 255, b: 255, a: 28)
+            let arrowFg = colorRgb8(r: 226, g: 232, b: 240)
+            if n.scrollOffsetX > 0.5 {
+                let lr = horizontalScrollArrowRectLeft(rect: rect)
+                &scene.pushLogicalQuad(
+                    quad: Quad(
+                        bounds: lr,
+                        clip: barClip,
+                        background: arrowBg,
+                        borderColor: arrowBorder,
+                        cornerRadii: uniformCorners(radius: 6.0),
+                        borderWidths: Edges(top: 1.0, right: 1.0, bottom: 1.0, left: 1.0)),
+                    dpiScale: dpiScale)
+                &textSys.drawLine(
+                    window: window,
+                    scene: &scene,
+                    font: iconFont,
+                    fontSizePx: 13.0,
+                    dpiScale: dpiScale,
+                    x: lr.x + (lr.width - 13.0) * 0.5,
+                    y: lr.y + (lr.height - 13.0) * 0.5,
+                    text: codepointToUtf8(codepoint: lucideCodepoint(icon: .ChevronLeft)),
+                    color: arrowFg,
+                    clip: barClip)
+            }
+            if n.scrollOffsetX < maxScrollX - 0.5 {
+                let rr = horizontalScrollArrowRectRight(rect: rect)
+                &scene.pushLogicalQuad(
+                    quad: Quad(
+                        bounds: rr,
+                        clip: barClip,
+                        background: arrowBg,
+                        borderColor: arrowBorder,
+                        cornerRadii: uniformCorners(radius: 6.0),
+                        borderWidths: Edges(top: 1.0, right: 1.0, bottom: 1.0, left: 1.0)),
+                    dpiScale: dpiScale)
+                &textSys.drawLine(
+                    window: window,
+                    scene: &scene,
+                    font: iconFont,
+                    fontSizePx: 13.0,
+                    dpiScale: dpiScale,
+                    x: rr.x + (rr.width - 13.0) * 0.5,
+                    y: rr.y + (rr.height - 13.0) * 0.5,
+                    text: codepointToUtf8(codepoint: lucideCodepoint(icon: .ChevronRight)),
+                    color: arrowFg,
+                    clip: barClip)
+            }
+        }
+    }
+
+    // Draw subtle vertical scrollbar thumb when Column ScrollView content overflows.
+    if n.isScrollView && n.style.flex.direction != .Row && n.contentHeight > rect.height + 1.0 && rect.height > 16.0 {
         let trackH = rect.height - 8.0
         let ratio = rect.height / n.contentHeight
         let thumbH = maxFloat(a: 24.0, b: trackH * ratio)

@@ -1,0 +1,580 @@
+import UI
+
+// =========================================================================
+// Background Tasks Tray, Model Picker, & Claude Code / Copilot Composer
+// =========================================================================
+
+struct LiveBackgroundTask {
+    let key: String
+    let icon: LucideIcon
+    let title: String
+    let detail: String
+    let active: Bool
+    let action: AppAction?
+}
+
+func collectLiveBackgroundTasks(state: borrowing AppState): [LiveBackgroundTask] {
+    var items: [LiveBackgroundTask] = []
+    var pi = 0
+    while pi < state.providers.count {
+        let p = state.providers[pi]
+        if p.busy {
+            let label = match p.kind {
+                .Ollama => "Scanning Ollama (" + p.baseUrl + ")",
+                .GitHubCopilot => if p.deviceUserCode.count > 0 {
+                    "GitHub Device Flow (" + p.deviceUserCode + ")"
+                } else {
+                    "Refreshing Copilot models"
+                },
+                .Demo => "Demo task",
+            }
+            &items.append(element: LiveBackgroundTask(
+                key: "bg-prov-\(p.id)",
+                icon: if p.kind == .Ollama { .Terminal } else { .Sparkles },
+                title: label,
+                detail: p.statusText,
+                active: true,
+                action: .Some(.OpenSettingsTab(.ModelProviders))))
+        }
+        pi += 1
+    }
+    if state.mcp.running {
+        &items.append(element: LiveBackgroundTask(
+            key: "bg-mcp-server",
+            icon: .Radio,
+            title: "Live MCP HTTP bridge · 127.0.0.1:\(state.mcp.port)",
+            detail: "\(state.mcp.requestCount) request(s) handled",
+            active: true,
+            action: .Some(.OpenSettingsTab(.Mcp))))
+    }
+    return items
+}
+
+// Subtle expandable background-task pill docked cleanly above the composer when active.
+func viewBackgroundTasksTray(state: AppState): Element<AppAction> {
+    let tasks = collectLiveBackgroundTasks(state: state)
+    if tasks.count == 0 {
+        return View(styles: [.Height(.Px(0.0))]) {}
+    }
+    let summaryLabel = if tasks.count == 1 {
+        "Background · " + tasks[0].title
+    } else {
+        "\(tasks.count) background tasks active"
+    }
+
+    return VStack(
+        gap: 4.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .MaxWidth(.Px(820.0)),
+            .PaddingEdges(Edges(top: 0.0, right: 0.0, bottom: 6.0, left: 0.0)),
+        ],
+        key: "bg-tasks-tray") {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(7.0),
+                .Align(.Center),
+                .PaddingXY(horizontal: 10.0, vertical: 5.5),
+                .CornerRadius(9.0),
+                .Background(convBgSurface()),
+                .Border(width: 1.0, color: convBorderSubtle()),
+                .Transition(ms: 90),
+                .Hover([.Background(convBgSurfaceHover())]),
+            ],
+            key: "bg-tasks-toggle",
+            onClick: .Some(.ToggleBackgroundTasksTray)) {
+            View(styles: [
+                .Width(.Px(7.0)),
+                .Height(.Px(7.0)),
+                .CornerRadius(4.0),
+                .Background(convStatusRunning()),
+                .FlexShrink(0.0),
+            ]) {}
+            Text(
+                value: summaryLabel,
+                styles: [
+                    .FontSize(11.8),
+                    .FontWeight(.Medium),
+                    .Color(convTextSecondary()),
+                    .FlexGrow(1.0),
+                    .MinWidth(.Px(0.0)),
+                ])
+            Text(
+                value: if state.backgroundTasksExpanded { "Hide" } else { "Details" },
+                styles: [.FontSize(11.0), .Color(convTextMuted())])
+            Icon(
+                name: if state.backgroundTasksExpanded { .ChevronDown } else { .ChevronUp },
+                size: 12.5,
+                color: convTextMuted())
+        }
+
+        if state.backgroundTasksExpanded {
+            VStack(
+                gap: 4.0,
+                styles: [
+                    .Padding(8.0),
+                    .CornerRadius(9.0),
+                    .Background(convBgCode()),
+                    .Border(width: 1.0, color: convBorderSubtle()),
+                ],
+                key: "bg-tasks-body") {
+                for bt in tasks {
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(8.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 8.0, vertical: 5.5),
+                            .CornerRadius(6.0),
+                            .Transition(ms: 90),
+                            .Hover([.Background(convBgSurfaceHover())]),
+                        ],
+                        key: bt.key,
+                        onClick: bt.action) {
+                        Icon(name: bt.icon, size: 12.5, color: convStatusRunning())
+                        VStack(gap: 1.5, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                            Text(
+                                value: bt.title,
+                                styles: [.FontSize(12.0), .FontWeight(.Medium), .Color(convTextPrimary())])
+                            if bt.detail.count > 0 {
+                                Text(
+                                    value: bt.detail,
+                                    styles: [.FontFamily(.Mono), .FontSize(10.8), .Color(convTextMuted())])
+                            }
+                        }
+                        Text(
+                            value: "live",
+                            styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(convStatusDone())])
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewComposerModelPicker(state: AppState): Element<AppAction> {
+    let activeIdx = activeProviderIndex(state: state)
+    let activeId = if activeIdx >= 0 { state.providers[activeIdx].id } else { -1 }
+    let activeModel = activeModelName(state: state)
+    let pillLabel = activeModelDisplayLabel(state: state)
+
+    return DropdownButton(
+        label: pillLabel,
+        open: state.composerModelMenuOpen,
+        onToggle: .ToggleComposerModelMenu,
+        onDismiss: .CloseComposerModelMenu,
+        icon: .Some(.Sparkles),
+        showChevron: false,
+        placement: .TopEnd,
+        offset: 8.0,
+        menuWidth: 320.0,
+        buttonBackground: colorTransparent(),
+        buttonHoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 12),
+        buttonActiveBackground: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+        buttonBorder: colorTransparent(),
+        buttonActiveBorder: colorRgba8(r: 255, g: 255, b: 255, a: 28),
+        buttonTextColor: convTextBody(),
+        buttonIconColor: convAccentWarmSoft(),
+        buttonStyles: [.PaddingXY(horizontal: 8.0, vertical: 4.5), .CornerRadius(7.0)],
+        key: "composer-model-picker") {
+        ScrollView(
+            styles: [.Gap(3.0), .Padding(6.0)],
+            key: "composer-model-scroll") {
+            var pi = 0
+            while pi < state.providers.count {
+                let p = state.providers[pi]
+                if p.kind == .Ollama {
+                    Text(
+                        value: p.name + " (" + p.baseUrl + ")",
+                        styles: [
+                            .FontSize(10.5),
+                            .FontWeight(.SemiBold),
+                            .Color(convTextMuted()),
+                            .PaddingEdges(Edges(top: 4.0, right: 8.0, bottom: 2.0, left: 8.0)),
+                        ])
+                    if p.discoveredModels.count > 0 {
+                        for m in p.discoveredModels {
+                            let isSel = p.id == activeId && activeModel == m.name
+                            let meta = ollamaModelMetaLabel(m: m)
+                            DropdownMenuItem(
+                                title: m.name,
+                                onClick: .SwitchComposerModel(providerId: p.id, model: m.name),
+                                icon: .Some(.Terminal),
+                                iconColor: providerIconFg(kind: .Ollama),
+                                iconBackground: providerIconBg(kind: .Ollama),
+                                badge: meta,
+                                badgeColor: convTextSecondary(),
+                                badgeBackground: colorRgb8(r: 28, g: 36, b: 52),
+                                selected: isSel,
+                                key: "cmp-ollama-\(p.id)-" + m.name)
+                        }
+                    } else {
+                        DropdownMenuItem(
+                            title: if p.busy { "Scanning local Ollama..." } else { "Refresh local Ollama models" },
+                            onClick: .FetchOllamaModels(providerId: p.id),
+                            description: if p.ollamaReachable {
+                                "No models installed yet — run `ollama pull <model>`."
+                            } else {
+                                "Click to query " + p.baseUrl + "/api/tags"
+                            },
+                            icon: .Some(.RefreshCw),
+                            iconColor: providerIconFg(kind: .Ollama),
+                            iconBackground: providerIconBg(kind: .Ollama),
+                            key: "cmp-ollama-refresh-\(p.id)")
+                    }
+                } else if p.kind == .GitHubCopilot {
+                    let sub = if p.accountLogin.count > 0 { "@" + p.accountLogin } else { "GitHub Copilot" }
+                    Text(
+                        value: p.name + " (" + sub + ")",
+                        styles: [
+                            .FontSize(10.5),
+                            .FontWeight(.SemiBold),
+                            .Color(convTextMuted()),
+                            .PaddingEdges(Edges(top: 4.0, right: 8.0, bottom: 2.0, left: 8.0)),
+                        ])
+                    if p.copilotModels.count > 0 {
+                        for cm in p.copilotModels {
+                            let isSel = p.id == activeId && activeModel == cm.id
+                            let badgeText = if cm.vendor.count > 0 { cm.vendor } else { sub }
+                            DropdownMenuItem(
+                                title: cm.id,
+                                onClick: .SwitchComposerModel(providerId: p.id, model: cm.id),
+                                icon: .Some(.Sparkles),
+                                iconColor: providerIconFg(kind: .GitHubCopilot),
+                                iconBackground: providerIconBg(kind: .GitHubCopilot),
+                                badge: badgeText,
+                                badgeColor: providerIconFg(kind: .GitHubCopilot),
+                                badgeBackground: providerIconBg(kind: .GitHubCopilot),
+                                selected: isSel,
+                                key: "cmp-copilot-\(p.id)-" + cm.id)
+                        }
+                    } else if p.oauthToken.count > 0 {
+                        DropdownMenuItem(
+                            title: if p.busy { "Loading Copilot models..." } else { "Refresh Copilot models" },
+                            onClick: .FetchCopilotModels(providerId: p.id),
+                            description: "Click to load available models from your Copilot subscription.",
+                            icon: .Some(.RefreshCw),
+                            iconColor: providerIconFg(kind: .GitHubCopilot),
+                            iconBackground: providerIconBg(kind: .GitHubCopilot),
+                            key: "cmp-copilot-refresh-\(p.id)")
+                    } else {
+                        DropdownMenuItem(
+                            title: "Sign in with GitHub Copilot...",
+                            onClick: .OpenSettingsTab(.ModelProviders),
+                            description: "Authorize in Settings to load available models.",
+                            icon: .Some(.Sparkles),
+                            iconColor: providerIconFg(kind: .GitHubCopilot),
+                            iconBackground: providerIconBg(kind: .GitHubCopilot),
+                            key: "cmp-copilot-signin-\(p.id)")
+                    }
+                } else {
+                    let isSel = p.id == activeId
+                    DropdownMenuItem(
+                        title: "Offline Demo",
+                        onClick: .SwitchComposerModel(providerId: p.id, model: p.model),
+                        icon: .Some(.Code),
+                        iconColor: providerIconFg(kind: .Demo),
+                        iconBackground: providerIconBg(kind: .Demo),
+                        selected: isSel,
+                        key: "cmp-demo-\(p.id)")
+                }
+                pi += 1
+            }
+        }
+        Divider(color: convBorderSubtle())
+        View(styles: [.Padding(6.0), .FlexShrink(0.0)]) {
+            DropdownMenuItem(
+                title: "Manage model providers...",
+                onClick: .OpenSettingsTab(.ModelProviders),
+                icon: .Some(.Settings),
+                iconColor: convTextSecondary(),
+                key: "cmp-manage-providers")
+        }
+    }
+}
+
+func viewComposerAttachButton(state: AppState): Element<AppAction> {
+    let hasTarget = state.workspace.targetPath.count > 0
+    let ctxSummary = activeContextSummary(ws: state.workspace)
+    let samplePath = defaultSampleTargetPath()
+
+    return View(
+        styles: [
+            .Width(.Px(30.0)),
+            .Height(.Px(30.0)),
+            .CornerRadius(15.0),
+            .Justify(.Center),
+            .Align(.Center),
+            .FlexShrink(0.0),
+            .Background(if state.composerAttachMenuOpen {
+                colorRgba8(r: 255, g: 255, b: 255, a: 18)
+            } else {
+                colorTransparent()
+            }),
+            .Transition(ms: 90),
+            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 14))]),
+        ],
+        key: "composer-attach-btn",
+        onClick: .Some(.ToggleComposerAttachMenu)) {
+        Icon(
+            name: .Plus,
+            size: 16.5,
+            color: if state.composerAttachMenuOpen || state.attachActiveContext {
+                convTextPrimary()
+            } else {
+                convTextSecondary()
+            })
+        if state.composerAttachMenuOpen {
+            Popover(
+                placement: .TopStart,
+                offset: 12.0,
+                onDismiss: .Some(.CloseComposerAttachMenu),
+                width: .Px(276.0),
+                maxHeight: .Px(360.0),
+                key: "composer-attach-popover") {
+                VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+                    if hasTarget {
+                        DropdownMenuItem(
+                            title: if state.attachActiveContext {
+                                "Detach binary context"
+                            } else {
+                                "Attach binary context"
+                            },
+                            onClick: .ToggleAttachContext,
+                            description: "@" + ctxSummary,
+                            icon: .Some(.FileCode),
+                            iconColor: colorRgb8(r: 125, g: 211, b: 252),
+                            iconBackground: colorRgba8(r: 56, g: 189, b: 248, a: 26),
+                            selected: state.attachActiveContext,
+                            key: "attach-toggle-ctx")
+                    }
+                    DropdownMenuItem(
+                        title: "Open binary (.jar / .class)...",
+                        onClick: .OpenInspectorFiles,
+                        icon: .Some(.Folder),
+                        iconColor: convTextSecondary(),
+                        iconBackground: colorRgba8(r: 148, g: 163, b: 184, a: 22),
+                        key: "attach-open-binary")
+                    if samplePath.count > 0 && !hasTarget {
+                        DropdownMenuItem(
+                            title: "Load sample Fixtures.jar",
+                            onClick: .OpenTargetPath(samplePath),
+                            icon: .Some(.Layers),
+                            iconColor: convAccentWarmSoft(),
+                            iconBackground: colorRgba8(r: 217, g: 119, b: 87, a: 26),
+                            key: "attach-sample-jar")
+                    }
+                    if state.attachActiveContext && hasTarget {
+                        Divider(color: convBorderSubtle())
+                        DropdownMenuItem(
+                            title: "Decompile active method",
+                            onClick: .QuickPrompt("/decompile"),
+                            icon: .Some(.Code),
+                            iconColor: convAccentWarmSoft(),
+                            badge: "/decompile",
+                            badgeColor: convTextMuted(),
+                            badgeBackground: colorRgba8(r: 255, g: 255, b: 255, a: 10),
+                            key: "attach-cmd-decompile")
+                        DropdownMenuItem(
+                            title: "Explain control-flow graph",
+                            onClick: .QuickPrompt("/cfg"),
+                            icon: .Some(.GitBranch),
+                            iconColor: convAccentWarmSoft(),
+                            badge: "/cfg",
+                            badgeColor: convTextMuted(),
+                            badgeBackground: colorRgba8(r: 255, g: 255, b: 255, a: 10),
+                            key: "attach-cmd-cfg")
+                        DropdownMenuItem(
+                            title: "Propose symbol renames",
+                            onClick: .QuickPrompt("/rename"),
+                            icon: .Some(.Sparkles),
+                            iconColor: convAccentWarmSoft(),
+                            badge: "/rename",
+                            badgeColor: convTextMuted(),
+                            badgeBackground: colorRgba8(r: 255, g: 255, b: 255, a: 10),
+                            key: "attach-cmd-rename")
+                    }
+                    Divider(color: convBorderSubtle())
+                    DropdownMenuItem(
+                        title: "Slash commands",
+                        onClick: .QuickPrompt("/help"),
+                        icon: .Some(.Terminal),
+                        iconColor: convTextSecondary(),
+                        badge: "/help",
+                        badgeColor: convTextMuted(),
+                        badgeBackground: colorRgba8(r: 255, g: 255, b: 255, a: 10),
+                        key: "attach-cmd-help")
+                    DropdownMenuItem(
+                        title: "Clear conversation",
+                        onClick: .QuickPrompt("/clear"),
+                        icon: .Some(.Trash2),
+                        iconColor: convTextSecondary(),
+                        badge: "/clear",
+                        badgeColor: convTextMuted(),
+                        badgeBackground: colorRgba8(r: 255, g: 255, b: 255, a: 10),
+                        key: "attach-cmd-clear")
+                }
+            }
+        }
+    }
+}
+
+func viewComposerDock(state: AppState): Element<AppAction> {
+    let canSend = !state.isStreaming && trimAsciiSpaces(text: state.draft).count > 0
+    let hasAttachedCtx = state.attachActiveContext && state.workspace.targetPath.count > 0
+    let ctxSummary = activeContextSummary(ws: state.workspace)
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .FlexShrink(0.0),
+            .Align(.Center),
+            .PaddingEdges(Edges(top: 6.0, right: 20.0, bottom: 14.0, left: 20.0)),
+            .Background(convBgCanvas()),
+        ]) {
+        viewBackgroundTasksTray(state: state)
+
+        // Clean pill/rounded border wrapping ONLY the text input + attachments (+ left, Send right)
+        VStack(
+            gap: 6.0,
+            styles: [
+                .Width(.Percent(100.0)),
+                .MaxWidth(.Px(820.0)),
+                .PaddingEdges(Edges(top: 7.0, right: 10.0, bottom: 7.0, left: 10.0)),
+                .CornerRadius(if hasAttachedCtx { 16.0 } else { 22.0 }),
+                .Background(convBgSurface()),
+                .Border(
+                    width: 1.0,
+                    color: if state.isStreaming {
+                        colorRgba8(r: 46, g: 158, b: 96, a: 140)
+                    } else {
+                        colorRgba8(r: 255, g: 255, b: 255, a: 32)
+                    }),
+                .FocusWithin([
+                    .Border(width: 1.5, color: colorRgb8(r: 62, g: 168, b: 106)),
+                ]),
+                .Shadow(blur: 16.0, offsetY: 4.0, color: colorRgba(r: 0.0, g: 0.0, b: 0.0, a: 0.28)),
+            ],
+            key: "composer-card") {
+            // Attached context chip inside the top of the frame (only visible when attached)
+            if hasAttachedCtx {
+                HStack(
+                    gap: 6.0,
+                    styles: [
+                        .Align(.Center),
+                        .PaddingEdges(Edges(top: 2.0, right: 4.0, bottom: 2.0, left: 4.0)),
+                    ]) {
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(6.0),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 9.0, vertical: 4.5),
+                            .CornerRadius(8.0),
+                            .Background(colorRgba8(r: 56, g: 189, b: 248, a: 20)),
+                            .Border(width: 1.0, color: colorRgba8(r: 56, g: 189, b: 248, a: 54)),
+                            .Transition(ms: 90),
+                            .Hover([.Background(colorRgba8(r: 56, g: 189, b: 248, a: 32))]),
+                        ],
+                        key: "composer-ctx-chip",
+                        onClick: .Some(.ToggleAttachContext)) {
+                        Icon(name: .FileCode, size: 12.0, color: colorRgb8(r: 125, g: 211, b: 252))
+                        Text(
+                            value: "@" + ctxSummary,
+                            styles: [.FontFamily(.Mono), .FontSize(11.3), .Color(colorRgb8(r: 186, g: 230, b: 253))])
+                        Icon(name: .X, size: 11.5, color: colorRgb8(r: 125, g: 211, b: 252))
+                    }
+                }
+            }
+
+            // Single clean input row: [+]  [ text input... ]  [ ↑ / ■ ]
+            HStack(gap: 8.0, styles: [.Align(.Center)]) {
+                viewComposerAttachButton(state: state)
+
+                TextArea(
+                    value: state.draft,
+                    placeholder: "Ask Moss Code anything... Use / for commands",
+                    onChange: makeDraftChanged,
+                    onSubmit: .Some(.SubmitPrompt),
+                    styles: [
+                        .FlexGrow(1.0),
+                        .MinWidth(.Px(0.0)),
+                        .MinHeight(.Px(32.0)),
+                        .PaddingXY(horizontal: 2.0, vertical: 5.0),
+                        .Background(colorTransparent()),
+                        .Border(width: 0.0, color: colorTransparent()),
+                        .Color(convTextPrimary()),
+                        .FontSize(13.8),
+                    ],
+                    key: "prompt-composer")
+
+                if state.isStreaming {
+                    View(
+                        styles: [
+                            .Width(.Px(32.0)),
+                            .Height(.Px(32.0)),
+                            .CornerRadius(16.0),
+                            .Justify(.Center),
+                            .Align(.Center),
+                            .FlexShrink(0.0),
+                            .Background(colorRgb8(r: 153, g: 38, b: 38)),
+                            .Border(width: 1.0, color: colorRgba8(r: 248, g: 113, b: 113, a: 90)),
+                            .Transition(ms: 100),
+                            .Hover([.Background(colorRgb8(r: 185, g: 48, b: 48))]),
+                        ],
+                        key: "btn-stop-stream",
+                        onClick: .Some(.StopStreaming)) {
+                        Icon(name: .Square, size: 12.0, color: colorRgb8(r: 254, g: 226, b: 226))
+                    }
+                } else {
+                    View(
+                        styles: [
+                            .Width(.Px(32.0)),
+                            .Height(.Px(32.0)),
+                            .CornerRadius(16.0),
+                            .Justify(.Center),
+                            .Align(.Center),
+                            .FlexShrink(0.0),
+                            .Background(if canSend {
+                                colorRgb8(r: 46, g: 145, b: 86)
+                            } else {
+                                colorRgb8(r: 34, g: 44, b: 56)
+                            }),
+                            .Transition(ms: 100),
+                            .Hover([.Background(if canSend {
+                                colorRgb8(r: 56, g: 168, b: 100)
+                            } else {
+                                colorRgb8(r: 42, g: 54, b: 68)
+                            })]),
+                        ],
+                        key: "btn-send-prompt",
+                        onClick: .Some(.SubmitPrompt)) {
+                        Icon(
+                            name: .ArrowUp,
+                            size: 16.0,
+                            color: if canSend {
+                                colorRgb8(r: 255, g: 255, b: 255)
+                            } else {
+                                convTextMuted()
+                            })
+                    }
+                }
+            }
+        }
+
+        // Borderless footer row OUTSIDE the input frame: right-aligned model selector
+        HStack(
+            gap: 8.0,
+            styles: [
+                .Width(.Percent(100.0)),
+                .MaxWidth(.Px(820.0)),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 5.0, right: 6.0, bottom: 0.0, left: 6.0)),
+            ],
+            key: "composer-footer-row") {
+            Spacer()
+            viewComposerModelPicker(state: state)
+        }
+    }
+}

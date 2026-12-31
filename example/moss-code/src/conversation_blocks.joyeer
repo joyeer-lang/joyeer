@@ -1,0 +1,538 @@
+import UI
+
+// =========================================================================
+// Conversation Blocks: Markdown, Thinking Disclosure, Task Steps & Groups
+// =========================================================================
+
+func joinCodeLines(lines: borrowing [String]): String {
+    var out = ""
+    var i = 0
+    while i < lines.count {
+        if i > 0 { out = out + "\n" }
+        out = out + lines[i]
+        i += 1
+    }
+    return out
+}
+
+func viewMarkdownBlock(block: MdBlock): Element<AppAction> {
+    let bodyColor = convTextBody()
+    return match block {
+        .Heading(level: lvl, text: txt) => {
+            let sz: Float = if lvl == 1 { 17.0 } else if lvl == 2 { 15.5 } else { 14.0 }
+            let topPad: Float = if lvl == 1 { 8.0 } else { 5.0 }
+            return Paragraph(
+                value: txt,
+                styles: [
+                    .FontSize(sz),
+                    .FontWeight(.SemiBold),
+                    .Color(convTextPrimary()),
+                    .PaddingEdges(Edges(top: topPad, right: 0.0, bottom: 1.0, left: 0.0)),
+                ])
+        },
+        .Paragraph(text: txt) => RichText(
+            spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+            styles: [.FontSize(13.8), .LineHeight(1.6), .Color(bodyColor)]),
+        .Bullet(text: txt) => HStack(
+            gap: 9.0,
+            styles: [.Align(.Start), .PaddingEdges(Edges(top: 0.0, right: 0.0, bottom: 0.0, left: 4.0))]) {
+            Text(
+                value: "•",
+                styles: [.FontSize(13.8), .Color(convTextMuted()), .FlexShrink(0.0)])
+            RichText(
+                spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+                styles: [.FontSize(13.8), .LineHeight(1.58), .Color(bodyColor), .FlexGrow(1.0), .MinWidth(.Px(0.0))])
+        },
+        .OrderedItem(number: numStr, text: txt) => HStack(
+            gap: 8.0,
+            styles: [.Align(.Start), .PaddingEdges(Edges(top: 0.0, right: 0.0, bottom: 0.0, left: 4.0))]) {
+            Text(
+                value: numStr,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(12.5),
+                    .FontWeight(.Medium),
+                    .Color(convTextMuted()),
+                    .FlexShrink(0.0),
+                ])
+            RichText(
+                spans: parseInlineSpans(text: txt, baseColor: bodyColor),
+                styles: [.FontSize(13.8), .LineHeight(1.58), .Color(bodyColor), .FlexGrow(1.0), .MinWidth(.Px(0.0))])
+        },
+        .Blockquote(text: txt) => HStack(
+            gap: 10.0,
+            styles: [
+                .Align(.Stretch),
+                .PaddingEdges(Edges(top: 2.0, right: 8.0, bottom: 2.0, left: 4.0)),
+            ]) {
+            View(styles: [
+                .Width(.Px(2.5)),
+                .CornerRadius(2.0),
+                .Background(convRailAccent()),
+                .FlexShrink(0.0),
+            ]) {}
+            RichText(
+                spans: parseInlineSpans(text: txt, baseColor: convTextSecondary()),
+                styles: [.FontSize(13.2), .LineHeight(1.55), .Color(convTextSecondary()), .FlexGrow(1.0), .MinWidth(.Px(0.0))])
+        },
+        .HorizontalRule => View(styles: [.PaddingXY(horizontal: 0.0, vertical: 6.0)]) {
+            Divider(color: convBorderSubtle())
+        },
+        .CodeBlock(lang: lang, lines: codeLines) => {
+            let rawCode = joinCodeLines(lines: codeLines)
+            let langLabel = if lang.count > 0 { lang } else { "text" }
+            return VStack(
+                gap: 0.0,
+                styles: [
+                    .Padding(1.0),
+                    .CornerRadius(10.0),
+                    .Background(convBgCode()),
+                    .Border(width: 1.0, color: convBorderSubtle()),
+                ]) {
+                HStack(
+                    gap: 8.0,
+                    styles: [
+                        .Align(.Center),
+                        .PaddingXY(horizontal: 12.0, vertical: 5.5),
+                        .Background(convBgCodeHeader()),
+                        .CornerRadii(Corners(topLeft: 9.0, topRight: 9.0, bottomRight: 0.0, bottomLeft: 0.0)),
+                    ]) {
+                    Text(
+                        value: langLabel,
+                        styles: [
+                            .FontFamily(.Mono),
+                            .FontSize(11.0),
+                            .FontWeight(.Medium),
+                            .Color(convTextSecondary()),
+                        ])
+                    Spacer()
+                    View(
+                        styles: [
+                            .FlexDirection(.Row),
+                            .Gap(4.5),
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 7.0, vertical: 2.5),
+                            .CornerRadius(5.0),
+                            .Transition(ms: 90),
+                            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 14))]),
+                        ],
+                        onClick: .Some(.CopyText(rawCode))) {
+                        Icon(name: .Copy, size: 11.5, color: convTextSecondary())
+                        Text(value: "Copy", styles: [.FontSize(11.0), .Color(convTextSecondary())])
+                    }
+                }
+                Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 10))
+                VStack(gap: 2.0, styles: [.Padding(12.0)]) {
+                    for codeLine in codeLines {
+                        RichText(
+                            spans: highlightCodeLine(line: codeLine),
+                            styles: [.FontFamily(.Mono), .FontSize(12.2), .LineHeight(1.48)])
+                    }
+                }
+            }
+        },
+    }
+}
+
+// =========================================================================
+// Collapsible Thinking Step (Claude Code / GitHub Copilot Style)
+// =========================================================================
+
+func viewThinkingStep(messageId: Int, step: ThinkingStep): Element<AppAction> {
+    let isActive = !step.finished
+    let durText = formatDurationMs(ms: step.durationMs)
+    let lineCount = countTextLines(text: step.text)
+    let title = if isActive {
+        if durText.count > 0 { "Thinking... (" + durText + ")" } else { "Thinking..." }
+    } else if durText.count > 0 {
+        "Thought for " + durText
+    } else {
+        "Thought process"
+    }
+    let meta = if !isActive && lineCount > 1 { "· \(lineCount) lines" } else { "" }
+    let livePreview = if isActive && !step.expanded {
+        previewThinkingTail(text: step.text, maxBytes: 180)
+    } else {
+        ""
+    }
+
+    return VStack(
+        gap: 4.0,
+        styles: [.PaddingXY(horizontal: 0.0, vertical: 1.0)],
+        key: "think-\(messageId)-\(step.id)") {
+        // Quiet, borderless clickable disclosure row (Copilot / Claude Code style)
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(6.0),
+                .Align(.Center),
+                .AlignSelf(.Start),
+                .PaddingXY(horizontal: 6.0, vertical: 4.0),
+                .CornerRadius(6.0),
+                .Transition(ms: 90),
+                .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 10))]),
+            ],
+            key: "think-toggle-\(messageId)-\(step.id)",
+            onClick: .Some(.ToggleThinkingStep(messageId: messageId, stepId: step.id))) {
+            Icon(
+                name: if step.expanded { .ChevronDown } else { .ChevronRight },
+                size: 13.0,
+                color: if isActive { convStatusRunning() } else { convTextMuted() })
+            Icon(
+                name: .Sparkles,
+                size: 12.0,
+                color: if isActive { convStatusRunning() } else { convTextMuted() })
+            Text(
+                value: title,
+                styles: [
+                    .FontSize(12.2),
+                    .FontWeight(.Medium),
+                    .Color(if isActive { convStatusRunning() } else { convTextSecondary() }),
+                ])
+            if meta.count > 0 {
+                Text(
+                    value: meta,
+                    styles: [.FontSize(11.5), .Color(convTextMuted())])
+            }
+        }
+
+        // Indented reasoning body beside a thin 2px vertical guide rail
+        if step.expanded {
+            HStack(
+                gap: 10.0,
+                styles: [
+                    .Align(.Stretch),
+                    .PaddingEdges(Edges(top: 2.0, right: 6.0, bottom: 4.0, left: 11.0)),
+                ],
+                key: "think-body-\(messageId)-\(step.id)") {
+                View(styles: [
+                    .Width(.Px(2.0)),
+                    .CornerRadius(1.0),
+                    .Background(if isActive { convRailThinking() } else { convRailDefault() }),
+                    .FlexShrink(0.0),
+                ]) {}
+                Paragraph(
+                    value: step.text,
+                    styles: [
+                        .FontSize(12.3),
+                        .LineHeight(1.56),
+                        .Color(convTextSecondary()),
+                        .FlexGrow(1.0),
+                        .MinWidth(.Px(0.0)),
+                    ])
+            }
+        } else if livePreview.count > 0 {
+            HStack(
+                gap: 10.0,
+                styles: [
+                    .Align(.Stretch),
+                    .PaddingEdges(Edges(top: 0.0, right: 6.0, bottom: 2.0, left: 11.0)),
+                ]) {
+                View(styles: [
+                    .Width(.Px(2.0)),
+                    .CornerRadius(1.0),
+                    .Background(convRailThinking()),
+                    .FlexShrink(0.0),
+                ]) {}
+                Paragraph(
+                    value: livePreview,
+                    styles: [
+                        .FontSize(12.0),
+                        .LineHeight(1.48),
+                        .Color(convTextMuted()),
+                        .FlexGrow(1.0),
+                        .MinWidth(.Px(0.0)),
+                    ],
+                    selectable: false)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Collapsible Tool Call & Background Task Step + Activity Group
+// =========================================================================
+
+func viewTaskDetailSection(label: String, body: String): Element<AppAction> {
+    return VStack(gap: 4.0) {
+        HStack(gap: 6.0, styles: [.Align(.Center)]) {
+            Text(
+                value: label,
+                styles: [
+                    .FontSize(10.5),
+                    .FontWeight(.SemiBold),
+                    .Color(convTextMuted()),
+                ])
+            Spacer()
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(4.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 5.0, vertical: 1.5),
+                    .CornerRadius(4.0),
+                    .Transition(ms: 90),
+                    .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 12))]),
+                ],
+                onClick: .Some(.CopyText(body))) {
+                Icon(name: .Copy, size: 10.5, color: convTextMuted())
+                Text(value: "Copy", styles: [.FontSize(10.5), .Color(convTextMuted())])
+            }
+        }
+        Paragraph(
+            value: body,
+            styles: [
+                .FontFamily(.Mono),
+                .FontSize(11.3),
+                .LineHeight(1.45),
+                .Color(colorRgb8(r: 176, g: 190, b: 208)),
+                .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                .CornerRadius(7.0),
+                .Background(convBgCode()),
+                .Border(width: 1.0, color: colorRgba8(r: 255, g: 255, b: 255, a: 12)),
+            ])
+    }
+}
+
+func viewTaskStepRow(messageId: Int, step: TaskStep): Element<AppAction> {
+    let statusColor = match step.status {
+        .Done => convStatusDone(),
+        .Running => convStatusRunning(),
+        .Error => convStatusError(),
+    }
+    let statusIcon: LucideIcon = match step.status {
+        .Done => .Check,
+        .Running => .RefreshCw,
+        .Error => .X,
+    }
+    let hasInput = step.inputDetail.count > 0 && step.inputDetail != "{}"
+    let hasOutput = step.outputDetail.count > 0
+    let hasDetail = hasInput || hasOutput
+    let durText = formatDurationMs(ms: step.durationMs)
+    let taskIcon = iconForTask(name: step.name, kind: step.kind)
+
+    return VStack(
+        gap: 4.0,
+        styles: [.FlexShrink(0.0)],
+        key: "task-\(messageId)-\(step.id)") {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(7.0),
+                .Align(.Center),
+                .PaddingXY(horizontal: 8.0, vertical: 5.0),
+                .CornerRadius(7.0),
+                .Background(if step.expanded { convBgSurface() } else { colorTransparent() }),
+                .Transition(ms: 90),
+                .Hover([.Background(convBgSurfaceHover())]),
+            ],
+            key: "task-toggle-\(messageId)-\(step.id)",
+            onClick: .Some(.ToggleTaskStep(messageId: messageId, stepId: step.id))) {
+            Icon(name: statusIcon, size: 12.5, color: statusColor)
+            Icon(name: taskIcon, size: 12.5, color: convTextMuted())
+            Text(
+                value: step.title,
+                styles: [
+                    .FontSize(12.3),
+                    .FontWeight(if step.status == .Running { .SemiBold } else { .Medium }),
+                    .Color(if step.status == .Error {
+                        convStatusError()
+                    } else if step.status == .Running {
+                        convTextPrimary()
+                    } else {
+                        convTextBody()
+                    }),
+                ])
+            if step.summary.count > 0 {
+                Text(
+                    value: step.summary,
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.0),
+                        .Color(convTextMuted()),
+                        .FlexGrow(1.0),
+                        .MinWidth(.Px(0.0)),
+                    ])
+            } else {
+                Spacer()
+            }
+            if step.status == .Running {
+                Text(
+                    value: "running...",
+                    styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(convStatusRunning())])
+            } else if durText.count > 0 {
+                Text(
+                    value: durText,
+                    styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(convTextMuted())])
+            }
+            if hasDetail {
+                Icon(
+                    name: if step.expanded { .ChevronDown } else { .ChevronRight },
+                    size: 12.5,
+                    color: convTextMuted())
+            }
+        }
+
+        if step.expanded && hasDetail {
+            HStack(
+                gap: 10.0,
+                styles: [
+                    .Align(.Stretch),
+                    .PaddingEdges(Edges(top: 1.0, right: 6.0, bottom: 6.0, left: 14.0)),
+                ],
+                key: "task-detail-\(messageId)-\(step.id)") {
+                View(styles: [
+                    .Width(.Px(2.0)),
+                    .CornerRadius(1.0),
+                    .Background(convRailDefault()),
+                    .FlexShrink(0.0),
+                ]) {}
+                VStack(gap: 8.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                    if hasInput {
+                        viewTaskDetailSection(label: "INPUT", body: step.inputDetail)
+                    }
+                    if hasOutput {
+                        viewTaskDetailSection(label: "OUTPUT", body: step.outputDetail)
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewActivityGroup(
+    messageId: Int,
+    groupKey: Int,
+    steps: [TaskStep],
+    expanded: Bool): Element<AppAction> {
+    // A single standalone step renders cleanly without an extra group wrapper.
+    if steps.count == 1 {
+        return viewTaskStepRow(messageId: messageId, step: steps[0])
+    }
+
+    var runningCount = 0
+    var errorCount = 0
+    var totalDurationMs = 0
+    var activeTitle = ""
+    var i = 0
+    while i < steps.count {
+        let s = steps[i]
+        if s.status == .Running {
+            runningCount += 1
+            activeTitle = s.title
+        } else if s.status == .Error {
+            errorCount += 1
+        }
+        totalDurationMs += s.durationMs
+        i += 1
+    }
+
+    let durText = formatDurationMs(ms: totalDurationMs)
+    let headerColor = if runningCount > 0 {
+        convStatusRunning()
+    } else if errorCount > 0 {
+        convStatusError()
+    } else {
+        convTextSecondary()
+    }
+    let headerIcon: LucideIcon = if runningCount > 0 {
+        .RefreshCw
+    } else if errorCount > 0 {
+        .X
+    } else {
+        .Check
+    }
+    let headerIconColor = if runningCount > 0 {
+        convStatusRunning()
+    } else if errorCount > 0 {
+        convStatusError()
+    } else {
+        convStatusDone()
+    }
+    let headerLabel = if runningCount > 0 {
+        if activeTitle.count > 0 {
+            "Working · " + activeTitle + " (\(steps.count - runningCount)/\(steps.count))"
+        } else {
+            "Running \(runningCount) of \(steps.count) steps..."
+        }
+    } else if errorCount > 0 {
+        "Ran \(steps.count) steps (\(errorCount) failed)"
+    } else if durText.count > 0 {
+        "Completed \(steps.count) steps · " + durText
+    } else {
+        "Completed \(steps.count) steps"
+    }
+
+    return VStack(
+        gap: 3.0,
+        styles: [.PaddingXY(horizontal: 0.0, vertical: 1.0)],
+        key: "act-group-\(messageId)-\(groupKey)") {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(6.5),
+                .Align(.Center),
+                .AlignSelf(.Start),
+                .PaddingXY(horizontal: 6.0, vertical: 4.5),
+                .CornerRadius(6.0),
+                .Transition(ms: 90),
+                .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 10))]),
+            ],
+            key: "act-group-toggle-\(messageId)-\(groupKey)",
+            onClick: .Some(.ToggleActivityGroup(messageId: messageId, groupKey: groupKey))) {
+            Icon(
+                name: if expanded { .ChevronDown } else { .ChevronRight },
+                size: 13.0,
+                color: convTextMuted())
+            Icon(name: headerIcon, size: 12.5, color: headerIconColor)
+            Text(
+                value: headerLabel,
+                styles: [.FontSize(12.2), .FontWeight(.Medium), .Color(headerColor)])
+        }
+
+        if expanded {
+            HStack(
+                gap: 8.0,
+                styles: [
+                    .Align(.Stretch),
+                    .PaddingEdges(Edges(top: 1.0, right: 0.0, bottom: 2.0, left: 11.0)),
+                ],
+                key: "act-group-body-\(messageId)-\(groupKey)") {
+                View(styles: [
+                    .Width(.Px(2.0)),
+                    .CornerRadius(1.0),
+                    .Background(if runningCount > 0 { convRailThinking() } else { convRailDefault() }),
+                    .FlexShrink(0.0),
+                ]) {}
+                VStack(gap: 2.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                    for s in steps {
+                        viewTaskStepRow(messageId: messageId, step: s)
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewErrorCallout(text: String): Element<AppAction> {
+    return HStack(
+        gap: 9.0,
+        styles: [
+            .Align(.Start),
+            .PaddingXY(horizontal: 12.0, vertical: 9.0),
+            .CornerRadius(9.0),
+            .Background(colorRgba8(r: 239, g: 68, b: 68, a: 18)),
+            .Border(width: 1.0, color: colorRgba8(r: 248, g: 113, b: 113, a: 56)),
+        ]) {
+        Icon(name: .X, size: 14.0, color: convStatusError())
+        Paragraph(
+            value: text,
+            styles: [
+                .FontSize(12.5),
+                .LineHeight(1.48),
+                .Color(colorRgb8(r: 254, g: 202, b: 202)),
+                .FlexGrow(1.0),
+                .MinWidth(.Px(0.0)),
+            ])
+    }
+}

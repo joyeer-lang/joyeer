@@ -161,6 +161,9 @@ int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap);
 // Write UTF-8 text to the system clipboard.
 int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
 
+// Open an HTTP/HTTPS URL in the system default browser.
+int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len);
+
 int32_t joyeer_ui_atlas_create(
     int64_t window, uint32_t atlas_id,
     uint32_t width, uint32_t height, uint32_t format);

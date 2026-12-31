@@ -1,0 +1,618 @@
+import UI
+import Foundation
+import Http
+
+// =========================================================================
+// Generic OpenAI-Compatible Chat Completions Wire Adapter
+// Works with GitHub Copilot (/chat/completions), Ollama (/v1/chat/completions),
+// OpenAI, DeepSeek, OpenRouter, LM Studio, vLLM, and other OpenAI-compat hosts.
+// =========================================================================
+
+// Incremental splitter for models that emit `<think>...</think>` inline inside `delta.content`.
+struct ThinkStreamFilter {
+    var inThink: Bool
+    var pending: String
+}
+
+struct ThinkFilterOut {
+    let visibleDelta: String
+    let thinkingDelta: String
+}
+
+func newThinkStreamFilter(): ThinkStreamFilter {
+    return ThinkStreamFilter(inThink: false, pending: "")
+}
+
+func findTagIndex(text: borrowing String, tag: borrowing String): Int {
+    if tag.count == 0 || text.count < tag.count { return -1 }
+    var i = 0
+    while i + tag.count <= text.count {
+        if substring(text: text, start: i, end: i + tag.count) == tag {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+// Returns length of the longest suffix of `text` that is a proper prefix of `tag`.
+func partialTagSuffixLen(text: borrowing String, tag: borrowing String): Int {
+    var maxLen = tag.count - 1
+    if maxLen > text.count { maxLen = text.count }
+    var len = maxLen
+    while len > 0 {
+        let suf = substring(text: text, start: text.count - len, end: text.count)
+        let pre = substring(text: tag, start: 0, end: len)
+        if suf == pre { return len }
+        len -= 1
+    }
+    return 0
+}
+
+func feedThinkFilter(filter: inout ThinkStreamFilter, chunk: borrowing String): ThinkFilterOut {
+    var buf = filter.pending + chunk
+    &filter.pending = ""
+    var vis = ""
+    var thk = ""
+    var running = true
+    while running && buf.count > 0 {
+        if !filter.inThink {
+            let openPos = findTagIndex(text: buf, tag: "<think>")
+            if openPos >= 0 {
+                if openPos > 0 {
+                    vis = vis + substring(text: buf, start: 0, end: openPos)
+                }
+                buf = substring(text: buf, start: openPos + 7, end: buf.count)
+                &filter.inThink = true
+            } else {
+                let hold = partialTagSuffixLen(text: buf, tag: "<think>")
+                if hold > 0 {
+                    vis = vis + substring(text: buf, start: 0, end: buf.count - hold)
+                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
+                } else {
+                    vis = vis + buf
+                }
+                running = false
+            }
+        } else {
+            let closePos = findTagIndex(text: buf, tag: "</think>")
+            if closePos >= 0 {
+                if closePos > 0 {
+                    thk = thk + substring(text: buf, start: 0, end: closePos)
+                }
+                buf = substring(text: buf, start: closePos + 8, end: buf.count)
+                &filter.inThink = false
+                while buf.count > 0 && (buf[0] == 10 || buf[0] == 13) {
+                    buf = substring(text: buf, start: 1, end: buf.count)
+                }
+            } else {
+                let hold = partialTagSuffixLen(text: buf, tag: "</think>")
+                if hold > 0 {
+                    thk = thk + substring(text: buf, start: 0, end: buf.count - hold)
+                    &filter.pending = substring(text: buf, start: buf.count - hold, end: buf.count)
+                } else {
+                    thk = thk + buf
+                }
+                running = false
+            }
+        }
+    }
+    return ThinkFilterOut(visibleDelta: vis, thinkingDelta: thk)
+}
+
+func flushThinkFilter(filter: inout ThinkStreamFilter): ThinkFilterOut {
+    let rem = filter.pending
+    &filter.pending = ""
+    if rem.count == 0 {
+        return ThinkFilterOut(visibleDelta: "", thinkingDelta: "")
+    }
+    if filter.inThink {
+        return ThinkFilterOut(visibleDelta: "", thinkingDelta: rem)
+    }
+    return ThinkFilterOut(visibleDelta: rem, thinkingDelta: "")
+}
+
+struct ExtractedThinkingDelta {
+    let text: String
+    let opaque: String
+    let id: String
+}
+
+// Extracts reasoning deltas across GitHub Copilot (`reasoning_text`, `cot_summary`,
+// `thinking`, `reasoning_opaque`, `cot_id`), OpenAI/DeepSeek/Ollama (`reasoning`,
+// `reasoning_content`), and Anthropic-compat (`thinking`, `signature`).
+func extractThinkingDeltaFromObj(obj: borrowing JsonValue): ExtractedThinkingDelta {
+    var text = jsonStringOrDefault(obj: obj, key: "reasoning_text", fallback: "")
+    if text.count == 0 {
+        text = jsonStringOrDefault(obj: obj, key: "cot_summary", fallback: "")
+    }
+    if text.count == 0 {
+        text = jsonStringOrDefault(obj: obj, key: "thinking", fallback: "")
+    }
+    if text.count == 0 {
+        text = jsonStringOrDefault(obj: obj, key: "reasoning", fallback: "")
+    }
+    if text.count == 0 {
+        text = jsonStringOrDefault(obj: obj, key: "reasoning_content", fallback: "")
+    }
+
+    var opaque = jsonStringOrDefault(obj: obj, key: "reasoning_opaque", fallback: "")
+    if opaque.count == 0 {
+        opaque = jsonStringOrDefault(obj: obj, key: "signature", fallback: "")
+    }
+
+    var id = jsonStringOrDefault(obj: obj, key: "cot_id", fallback: "")
+    if id.count == 0 && opaque.count > 0 {
+        id = opaque
+    }
+    return ExtractedThinkingDelta(text: text, opaque: opaque, id: id)
+}
+
+func parseChatCompletionsUsage(obj: borrowing JsonValue): TokenUsage {
+    return match jsonObjectGet(value: obj, key: "usage") {
+        .Some(uObj) => {
+            let promptTok = jsonIntOrDefault(obj: uObj, key: "prompt_tokens", fallback: 0)
+            let compTok = jsonIntOrDefault(obj: uObj, key: "completion_tokens", fallback: 0)
+            var cachedTok = 0
+            match jsonObjectGet(value: uObj, key: "prompt_tokens_details") {
+                .Some(pd) => {
+                    cachedTok = jsonIntOrDefault(obj: pd, key: "cached_tokens", fallback: 0)
+                },
+                .None => {},
+            }
+            var reasonTok = 0
+            match jsonObjectGet(value: uObj, key: "completion_tokens_details") {
+                .Some(cd) => {
+                    reasonTok = jsonIntOrDefault(obj: cd, key: "reasoning_tokens", fallback: 0)
+                },
+                .None => {},
+            }
+            return TokenUsage(
+                promptTokens: promptTok,
+                completionTokens: compTok,
+                cachedTokens: cachedTok,
+                reasoningTokens: reasonTok)
+        },
+        .None => TokenUsage(),
+    }
+}
+
+func serializeChatCompletionsMessages(messages: borrowing [LlmMessage]): [JsonValue] {
+    var out: [JsonValue] = []
+    var i = 0
+    while i < messages.count {
+        let m = messages[i]
+        match m.role {
+            .System => {
+                &out.append(element: .ObjectVal([
+                    JsonField(key: "role", value: .StringVal("system")),
+                    JsonField(key: "content", value: .StringVal(m.content)),
+                ]))
+            },
+            .User => {
+                &out.append(element: .ObjectVal([
+                    JsonField(key: "role", value: .StringVal("user")),
+                    JsonField(key: "content", value: .StringVal(m.content)),
+                ]))
+            },
+            .Assistant => {
+                var fields: [JsonField] = [
+                    JsonField(key: "role", value: .StringVal("assistant")),
+                    JsonField(key: "content", value: .StringVal(m.content)),
+                ]
+                // Round-trip Copilot / proxy opaque reasoning signatures so multi-turn
+                // tool loops preserve extended-thinking continuity.
+                if m.reasoning.opaque.count > 0 {
+                    &fields.append(element: JsonField(
+                        key: "reasoning_opaque",
+                        value: .StringVal(m.reasoning.opaque)))
+                    if m.reasoning.text.count > 0 {
+                        &fields.append(element: JsonField(
+                            key: "reasoning_text",
+                            value: .StringVal(m.reasoning.text)))
+                    }
+                }
+                if m.toolCalls.count > 0 {
+                    var tcArr: [JsonValue] = []
+                    var ti = 0
+                    while ti < m.toolCalls.count {
+                        let tc = m.toolCalls[ti]
+                        &tcArr.append(element: .ObjectVal([
+                            JsonField(key: "id", value: .StringVal(tc.id)),
+                            JsonField(key: "type", value: .StringVal("function")),
+                            JsonField(key: "function", value: .ObjectVal([
+                                JsonField(key: "name", value: .StringVal(tc.name)),
+                                JsonField(key: "arguments", value: .StringVal(if tc.arguments.count > 0 { tc.arguments } else { "{}" })),
+                            ])),
+                        ]))
+                        ti += 1
+                    }
+                    &fields.append(element: JsonField(key: "tool_calls", value: .ArrayVal(tcArr)))
+                }
+                &out.append(element: .ObjectVal(fields))
+            },
+            .Tool => {
+                &out.append(element: .ObjectVal([
+                    JsonField(key: "role", value: .StringVal("tool")),
+                    JsonField(key: "tool_call_id", value: .StringVal(m.toolCallId)),
+                    JsonField(key: "content", value: .StringVal(m.content)),
+                ]))
+            },
+        }
+        i += 1
+    }
+    return out
+}
+
+func buildChatCompletionsRequestBody(
+    cfg: borrowing LlmRequestConfig,
+    messages: borrowing [LlmMessage],
+    includeTools: Bool): String {
+    let wireMsgs = serializeChatCompletionsMessages(messages: messages)
+    var bodyFields: [JsonField] = [
+        JsonField(key: "model", value: .StringVal(cfg.model)),
+        JsonField(key: "stream", value: .BoolVal(cfg.capabilities.supportsStreaming)),
+        JsonField(key: "messages", value: .ArrayVal(wireMsgs)),
+    ]
+    if includeTools && cfg.capabilities.supportsTools {
+        &bodyFields.append(element: JsonField(key: "tools", value: buildOpenAiMossTools()))
+    }
+    if cfg.capabilities.supportsReasoningEffort && cfg.capabilities.defaultReasoningEffort.count > 0 {
+        &bodyFields.append(element: JsonField(
+            key: "reasoning_effort",
+            value: .StringVal(cfg.capabilities.defaultReasoningEffort)))
+    }
+    return stringifyJson(value: .ObjectVal(bodyFields))
+}
+
+func ensureLlmToolSlot(calls: inout [LlmToolCall], index: Int): Void {
+    while calls.count <= index {
+        &calls.append(element: LlmToolCall(id: "", name: "", arguments: ""))
+    }
+}
+
+struct ChatCompletionsStreamAcc {
+    var textAcc: String
+    var reasoningTextAcc: String
+    var reasoningOpaque: String
+    var reasoningId: String
+    var toolCalls: [LlmToolCall]
+    var usage: TokenUsage
+    var finishReason: String
+    var thinkFilter: ThinkStreamFilter
+}
+
+func newChatCompletionsStreamAcc(): ChatCompletionsStreamAcc {
+    return ChatCompletionsStreamAcc(
+        textAcc: "",
+        reasoningTextAcc: "",
+        reasoningOpaque: "",
+        reasoningId: "",
+        toolCalls: [],
+        usage: TokenUsage(),
+        finishReason: "",
+        thinkFilter: newThinkStreamFilter())
+}
+
+struct ChatCompletionsDeltaEmit {
+    let visibleDelta: String
+    let thinkingDelta: String
+}
+
+// Pure SSE chunk processor for OpenAI-compatible Chat Completions streams.
+func applyChatCompletionsChunkJson(
+    acc: inout ChatCompletionsStreamAcc,
+    payload: borrowing String): ChatCompletionsDeltaEmit {
+    let obj = match parseJson(input: payload) {
+        .Ok(v) => v,
+        .Err(_) => { return ChatCompletionsDeltaEmit(visibleDelta: "", thinkingDelta: "") },
+    }
+
+    let u = parseChatCompletionsUsage(obj: obj)
+    if u.promptTokens > 0 || u.completionTokens > 0 {
+        &acc.usage = u
+    }
+
+    var visOut = ""
+    var thinkOut = ""
+    match jsonObjectGet(value: obj, key: "choices") {
+        .Some(choicesVal) => {
+            match jsonAsArray(value: choicesVal) {
+                .Some(choices) => {
+                    if choices.count > 0 {
+                        let ch = choices[0]
+                        let fr = jsonStringOrDefault(obj: ch, key: "finish_reason", fallback: "")
+                        if fr.count > 0 {
+                            &acc.finishReason = fr
+                        }
+                        match jsonObjectGet(value: ch, key: "delta") {
+                            .Some(deltaObj) => {
+                                let td = extractThinkingDeltaFromObj(obj: deltaObj)
+                                if td.opaque.count > 0 {
+                                    &acc.reasoningOpaque = td.opaque
+                                }
+                                if td.id.count > 0 {
+                                    &acc.reasoningId = td.id
+                                }
+                                if td.text.count > 0 {
+                                    &acc.reasoningTextAcc = acc.reasoningTextAcc + td.text
+                                    thinkOut = thinkOut + td.text
+                                }
+
+                                let piece = jsonStringOrDefault(obj: deltaObj, key: "content", fallback: "")
+                                if piece.count > 0 {
+                                    let filtered = feedThinkFilter(filter: &acc.thinkFilter, chunk: piece)
+                                    if filtered.thinkingDelta.count > 0 {
+                                        &acc.reasoningTextAcc = acc.reasoningTextAcc + filtered.thinkingDelta
+                                        thinkOut = thinkOut + filtered.thinkingDelta
+                                    }
+                                    if filtered.visibleDelta.count > 0 {
+                                        &acc.textAcc = acc.textAcc + filtered.visibleDelta
+                                        visOut = visOut + filtered.visibleDelta
+                                    }
+                                }
+
+                                match jsonObjectGet(value: deltaObj, key: "tool_calls") {
+                                    .Some(tcVal) => {
+                                        match jsonAsArray(value: tcVal) {
+                                            .Some(tcArr) => {
+                                                var ti = 0
+                                                while ti < tcArr.count {
+                                                    let entry = tcArr[ti]
+                                                    let idx = jsonIntOrDefault(obj: entry, key: "index", fallback: ti)
+                                                    if idx >= 0 && idx < 32 {
+                                                        ensureLlmToolSlot(calls: &acc.toolCalls, index: idx)
+                                                        let idPart = jsonStringOrDefault(obj: entry, key: "id", fallback: "")
+                                                        if idPart.count > 0 {
+                                                            &acc.toolCalls[idx].id = idPart
+                                                        }
+                                                        match jsonObjectGet(value: entry, key: "function") {
+                                                            .Some(fnObj) => {
+                                                                let namePart = jsonStringOrDefault(obj: fnObj, key: "name", fallback: "")
+                                                                if namePart.count > 0 {
+                                                                    &acc.toolCalls[idx].name = acc.toolCalls[idx].name + namePart
+                                                                }
+                                                                let argsPart = jsonStringOrDefault(obj: fnObj, key: "arguments", fallback: "")
+                                                                if argsPart.count > 0 {
+                                                                    &acc.toolCalls[idx].arguments = acc.toolCalls[idx].arguments + argsPart
+                                                                }
+                                                            },
+                                                            .None => {},
+                                                        }
+                                                    }
+                                                    ti += 1
+                                                }
+                                            },
+                                            .None => {},
+                                        }
+                                    },
+                                    .None => {},
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    return ChatCompletionsDeltaEmit(visibleDelta: visOut, thinkingDelta: thinkOut)
+}
+
+func streamChatCompletionsTurn(
+    cfg: borrowing LlmRequestConfig,
+    headers: borrowing String,
+    messages: borrowing [LlmMessage],
+    includeTools: Bool,
+    sessionId: Int,
+    messageId: Int,
+    stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
+    let bodyJson = buildChatCompletionsRequestBody(
+        cfg: cfg,
+        messages: messages,
+        includeTools: includeTools)
+    let openRes = openHttpStream(
+        method: "POST",
+        useTls: cfg.endpoint.useTls,
+        host: cfg.endpoint.host,
+        port: cfg.endpoint.port,
+        path: cfg.path,
+        headers: headers,
+        body: stringToBytes(text: bodyJson),
+        timeoutMs: 120000,
+        userAgent: cfg.userAgent)
+
+    var httpStream: HttpLineStream
+    match consume openRes {
+        .Ok(s) => { httpStream = consume s },
+        .Err(err) => {
+            return emptyTurnOutcome(
+                errorMessage: "HTTP connection failed (\(cfg.endpoint.host):\(cfg.endpoint.port)\(cfg.path)): " + err)
+        },
+    }
+
+    if httpStream.statusCode < 200 || httpStream.statusCode >= 300 {
+        let errBody = match &httpStream.readAllRemaining() {
+            .Ok(b) => b,
+            .Err(_) => "",
+        }
+        let toolUnsupported = includeTools &&
+            (containsAsciiCaseInsensitive(haystack: errBody, needle: "does not support tools") ||
+             containsAsciiCaseInsensitive(haystack: errBody, needle: "tools is not supported"))
+        let ctxExceeded = containsAsciiCaseInsensitive(haystack: errBody, needle: "context_length_exceeded") ||
+            containsAsciiCaseInsensitive(haystack: errBody, needle: "maximum context length") ||
+            containsAsciiCaseInsensitive(haystack: errBody, needle: "prompt is too long")
+        return emptyTurnOutcome(
+            retryWithoutTools: toolUnsupported,
+            unauthorized: httpStream.statusCode == 401,
+            rateLimited: httpStream.statusCode == 429,
+            contextLengthExceeded: ctxExceeded,
+            errorMessage: classifyHttpErrorMessage(statusCode: httpStream.statusCode, errBody: errBody))
+    }
+
+    // Non-streaming fallback for models that disable SSE streaming.
+    if !cfg.capabilities.supportsStreaming {
+        let rawBody = match &httpStream.readAllRemaining() {
+            .Ok(b) => b,
+            .Err(err) => { return emptyTurnOutcome(errorMessage: "Response read error: " + err) },
+        }
+        let doc = match parseJson(input: rawBody) {
+            .Ok(v) => v,
+            .Err(err) => { return emptyTurnOutcome(errorMessage: "Invalid JSON response: " + err) },
+        }
+        let usage = parseChatCompletionsUsage(obj: doc)
+        var textAcc = ""
+        var reasonText = ""
+        var reasonOpaque = ""
+        var reasonId = ""
+        var finishReason = ""
+        var toolCalls: [LlmToolCall] = []
+        match jsonObjectGet(value: doc, key: "choices") {
+            .Some(cv) => match jsonAsArray(value: cv) {
+                .Some(choices) => {
+                    if choices.count > 0 {
+                        finishReason = jsonStringOrDefault(obj: choices[0], key: "finish_reason", fallback: "")
+                        match jsonObjectGet(value: choices[0], key: "message") {
+                            .Some(msgObj) => {
+                                let td = extractThinkingDeltaFromObj(obj: msgObj)
+                                reasonText = td.text
+                                reasonOpaque = td.opaque
+                                reasonId = td.id
+                                if reasonText.count > 0 {
+                                    let _rt = stream.emit(action: .StreamThinkingChunk(
+                                        sessionId: sessionId,
+                                        messageId: messageId,
+                                        delta: reasonText))
+                                }
+                                textAcc = jsonStringOrDefault(obj: msgObj, key: "content", fallback: "")
+                                if textAcc.count > 0 {
+                                    let _vt = stream.emit(action: .StreamChunk(
+                                        sessionId: sessionId,
+                                        messageId: messageId,
+                                        delta: textAcc))
+                                }
+                                match jsonObjectGet(value: msgObj, key: "tool_calls") {
+                                    .Some(tcv) => match jsonAsArray(value: tcv) {
+                                        .Some(arr) => {
+                                            var ti = 0
+                                            while ti < arr.count {
+                                                let item = arr[ti]
+                                                let cid = jsonStringOrDefault(obj: item, key: "id", fallback: "")
+                                                match jsonObjectGet(value: item, key: "function") {
+                                                    .Some(fnObj) => {
+                                                        &toolCalls.append(element: LlmToolCall(
+                                                            id: cid,
+                                                            name: jsonStringOrDefault(obj: fnObj, key: "name", fallback: ""),
+                                                            arguments: jsonStringOrDefault(obj: fnObj, key: "arguments", fallback: "{}")))
+                                                    },
+                                                    .None => {},
+                                                }
+                                                ti += 1
+                                            }
+                                        },
+                                        .None => {},
+                                    },
+                                    .None => {},
+                                }
+                            },
+                            .None => {},
+                        }
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        }
+        return LlmTurnOutcome(
+            ok: true,
+            retryWithoutTools: false,
+            unauthorized: false,
+            rateLimited: false,
+            contextLengthExceeded: false,
+            cancelled: false,
+            assistantText: textAcc,
+            reasoning: LlmReasoning(id: reasonId, text: reasonText, opaque: reasonOpaque),
+            toolCalls: toolCalls,
+            usage: usage,
+            finishReason: finishReason,
+            responseId: "",
+            errorMessage: "")
+    }
+
+    var acc = newChatCompletionsStreamAcc()
+    var reading = true
+    var cancelled = false
+    while reading {
+        match &httpStream.readNextLine() {
+            .Ok(.Some(line)) => {
+                match parseSseLine(line: line) {
+                    .Data(payload) => {
+                        let emitted = applyChatCompletionsChunkJson(acc: &acc, payload: payload)
+                        if emitted.thinkingDelta.count > 0 {
+                            if !stream.emit(action: .StreamThinkingChunk(
+                                sessionId: sessionId,
+                                messageId: messageId,
+                                delta: emitted.thinkingDelta)) {
+                                cancelled = true
+                                reading = false
+                            }
+                        }
+                        if reading && emitted.visibleDelta.count > 0 {
+                            if !stream.emit(action: .StreamChunk(
+                                sessionId: sessionId,
+                                messageId: messageId,
+                                delta: emitted.visibleDelta)) {
+                                cancelled = true
+                                reading = false
+                            }
+                        }
+                    },
+                    .Done => { reading = false },
+                    .Ignore => {},
+                }
+            },
+            .Ok(.None) => { reading = false },
+            .Err(err) => {
+                return emptyTurnOutcome(errorMessage: "Stream read error: " + err)
+            },
+        }
+    }
+
+    if !cancelled {
+        let tail = flushThinkFilter(filter: &acc.thinkFilter)
+        if tail.thinkingDelta.count > 0 {
+            acc.reasoningTextAcc = acc.reasoningTextAcc + tail.thinkingDelta
+            let _tok = stream.emit(action: .StreamThinkingChunk(
+                sessionId: sessionId,
+                messageId: messageId,
+                delta: tail.thinkingDelta))
+        }
+        if tail.visibleDelta.count > 0 {
+            acc.textAcc = acc.textAcc + tail.visibleDelta
+            let _ok = stream.emit(action: .StreamChunk(
+                sessionId: sessionId,
+                messageId: messageId,
+                delta: tail.visibleDelta))
+        }
+    }
+
+    return LlmTurnOutcome(
+        ok: !cancelled,
+        retryWithoutTools: false,
+        unauthorized: false,
+        rateLimited: false,
+        contextLengthExceeded: false,
+        cancelled: cancelled,
+        assistantText: acc.textAcc,
+        reasoning: LlmReasoning(
+            id: acc.reasoningId,
+            text: acc.reasoningTextAcc,
+            opaque: acc.reasoningOpaque),
+        toolCalls: acc.toolCalls,
+        usage: acc.usage,
+        finishReason: acc.finishReason,
+        responseId: "",
+        errorMessage: "")
+}

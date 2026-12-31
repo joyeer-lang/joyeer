@@ -1,3 +1,4 @@
+import Foundation
 import System
 
 enum Role {
@@ -47,13 +48,58 @@ enum SettingsTab {
 
 extension SettingsTab: Equatable {}
 
-struct ToolCall {
+enum SessionFilterKind {
+    All,
+    ChatsOnly,
+    ProjectsOnly,
+}
+
+extension SessionFilterKind: Equatable {}
+
+struct SessionGroup {
     let id: Int
+    var name: String
+    var folderPath: String
+    var collapsed: Bool
+}
+
+enum TaskKind {
+    ToolCall,
+    BackgroundTask,
+}
+
+extension TaskKind: Equatable {}
+
+enum TimelineItem {
+    Thinking(Int),
+    Text(Int),
+    Task(Int),
+    Error(Int),
+}
+
+extension TimelineItem: Equatable {}
+
+struct ThinkingStep {
+    let id: Int
+    var text: String
+    var expanded: Bool
+    var finished: Bool
+    let startedAtMs: Int
+    var durationMs: Int
+}
+
+struct TaskStep {
+    let id: Int
+    let kind: TaskKind
     let name: String
+    let title: String
     let summary: String
-    var detail: String
+    var inputDetail: String
+    var outputDetail: String
     var status: ToolStatus
     var expanded: Bool
+    let startedAtMs: Int
+    var durationMs: Int
 }
 
 enum DiffLineKind {
@@ -115,6 +161,21 @@ struct OllamaModelInfo {
     let sizeLabel: String
 }
 
+struct CopilotModelInfo {
+    let id: String
+    let name: String
+    let vendor: String
+    let family: String
+    let supportsChatCompletions: Bool = true
+    let supportsResponses: Bool = false
+    let supportsToolCalls: Bool = true
+    let supportsStreaming: Bool = true
+    let supportsReasoningEffort: Bool = false
+    let defaultReasoningEffort: String = ""
+    let maxPromptTokens: Int = 64000
+    let maxOutputTokens: Int = 8192
+}
+
 struct ConfiguredProvider {
     let id: Int
     let kind: ProviderKind
@@ -126,6 +187,7 @@ struct ConfiguredProvider {
     var ollamaReachable: Bool
     var autoFetched: Bool
     // GitHub Copilot fields
+    var githubHost: String
     var oauthToken: String
     var clientId: String
     var accountLogin: String
@@ -134,6 +196,9 @@ struct ConfiguredProvider {
     var sessionExpiresAt: Int
     var deviceUserCode: String
     var deviceVerificationUri: String
+    var copilotModels: [CopilotModelInfo]
+    var copilotModelsFetched: Bool
+    var showTokenPlaintext: Bool
     // Transient UI status
     var statusText: String
     var busy: Bool
@@ -147,9 +212,27 @@ struct McpServerConfig {
     var statusText: String
 }
 
+struct TokenUsage {
+    let promptTokens: Int = 0
+    let completionTokens: Int = 0
+    let cachedTokens: Int = 0
+    let reasoningTokens: Int = 0
+}
+
+struct HistoryToolCall {
+    let id: String
+    let name: String
+    let arguments: String
+}
+
 struct HistoryTurn {
     let role: Role
     let content: String
+    let reasoningText: String = ""
+    let reasoningOpaque: String = ""
+    let reasoningId: String = ""
+    let toolCalls: [HistoryToolCall] = []
+    let toolCallId: String = ""
 }
 
 struct ChatMessage {
@@ -157,17 +240,28 @@ struct ChatMessage {
     let role: Role
     var modelLabel: String
     var content: String
-    var thinking: String
-    var thinkingExpanded: Bool
-    var toolCalls: [ToolCall]
+    var timeline: [TimelineItem]
+    var thinkingSteps: [ThinkingStep]
+    var textBlocks: [String]
+    var taskSteps: [TaskStep]
+    var errorBlocks: [String]
+    var expandedGroups: [Int]
     let diff: DiffCard?
     var streaming: Bool
+    let startedAtMs: Int
+    var durationMs: Int
+    var usage: TokenUsage
+    var finishReason: String
+    var lastReasoningOpaque: String
+    var lastReasoningId: String
 }
 
 struct ChatSession {
     let id: Int
+    var groupId: Int = 0
     var title: String
     var targetLabel: String
+    var targetPath: String = ""
     var model: String
     var messages: [ChatMessage]
     var tokenCount: Int
@@ -196,6 +290,8 @@ struct AppState {
     var showAddProviderMenu: Bool
     var providerPickerSearch: String
     var expandedProviderId: Int
+    var copilotAuthProviderId: Int
+    var copilotAuthGeneration: Int
     var providers: [ConfiguredProvider]
     var activeProviderId: Int
     var nextProviderId: Int
@@ -206,12 +302,25 @@ struct AppState {
     var workspace: TargetWorkspace
     var overlays: [OverlayEntry]
     var nextOverlayId: Int
+    var sessionGroups: [SessionGroup]
+    var nextGroupId: Int
+    var chatsGroupCollapsed: Bool
+    var sessionFilterOpen: Bool
+    var sessionFilterKind: SessionFilterKind
+    var sessionSearch: String
+    var sidebarAddMenuOpen: Bool
+    var showAddGroupDialog: Bool
+    var addGroupPathInput: String
+    var addGroupNameInput: String
+    var addGroupError: String
     var sessions: [ChatSession]
     var activeSessionId: Int
     var draft: String
     var isStreaming: Bool
     var activeStreamMessageId: Int
     var composerModelMenuOpen: Bool
+    var composerAttachMenuOpen: Bool
+    var backgroundTasksExpanded: Bool
     var nextMessageId: Int
     var nextSessionId: Int
     var settingsNotice: String
@@ -243,16 +352,32 @@ enum AppAction {
     EditProviderUrlChanged(String),
     EditProviderModelChanged(String),
     EditProviderTokenChanged(String),
+    EditProviderHostChanged(String),
+    EditProviderClientIdChanged(String),
+    ToggleProviderTokenVisibility(providerId: Int),
     SelectProviderModel(providerId: Int, model: String),
     AutoDiscoverOllama,
     FetchOllamaModels(providerId: Int),
     OllamaModelsFetched(providerId: Int, ok: Bool, models: [OllamaModelInfo], status: String),
     DetectLocalCopilotToken(providerId: Int),
     StartCopilotDeviceFlow(providerId: Int),
-    CopilotDeviceCodeReady(providerId: Int, userCode: String, verificationUri: String, status: String),
-    CopilotAuthComplete(providerId: Int, ok: Bool, oauthToken: String, accountLogin: String, status: String),
+    CancelCopilotDeviceFlow,
+    CopilotDeviceCodeReady(providerId: Int, generation: Int, userCode: String, verificationUri: String, status: String),
+    CopilotAuthComplete(providerId: Int, generation: Int, ok: Bool, oauthToken: String, accountLogin: String, status: String),
     CopyCopilotDeviceCode(providerId: Int),
+    OpenCopilotVerificationUrl(providerId: Int),
+    SignOutCopilot(providerId: Int),
     TestCopilotConnection(providerId: Int),
+    FetchCopilotModels(providerId: Int),
+    CopilotModelsFetched(
+        providerId: Int,
+        ok: Bool,
+        models: [CopilotModelInfo],
+        sessionToken: String,
+        endpoint: String,
+        expiresAt: Int,
+        accountLogin: String,
+        status: String),
     CopilotSessionReady(
         providerId: Int,
         ok: Bool,
@@ -261,6 +386,7 @@ enum AppAction {
         expiresAt: Int,
         accountLogin: String,
         status: String),
+    BrowserLaunchResult(ok: Bool, message: String),
     SaveSettings,
     ToggleMcpServer,
     ToggleMcpReadOnly,
@@ -276,6 +402,26 @@ enum AppAction {
     ToggleOverlayApplied(Int),
     SelectSession(Int),
     NewSession,
+    NewChatSession,
+    NewGroupSession(Int),
+    DeleteSession(Int),
+    ToggleChatsGroup,
+    ToggleSessionGroup(Int),
+    ToggleSessionFilterMenu,
+    CloseSessionFilterMenu,
+    SetSessionFilterKind(SessionFilterKind),
+    SessionSearchChanged(String),
+    ClearSessionFilter,
+    ToggleSidebarAddMenu,
+    CloseSidebarAddMenu,
+    OpenAddGroupDialog,
+    CloseAddGroupDialog,
+    AddGroupPathChanged(String),
+    AddGroupNameChanged(String),
+    FillAddGroupCurrentDir,
+    FillAddGroupSamplePath,
+    ConfirmAddGroup,
+    RemoveSessionGroup(Int),
     DraftChanged(String),
     SubmitPrompt,
     StopStreaming,
@@ -283,14 +429,29 @@ enum AppAction {
     ToggleComposerModelMenu,
     CloseComposerModelMenu,
     SwitchComposerModel(providerId: Int, model: String),
-    ToggleThinking(messageId: Int),
+    ToggleComposerAttachMenu,
+    CloseComposerAttachMenu,
+    OpenInspectorFiles,
+    ToggleBackgroundTasksTray,
+    ToggleThinkingStep(messageId: Int, stepId: Int),
+    ToggleTaskStep(messageId: Int, stepId: Int),
+    ToggleActivityGroup(messageId: Int, groupKey: Int),
     CopyText(String),
-    ToggleToolCall(messageId: Int, toolId: Int),
     StreamThinkingChunk(sessionId: Int, messageId: Int, delta: String),
     StreamChunk(sessionId: Int, messageId: Int, delta: String),
-    StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String),
+    StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String, arguments: String),
     StreamToolFinish(sessionId: Int, messageId: Int, callId: Int, detail: String, status: ToolStatus),
     StreamToolCall(sessionId: Int, messageId: Int, name: String, summary: String, detail: String, status: ToolStatus),
+    StreamUsage(
+        sessionId: Int,
+        messageId: Int,
+        promptTokens: Int,
+        completionTokens: Int,
+        cachedTokens: Int,
+        reasoningTokens: Int,
+        finishReason: String,
+        reasoningOpaque: String,
+        reasoningId: String),
     StreamDecompiledCode(code: String),
     StreamDone(sessionId: Int, messageId: Int),
     StreamError(sessionId: Int, messageId: Int, error: String),
@@ -340,6 +501,26 @@ func makeEditProviderTokenChanged(value: String): AppAction {
     return .EditProviderTokenChanged(value)
 }
 
+func makeEditProviderHostChanged(value: String): AppAction {
+    return .EditProviderHostChanged(value)
+}
+
+func makeEditProviderClientIdChanged(value: String): AppAction {
+    return .EditProviderClientIdChanged(value)
+}
+
+func makeSessionSearchChanged(value: String): AppAction {
+    return .SessionSearchChanged(value)
+}
+
+func makeAddGroupPathChanged(value: String): AppAction {
+    return .AddGroupPathChanged(value)
+}
+
+func makeAddGroupNameChanged(value: String): AppAction {
+    return .AddGroupNameChanged(value)
+}
+
 func providerDisplayName(provider: ProviderKind): String {
     return match provider {
         .Ollama => "Ollama (Local)",
@@ -383,7 +564,7 @@ func activeModelName(state: borrowing AppState): String {
         if p.model.count > 0 { return p.model }
         return match p.kind {
             .Ollama => "",
-            .GitHubCopilot => defaultCopilotModel,
+            .GitHubCopilot => "",
             .Demo => "moss-local-demo",
         }
     }
@@ -412,13 +593,22 @@ func providerCardSubtitle(p: borrowing ConfiguredProvider): String {
             return "Local runtime at " + p.baseUrl
         },
         .GitHubCopilot => {
+            let hostLabel = if p.githubHost.count > 0 { p.githubHost } else { defaultGitHubHost }
+            let modelsSuffix = if p.copilotModels.count > 0 {
+                " · \(p.copilotModels.count) model(s)"
+            } else {
+                ""
+            }
+            if p.busy && p.deviceUserCode.count > 0 {
+                return "Waiting for GitHub Device Flow authorization (" + p.deviceUserCode + ") on " + hostLabel
+            }
             if p.accountLogin.count > 0 {
-                return "Provided by the GitHub account @" + p.accountLogin + " on github.com"
+                return "Signed in as @" + p.accountLogin + " on " + hostLabel + modelsSuffix
             }
             if p.oauthToken.count > 0 {
-                return "Provided by a GitHub Copilot OAuth token on github.com"
+                return "OAuth token configured on " + hostLabel + modelsSuffix
             }
-            return "Not signed in yet — click to sign in with GitHub or paste a token"
+            return "Not signed in yet — click to sign in with GitHub Device Flow"
         },
         .Demo => "Built-in offline preview powered by in-process Moss disassembly",
     }
@@ -433,4 +623,95 @@ func activeSessionIndex(state: borrowing AppState): Int {
         i += 1
     }
     return 0
+}
+
+func findSessionGroupIndex(groups: borrowing [SessionGroup], id: Int): Int {
+    if id <= 0 { return -1 }
+    var i = 0
+    while i < groups.count {
+        if groups[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func findSessionGroupByPath(groups: borrowing [SessionGroup], path: borrowing String): Int {
+    if path.count == 0 { return -1 }
+    var i = 0
+    while i < groups.count {
+        if groups[i].folderPath == path {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func maxSessionGroupId(groups: borrowing [SessionGroup]): Int {
+    var maxId = 0
+    var i = 0
+    while i < groups.count {
+        if groups[i].id > maxId {
+            maxId = groups[i].id
+        }
+        i += 1
+    }
+    return maxId
+}
+
+func projectGroupNameFromPath(path: borrowing String): String {
+    var end = path.count
+    while end > 0 && (path[end - 1] == 47 || path[end - 1] == 92 || path[end - 1] == 32) {
+        end -= 1
+    }
+    if end == 0 { return "Project" }
+    var lastSep = -1
+    var i = 0
+    while i < end {
+        if path[i] == 47 || path[i] == 92 {
+            lastSep = i
+        }
+        i += 1
+    }
+    let start = if lastSep >= 0 { lastSep + 1 } else { 0 }
+    if start >= end { return "Project" }
+    return substring(text: path, start: start, end: end)
+}
+
+func activeSessionGroupName(state: borrowing AppState): String {
+    let sIdx = activeSessionIndex(state: state)
+    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
+    let gid = state.sessions[sIdx].groupId
+    let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+    if gIdx >= 0 {
+        return state.sessionGroups[gIdx].name
+    }
+    return ""
+}
+
+func activeSessionGroupPath(state: borrowing AppState): String {
+    let sIdx = activeSessionIndex(state: state)
+    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
+    let gid = state.sessions[sIdx].groupId
+    let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+    if gIdx >= 0 {
+        return state.sessionGroups[gIdx].folderPath
+    }
+    return ""
+}
+
+func sessionHasActiveStream(state: borrowing AppState, session: borrowing ChatSession): Bool {
+    if !state.isStreaming || state.activeStreamMessageId < 0 {
+        return false
+    }
+    var i = 0
+    while i < session.messages.count {
+        if session.messages[i].id == state.activeStreamMessageId {
+            return true
+        }
+        i += 1
+    }
+    return false
 }

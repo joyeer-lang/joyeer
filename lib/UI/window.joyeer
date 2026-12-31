@@ -108,6 +108,13 @@ public func clipboardWrite(text: String): Result<Void, WindowError> {
     }
 }
 
+public func openUrl(url: String): Result<Void, WindowError> {
+    return match UI.PlatformHAL.openUrl(url: url) {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
 public enum MouseButton {
     Left,
     Right,

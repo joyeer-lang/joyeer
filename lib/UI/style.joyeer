@@ -60,6 +60,7 @@ public enum Style {
     Border(width: Float, color: Color),
     Shadow(blur: Float, offsetY: Float, color: Color),
     Hover([Style]),
+    FocusWithin([Style]),
     Transition(ms: Int),
     Group([Style]),
 }
@@ -95,6 +96,7 @@ public struct ResolvedStyle {
     public var shadowColor: Color = colorTransparent()
     public var transitionMs: Int = 0
     public var hover: HoverStyleOverride = HoverStyleOverride()
+    public var focusWithin: HoverStyleOverride = HoverStyleOverride()
 }
 
 public func defaultResolvedStyle(): ResolvedStyle {
@@ -374,6 +376,9 @@ func applyStyleList(styles: [Style], out: inout ResolvedStyle): Void {
             },
             .Hover(hoverStyles) => {
                 applyHoverStyleList(styles: hoverStyles, out: &out.hover)
+            },
+            .FocusWithin(focusStyles) => {
+                applyHoverStyleList(styles: focusStyles, out: &out.focusWithin)
             },
             .Transition(ms: ms) => {
                 &out.transitionMs = ms

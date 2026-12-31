@@ -870,7 +870,14 @@ public struct AppDriver<S, A: Copyable> {
                                         }
                                         &self.draggingTextNode = -1
                                     }
-                                    if hit.actionIndex >= 0 && hit.actionIndex < self.actions.count {
+                                    let effSafeForArrow = self.effectiveSafeArea()
+                                    if handleScrollArrowClick(
+                                        tree: &self.retained,
+                                        x: mx,
+                                        y: my,
+                                        safeArea: effSafeForArrow) {
+                                        &self.needsPaint = true
+                                    } else if hit.actionIndex >= 0 && hit.actionIndex < self.actions.count {
                                         &self.pendingActions.append(element: self.actions[hit.actionIndex])
                                     } else if self.retained.topmostModalNode < 0 && self.retained.topmostPopoverNode < 0 && self.options.customTitlebar && self.titlebar.height > 0.0 && my <= self.titlebar.height && self.draggingTextNode < 0 {
                                         let dx = mx - self.lastTitlebarClickX
@@ -941,7 +948,7 @@ public struct AppDriver<S, A: Copyable> {
                                 _ => {},
                             }
                         },
-                        .MouseWheel(deltaX: _, deltaY: dy, modifiers: _, timestampNs: _) => {
+                        .MouseWheel(deltaX: dx, deltaY: dy, modifiers: _, timestampNs: _) => {
                             let effSafe = self.effectiveSafeArea()
                             var scrolled = false
                             if self.draggingResizeIdentity.count > 0 {
@@ -951,11 +958,16 @@ public struct AppDriver<S, A: Copyable> {
                                 &self.retained.nodes[rIdx].hovered = true
                             }
                         } else if self.lastMouseX >= 0.0 && self.lastMouseY >= 0.0 {
+                                let wheelHit = hitTest(tree: self.retained, x: self.lastMouseX, y: self.lastMouseY)
+                                let isHorizTarget = wheelHit.scrollNodeIndex >= 0 &&
+                                    wheelHit.scrollNodeIndex < self.retained.nodes.count &&
+                                    self.retained.nodes[wheelHit.scrollNodeIndex].style.flex.direction == .Row
+                                let effDelta = if isHorizTarget && dx != 0.0 { dx } else { dy }
                                 scrolled = scrollAt(
                                     tree: &self.retained,
                                     x: self.lastMouseX,
                                     y: self.lastMouseY,
-                                    deltaY: dy,
+                                    deltaY: effDelta,
                                     safeArea: effSafe)
                             }
                             if !scrolled {

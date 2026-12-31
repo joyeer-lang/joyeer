@@ -1,0 +1,789 @@
+import UI
+import System
+
+// =========================================================================
+// Left Sidebar: GitHub Copilot-Style Grouped Sessions (Chats + Projects/Folders)
+// =========================================================================
+
+func sessionMatchesSearch(
+    sess: borrowing ChatSession,
+    groupName: borrowing String,
+    query: borrowing String): Bool {
+    if query.count == 0 { return true }
+    if containsAsciiCaseInsensitive(haystack: sess.title, needle: query) { return true }
+    if sess.targetLabel.count > 0 && containsAsciiCaseInsensitive(haystack: sess.targetLabel, needle: query) {
+        return true
+    }
+    if groupName.count > 0 && containsAsciiCaseInsensitive(haystack: groupName, needle: query) {
+        return true
+    }
+    return false
+}
+
+func sessionsForGroup(
+    state: borrowing AppState,
+    groupId: Int,
+    groupName: borrowing String): [ChatSession] {
+    var out: [ChatSession] = []
+    let q = trimAsciiSpaces(text: state.sessionSearch)
+    var i = 0
+    while i < state.sessions.count {
+        let s = state.sessions[i]
+        if s.groupId == groupId && sessionMatchesSearch(sess: s, groupName: groupName, query: q) {
+            &out.append(element: s)
+        }
+        i += 1
+    }
+    return out
+}
+
+func sessionFilterLabel(kind: SessionFilterKind): String {
+    return match kind {
+        .All => "All",
+        .ChatsOnly => "Chats",
+        .ProjectsOnly => "Projects",
+    }
+}
+
+func viewSessionTreeRow(state: AppState, sess: ChatSession): Element<AppAction> {
+    let isActive = sess.id == state.activeSessionId
+    let isRunning = sessionHasActiveStream(state: state, session: sess)
+    let dotColor = if isRunning {
+        convStatusRunning()
+    } else if isActive {
+        convAccentWarmSoft()
+    } else {
+        colorRgb8(r: 100, g: 116, b: 139)
+    }
+
+    return HStack(
+        gap: 4.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .Align(.Center),
+            .PaddingEdges(Edges(top: 0.0, right: 6.0, bottom: 0.0, left: 12.0)),
+            .CornerRadius(8.0),
+            .Background(if isActive { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+            .Transition(ms: 90),
+            .Hover([.Background(if isActive {
+                colorRgb8(r: 34, g: 45, b: 65)
+            } else {
+                colorRgb8(r: 24, g: 31, b: 46)
+            })]),
+        ],
+        key: "sess-\(sess.id)") {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(9.0),
+                .Align(.Center),
+                .FlexGrow(1.0),
+                .MinWidth(.Px(0.0)),
+                .PaddingEdges(Edges(top: 7.0, right: 2.0, bottom: 7.0, left: 2.0)),
+            ],
+            key: "sess-select-\(sess.id)",
+            onClick: .Some(.SelectSession(sess.id))) {
+            View(styles: [
+                .Width(.Px(6.5)),
+                .Height(.Px(6.5)),
+                .CornerRadius(4.0),
+                .Background(dotColor),
+                .FlexShrink(0.0),
+            ]) {}
+            Text(
+                value: truncateSingleLineTitle(text: sess.title, maxBytes: 28),
+                styles: [
+                    .FontSize(12.8),
+                    .FontWeight(if isActive { .SemiBold } else { .Regular }),
+                    .Color(if isActive { convTextPrimary() } else { convTextBody() }),
+                    .FlexGrow(1.0),
+                    .MinWidth(.Px(0.0)),
+                ])
+        }
+        if isActive && state.sessions.count > 1 {
+            View(
+                styles: [
+                    .Width(.Px(20.0)),
+                    .Height(.Px(20.0)),
+                    .CornerRadius(5.0),
+                    .Justify(.Center),
+                    .Align(.Center),
+                    .FlexShrink(0.0),
+                    .Transition(ms: 80),
+                    .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 18))]),
+                ],
+                key: "sess-delete-\(sess.id)",
+                onClick: .Some(.DeleteSession(sess.id))) {
+                Icon(name: .X, size: 11.5, color: convTextMuted())
+            }
+        }
+    }
+}
+
+func viewSessionGroupHeader(
+    icon: LucideIcon,
+    iconColor: Color,
+    title: String,
+    collapsed: Bool,
+    count: Int,
+    onToggle: AppAction,
+    onNewSession: AppAction,
+    onRemove: AppAction?,
+    headerKey: String,
+    addKey: String,
+    removeKey: String): Element<AppAction> {
+    return HStack(
+        gap: 2.0,
+        styles: [
+            .Width(.Percent(100.0)),
+            .Align(.Center),
+            .PaddingEdges(Edges(top: 1.0, right: 2.0, bottom: 1.0, left: 4.0)),
+            .CornerRadius(7.0),
+            .Transition(ms: 90),
+            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 10))]),
+        ]) {
+        View(
+            styles: [
+                .FlexDirection(.Row),
+                .Gap(8.0),
+                .Align(.Center),
+                .FlexGrow(1.0),
+                .MinWidth(.Px(0.0)),
+                .PaddingXY(horizontal: 4.0, vertical: 6.0),
+            ],
+            key: headerKey,
+            onClick: .Some(onToggle)) {
+            Icon(name: icon, size: 15.0, color: iconColor)
+            Text(
+                value: truncateSingleLineTitle(text: title, maxBytes: 24),
+                styles: [
+                    .FontSize(13.0),
+                    .FontWeight(.Medium),
+                    .Color(convTextPrimary()),
+                    .FlexGrow(1.0),
+                    .MinWidth(.Px(0.0)),
+                ])
+            if collapsed && count > 0 {
+                Text(
+                    value: "\(count)",
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(10.5),
+                        .Color(convTextMuted()),
+                        .PaddingXY(horizontal: 5.0, vertical: 1.0),
+                        .CornerRadius(999.0),
+                        .Background(colorRgba8(r: 255, g: 255, b: 255, a: 12)),
+                    ])
+            }
+        }
+        View(
+            styles: [
+                .Width(.Px(22.0)),
+                .Height(.Px(22.0)),
+                .CornerRadius(5.0),
+                .Justify(.Center),
+                .Align(.Center),
+                .FlexShrink(0.0),
+                .Transition(ms: 80),
+                .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 18))]),
+            ],
+            key: addKey,
+            onClick: .Some(onNewSession)) {
+            Icon(name: .Plus, size: 13.0, color: convTextSecondary())
+        }
+        match onRemove {
+            .Some(rmAct) => {
+                View(
+                    styles: [
+                        .Width(.Px(22.0)),
+                        .Height(.Px(22.0)),
+                        .CornerRadius(5.0),
+                        .Justify(.Center),
+                        .Align(.Center),
+                        .FlexShrink(0.0),
+                        .Transition(ms: 80),
+                        .Hover([.Background(colorRgba8(r: 248, g: 113, b: 113, a: 28))]),
+                    ],
+                    key: removeKey,
+                    onClick: .Some(rmAct)) {
+                    Icon(name: .X, size: 11.5, color: convTextMuted())
+                }
+            },
+            .None => {},
+        }
+    }
+}
+
+func viewSidebarFilterButton(state: AppState): Element<AppAction> {
+    let hasFilter = state.sessionFilterKind != .All || trimAsciiSpaces(text: state.sessionSearch).count > 0
+    return View(
+        styles: [
+            .Width(.Px(26.0)),
+            .Height(.Px(26.0)),
+            .CornerRadius(6.0),
+            .Justify(.Center),
+            .Align(.Center),
+            .FlexShrink(0.0),
+            .Background(if state.sessionFilterOpen || hasFilter {
+                colorRgba8(r: 255, g: 255, b: 255, a: 18)
+            } else {
+                colorTransparent()
+            }),
+            .Transition(ms: 90),
+            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
+        ],
+        key: "sidebar-filter-btn",
+        onClick: .Some(.ToggleSessionFilterMenu)) {
+        Icon(
+            name: .SlidersHorizontal,
+            size: 13.5,
+            color: if hasFilter { convAccentWarmSoft() } else { convTextSecondary() })
+        if state.sessionFilterOpen {
+            Popover(
+                placement: .BottomStart,
+                offset: 6.0,
+                onDismiss: .Some(.CloseSessionFilterMenu),
+                width: .Px(244.0),
+                maxHeight: .Px(320.0),
+                key: "sidebar-filter-popover") {
+                VStack(gap: 6.0, styles: [.Padding(8.0)]) {
+                    TextArea(
+                        value: state.sessionSearch,
+                        placeholder: "Filter sessions or projects...",
+                        onChange: makeSessionSearchChanged,
+                        onSubmit: .Some(.CloseSessionFilterMenu),
+                        styles: [
+                            .Width(.Percent(100.0)),
+                            .MinHeight(.Px(30.0)),
+                            .FontSize(12.0),
+                        ],
+                        key: "sidebar-search-input")
+                    Divider(color: convBorderSubtle())
+                    DropdownMenuItem(
+                        title: "All sessions",
+                        onClick: .SetSessionFilterKind(.All),
+                        icon: .Some(.Layers),
+                        iconColor: convTextSecondary(),
+                        selected: state.sessionFilterKind == .All,
+                        key: "filter-kind-all")
+                    DropdownMenuItem(
+                        title: "Chats only",
+                        onClick: .SetSessionFilterKind(.ChatsOnly),
+                        icon: .Some(.MessageSquare),
+                        iconColor: convTextSecondary(),
+                        selected: state.sessionFilterKind == .ChatsOnly,
+                        key: "filter-kind-chats")
+                    DropdownMenuItem(
+                        title: "Projects & folders only",
+                        onClick: .SetSessionFilterKind(.ProjectsOnly),
+                        icon: .Some(.Folder),
+                        iconColor: convTextSecondary(),
+                        selected: state.sessionFilterKind == .ProjectsOnly,
+                        key: "filter-kind-projects")
+                    if hasFilter {
+                        Divider(color: convBorderSubtle())
+                        DropdownMenuItem(
+                            title: "Clear filter",
+                            onClick: .ClearSessionFilter,
+                            icon: .Some(.X),
+                            iconColor: convAccentWarmSoft(),
+                            key: "filter-kind-clear")
+                    }
+                }
+            }
+        }
+    }
+}
+
+func viewSidebarAddButton(state: AppState): Element<AppAction> {
+    let sIdx = activeSessionIndex(state: state)
+    let activeGroupId = if sIdx >= 0 && sIdx < state.sessions.count {
+        state.sessions[sIdx].groupId
+    } else {
+        0
+    }
+    let activeGrpIdx = findSessionGroupIndex(groups: state.sessionGroups, id: activeGroupId)
+
+    return View(
+        styles: [
+            .Width(.Px(26.0)),
+            .Height(.Px(26.0)),
+            .CornerRadius(6.0),
+            .Justify(.Center),
+            .Align(.Center),
+            .FlexShrink(0.0),
+            .Background(if state.sidebarAddMenuOpen {
+                colorRgba8(r: 255, g: 255, b: 255, a: 18)
+            } else {
+                colorTransparent()
+            }),
+            .Transition(ms: 90),
+            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
+        ],
+        key: "sidebar-add-btn",
+        onClick: .Some(.ToggleSidebarAddMenu)) {
+        Icon(name: .Plus, size: 15.0, color: convTextSecondary())
+        if state.sidebarAddMenuOpen {
+            Popover(
+                placement: .BottomStart,
+                offset: 6.0,
+                onDismiss: .Some(.CloseSidebarAddMenu),
+                width: .Px(250.0),
+                maxHeight: .Px(300.0),
+                key: "sidebar-add-popover") {
+                VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+                    DropdownMenuItem(
+                        title: "New Chat",
+                        onClick: .NewChatSession,
+                        description: "Standalone chat without project context",
+                        icon: .Some(.MessageSquare),
+                        iconColor: colorRgb8(r: 147, g: 197, b: 253),
+                        iconBackground: colorRgba8(r: 59, g: 130, b: 246, a: 28),
+                        key: "sidebar-menu-new-chat")
+                    if activeGrpIdx >= 0 {
+                        let activeGrp = state.sessionGroups[activeGrpIdx]
+                        DropdownMenuItem(
+                            title: "New session in " + activeGrp.name,
+                            onClick: .NewGroupSession(activeGrp.id),
+                            description: "Scoped to this project / folder group",
+                            icon: .Some(.Sparkles),
+                            iconColor: convAccentWarmSoft(),
+                            iconBackground: colorRgba8(r: 217, g: 119, b: 87, a: 28),
+                            key: "sidebar-menu-new-active-group")
+                    }
+                    Divider(color: convBorderSubtle())
+                    DropdownMenuItem(
+                        title: "Add Project or Folder...",
+                        onClick: .OpenAddGroupDialog,
+                        description: "Group sessions by folder or JAR/APK target",
+                        icon: .Some(.Folder),
+                        iconColor: colorRgb8(r: 110, g: 231, b: 183),
+                        iconBackground: colorRgba8(r: 16, g: 185, b: 129, a: 28),
+                        key: "sidebar-menu-add-group")
+                }
+            }
+        }
+    }
+}
+
+func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
+    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
+    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
+    let trimmedSearch = trimAsciiSpaces(text: state.sessionSearch)
+    let hasFilter = state.sessionFilterKind != .All || trimmedSearch.count > 0
+    let chatSessions = sessionsForGroup(state: state, groupId: 0, groupName: "Chats")
+    let showChats = state.sessionFilterKind != .ProjectsOnly
+    let showProjects = state.sessionFilterKind != .ChatsOnly
+
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .Width(.Px(state.sidebarWidth)),
+            .MinWidth(.Px(minSidebarWidth)),
+            .FlexShrink(0.4),
+            .Height(.Percent(100.0)),
+            .Background(colorRgb8(r: 17, g: 22, b: 32)),
+        ],
+        key: "sidebar") {
+        // Unified titlebar strip
+        HStack(
+            gap: 8.0,
+            styles: [
+                .Height(.Px(tbHeight)),
+                .FlexShrink(0.0),
+                .Align(.Center),
+                .PaddingEdges(Edges(top: 0.0, right: 12.0, bottom: 0.0, left: toggleLeftPad)),
+            ]) {
+            SidebarToggleButton(
+                expanded: true,
+                onClick: .ToggleSidebar,
+                iconColor: colorRgb8(r: 148, g: 163, b: 184),
+                hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
+                key: "sidebar-toggle")
+            Text(
+                value: "MOSS CODE",
+                styles: [.FontSize(11.5), .FontWeight(.Bold), .Color(colorRgb8(r: 217, g: 119, b: 87))])
+        }
+
+        VStack(
+            gap: 8.0,
+            styles: [
+                .FlexGrow(1.0),
+                .PaddingEdges(Edges(top: 4.0, right: 10.0, bottom: 12.0, left: 10.0)),
+            ]) {
+            // GitHub Copilot-style "Sessions" header with filter + add buttons
+            HStack(
+                gap: 4.0,
+                styles: [
+                    .Align(.Center),
+                    .PaddingEdges(Edges(top: 2.0, right: 2.0, bottom: 2.0, left: 6.0)),
+                ],
+                key: "sidebar-sessions-header") {
+                Text(
+                    value: "Sessions",
+                    styles: [
+                        .FontSize(12.5),
+                        .FontWeight(.SemiBold),
+                        .Color(convTextSecondary()),
+                    ])
+                Spacer()
+                viewSidebarFilterButton(state: state)
+                viewSidebarAddButton(state: state)
+            }
+
+            // Active filter indicator bar
+            if hasFilter {
+                HStack(
+                    gap: 6.0,
+                    styles: [
+                        .Align(.Center),
+                        .PaddingXY(horizontal: 8.0, vertical: 4.5),
+                        .CornerRadius(6.0),
+                        .Background(colorRgba8(r: 217, g: 119, b: 87, a: 20)),
+                        .Border(width: 1.0, color: colorRgba8(r: 217, g: 119, b: 87, a: 52)),
+                    ],
+                    key: "sidebar-active-filter") {
+                    Text(
+                        value: if trimmedSearch.count > 0 {
+                            sessionFilterLabel(kind: state.sessionFilterKind) + " · \"" +
+                                truncateSingleLineTitle(text: trimmedSearch, maxBytes: 14) + "\""
+                        } else {
+                            "Filter: " + sessionFilterLabel(kind: state.sessionFilterKind)
+                        },
+                        styles: [
+                            .FontSize(11.0),
+                            .Color(convAccentWarmSoft()),
+                            .FlexGrow(1.0),
+                            .MinWidth(.Px(0.0)),
+                        ])
+                    View(
+                        styles: [
+                            .PaddingXY(horizontal: 4.0, vertical: 1.0),
+                            .CornerRadius(4.0),
+                            .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
+                        ],
+                        key: "sidebar-clear-filter",
+                        onClick: .Some(.ClearSessionFilter)) {
+                        Text(value: "Clear", styles: [.FontSize(10.5), .FontWeight(.SemiBold), .Color(convTextPrimary())])
+                    }
+                }
+            }
+
+            // Grouped session tree: Chats + Project / Folder groups
+            ScrollView(styles: [.FlexGrow(1.0), .Gap(4.0)], key: "sessions-scroll") {
+                if showChats {
+                    let expandChats = !state.chatsGroupCollapsed || (trimmedSearch.count > 0 && chatSessions.count > 0)
+                    VStack(gap: 2.0, key: "group-section-chats") {
+                        viewSessionGroupHeader(
+                            icon: .MessageSquare,
+                            iconColor: convTextSecondary(),
+                            title: "Chats",
+                            collapsed: !expandChats,
+                            count: chatSessions.count,
+                            onToggle: .ToggleChatsGroup,
+                            onNewSession: .NewChatSession,
+                            onRemove: nil,
+                            headerKey: "group-header-chats",
+                            addKey: "group-add-chat",
+                            removeKey: "")
+                        if expandChats {
+                            for sess in chatSessions {
+                                viewSessionTreeRow(state: state, sess: sess)
+                            }
+                        }
+                    }
+                }
+
+                if showProjects {
+                    for grp in state.sessionGroups {
+                        let grpSessions = sessionsForGroup(state: state, groupId: grp.id, groupName: grp.name)
+                        let groupNameMatches = trimmedSearch.count == 0 ||
+                            containsAsciiCaseInsensitive(haystack: grp.name, needle: trimmedSearch) ||
+                            containsAsciiCaseInsensitive(haystack: grp.folderPath, needle: trimmedSearch)
+                        if groupNameMatches || grpSessions.count > 0 {
+                            let expandGrp = !grp.collapsed || (trimmedSearch.count > 0 && grpSessions.count > 0)
+                            VStack(gap: 2.0, key: "group-section-\(grp.id)") {
+                                viewSessionGroupHeader(
+                                    icon: .Folder,
+                                    iconColor: convTextSecondary(),
+                                    title: grp.name,
+                                    collapsed: !expandGrp,
+                                    count: grpSessions.count,
+                                    onToggle: .ToggleSessionGroup(grp.id),
+                                    onNewSession: .NewGroupSession(grp.id),
+                                    onRemove: .Some(.RemoveSessionGroup(grp.id)),
+                                    headerKey: "group-header-\(grp.id)",
+                                    addKey: "group-new-sess-\(grp.id)",
+                                    removeKey: "group-remove-\(grp.id)")
+                                if expandGrp {
+                                    if grpSessions.count == 0 {
+                                        View(
+                                            styles: [
+                                                .FlexDirection(.Row),
+                                                .Gap(7.0),
+                                                .Align(.Center),
+                                                .PaddingEdges(Edges(top: 6.0, right: 8.0, bottom: 6.0, left: 22.0)),
+                                                .CornerRadius(7.0),
+                                                .Hover([.Background(colorRgb8(r: 24, g: 31, b: 46))]),
+                                            ],
+                                            key: "group-empty-new-\(grp.id)",
+                                            onClick: .Some(.NewGroupSession(grp.id))) {
+                                            Icon(name: .Plus, size: 11.5, color: convTextMuted())
+                                            Text(
+                                                value: "New session",
+                                                styles: [.FontSize(12.0), .Color(convTextMuted())])
+                                        }
+                                    } else {
+                                        for sess in grpSessions {
+                                            viewSessionTreeRow(state: state, sess: sess)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Discoverable prompt when no Project / Folder groups exist yet
+                    if state.sessionGroups.count == 0 && trimmedSearch.count == 0 {
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(8.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 8.0, vertical: 7.0),
+                                .CornerRadius(7.0),
+                                .Transition(ms: 90),
+                                .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 10))]),
+                            ],
+                            key: "sidebar-empty-add-group",
+                            onClick: .Some(.OpenAddGroupDialog)) {
+                            Icon(name: .Folder, size: 14.5, color: convTextMuted())
+                            Text(
+                                value: "Add project or folder...",
+                                styles: [.FontSize(12.5), .Color(convTextMuted())])
+                        }
+                    }
+                }
+            }
+
+            Divider()
+            // Live MCP status indicator pill
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(8.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                    .CornerRadius(8.0),
+                    .Background(if state.mcp.running { colorRgb8(r: 20, g: 52, b: 40) } else { colorRgb8(r: 13, g: 17, b: 23) }),
+                    .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                ],
+                key: "sidebar-mcp",
+                onClick: .Some(.ToggleMcpServer)) {
+                Icon(
+                    name: .Radio,
+                    size: 14.0,
+                    color: if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 148, g: 163, b: 184) })
+                Text(
+                    value: if state.mcp.running { "MCP :\(state.mcp.port) ON" } else { "Start Live MCP" },
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.5),
+                        .FontWeight(.SemiBold),
+                        .Color(if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                    ])
+            }
+
+            // Settings button
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(8.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                    .CornerRadius(8.0),
+                    .Background(if state.showSettings { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
+                    .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
+                ],
+                key: "sidebar-settings",
+                onClick: .Some(.ToggleSettings)) {
+                Icon(
+                    name: .Settings,
+                    size: 16.0,
+                    color: if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
+                Text(
+                    value: "Settings (Providers & MCP)",
+                    styles: [
+                        .FontSize(12.5),
+                        .FontWeight(if state.showSettings { .SemiBold } else { .Regular }),
+                        .Color(if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
+                    ])
+            }
+        }
+    }
+}
+
+// =========================================================================
+// Add Project / Folder Modal Dialog
+// =========================================================================
+
+func describeGroupPathStatus(rawPath: borrowing String): String {
+    let trimmed = trimAsciiSpaces(text: rawPath)
+    if trimmed.count == 0 {
+        return "Optional — leave empty to create a logical project group by name."
+    }
+    return match fileKind(path: trimmed) {
+        .Ok(.Directory) => "Local folder detected — sessions in this group inherit this project directory.",
+        .Ok(.File) => "Binary/file detected — sessions in this group open this target automatically.",
+        _ => "Path not found on disk yet — will still be saved as the group's path.",
+    }
+}
+
+func viewAddGroupDialog(state: AppState): Element<AppAction> {
+    let trimmedPath = trimAsciiSpaces(text: state.addGroupPathInput)
+    let suggestedName = if trimmedPath.count > 0 {
+        projectGroupNameFromPath(path: trimmedPath)
+    } else {
+        "e.g. joyeer-lang"
+    }
+    let pathStatus = describeGroupPathStatus(rawPath: state.addGroupPathInput)
+    let samplePath = defaultSampleTargetPath()
+
+    return Dialog(
+        onDismiss: .Some(.CloseAddGroupDialog),
+        width: .Px(480.0),
+        maxWidth: .Px(520.0),
+        cornerRadius: 14.0,
+        key: "add-group-dialog") {
+        VStack(gap: 14.0, styles: [.Padding(20.0)]) {
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                View(styles: [
+                    .Width(.Px(32.0)),
+                    .Height(.Px(32.0)),
+                    .CornerRadius(8.0),
+                    .Background(colorRgba8(r: 16, g: 185, b: 129, a: 30)),
+                    .Justify(.Center),
+                    .Align(.Center),
+                ]) {
+                    Icon(name: .Folder, size: 16.5, color: colorRgb8(r: 110, g: 231, b: 183))
+                }
+                VStack(gap: 2.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
+                    Text(
+                        value: "Add Project or Folder",
+                        styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
+                    Text(
+                        value: "Organize sessions by repository folder or JVM binary target.",
+                        styles: [.FontSize(12.0), .Color(convTextSecondary())])
+                }
+                View(
+                    styles: [
+                        .Width(.Px(26.0)),
+                        .Height(.Px(26.0)),
+                        .CornerRadius(6.0),
+                        .Justify(.Center),
+                        .Align(.Center),
+                        .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
+                    ],
+                    key: "add-group-close",
+                    onClick: .Some(.CloseAddGroupDialog)) {
+                    Icon(name: .X, size: 14.5, color: convTextSecondary())
+                }
+            }
+
+            Divider(color: convBorderSubtle())
+
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Folder or Binary Path",
+                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
+                TextArea(
+                    value: state.addGroupPathInput,
+                    placeholder: "C:\\Source\\joyeer-lang or path\\to\\app.jar",
+                    onChange: makeAddGroupPathChanged,
+                    onSubmit: .Some(.ConfirmAddGroup),
+                    styles: [
+                        .Width(.Percent(100.0)),
+                        .MinHeight(.Px(34.0)),
+                        .FontFamily(.Mono),
+                        .FontSize(12.0),
+                    ],
+                    key: "add-group-path-input")
+                HStack(gap: 6.0, styles: [.Align(.Center)]) {
+                    Button(
+                        label: "Use Current Folder",
+                        onClick: .FillAddGroupCurrentDir,
+                        styles: [
+                            .FontSize(11.0),
+                            .PaddingXY(horizontal: 9.0, vertical: 4.5),
+                            .Background(colorRgb8(r: 30, g: 40, b: 58)),
+                            .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
+                        ],
+                        key: "btn-fill-cwd")
+                    if samplePath.count > 0 {
+                        Button(
+                            label: "Sample Fixtures.jar",
+                            onClick: .FillAddGroupSamplePath,
+                            styles: [
+                                .FontSize(11.0),
+                                .PaddingXY(horizontal: 9.0, vertical: 4.5),
+                                .Background(colorRgb8(r: 30, g: 40, b: 58)),
+                                .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
+                            ],
+                            key: "btn-fill-sample")
+                    }
+                }
+                Text(
+                    value: pathStatus,
+                    styles: [.FontSize(11.2), .Color(convTextMuted())])
+            }
+
+            VStack(gap: 6.0) {
+                Text(
+                    value: "Project Name (optional)",
+                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
+                TextArea(
+                    value: state.addGroupNameInput,
+                    placeholder: suggestedName,
+                    onChange: makeAddGroupNameChanged,
+                    onSubmit: .Some(.ConfirmAddGroup),
+                    styles: [
+                        .Width(.Percent(100.0)),
+                        .MinHeight(.Px(34.0)),
+                        .FontSize(12.5),
+                    ],
+                    key: "add-group-name-input")
+            }
+
+            if state.addGroupError.count > 0 {
+                Text(
+                    value: state.addGroupError,
+                    styles: [.FontSize(11.8), .Color(convStatusError())])
+            }
+
+            Divider(color: convBorderSubtle())
+
+            HStack(gap: 8.0, styles: [.Justify(.End), .Align(.Center)]) {
+                Button(
+                    label: "Cancel",
+                    onClick: .CloseAddGroupDialog,
+                    styles: [
+                        .FontSize(12.5),
+                        .PaddingXY(horizontal: 14.0, vertical: 7.0),
+                        .Background(colorRgb8(r: 30, g: 40, b: 58)),
+                        .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
+                    ],
+                    key: "btn-cancel-add-group")
+                Button(
+                    label: "Add Project",
+                    onClick: .ConfirmAddGroup,
+                    styles: [
+                        .FontSize(12.5),
+                        .PaddingXY(horizontal: 14.0, vertical: 7.0),
+                        .Background(convAccentWarm()),
+                        .Hover([.Background(convAccentWarmSoft())]),
+                    ],
+                    key: "btn-confirm-add-group")
+            }
+        }
+    }
+}

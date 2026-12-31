@@ -3,12 +3,14 @@
 #include "ui_native.h"
 
 #include <math.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windowsx.h>
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 
@@ -1354,6 +1356,22 @@ int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len) {
     }
     CloseClipboard();
     return JOYEER_UI_OK;
+}
+
+int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
+    if (url_len <= 0 || !url_utf8) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    const int has_https = (url_len >= 8 && _strnicmp((const char*)url_utf8, "https://", 8) == 0);
+    const int has_http = (url_len >= 7 && _strnicmp((const char*)url_utf8, "http://", 7) == 0);
+    if (!has_https && !has_http) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char*)url_utf8, (int)url_len, NULL, 0);
+    if (wlen <= 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    wchar_t* wide = (wchar_t*)malloc((size_t)(wlen + 1) * sizeof(wchar_t));
+    if (!wide) return JOYEER_UI_ERR_PLATFORM;
+    MultiByteToWideChar(CP_UTF8, 0, (const char*)url_utf8, (int)url_len, wide, wlen);
+    wide[wlen] = 0;
+    HINSTANCE res = ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
+    free(wide);
+    return ((INT_PTR)res > 32) ? JOYEER_UI_OK : JOYEER_UI_ERR_PLATFORM;
 }
 
 int32_t joyeer_ui_atlas_create(

@@ -9,6 +9,8 @@ public enum FlexDirection {
     Column,
 }
 
+extension FlexDirection: Equatable {}
+
 public enum PositionType {
     Relative,
     Absolute,
