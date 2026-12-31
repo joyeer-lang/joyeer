@@ -1,6 +1,6 @@
 # Moss Code — JVM Decompiler & AI Workbench (MVP)
 
-Pure-native GPU-rendered desktop decompiler and MCP server written in Joyeer, linking the in-process [Moss](../../tools/moss/README.md) JVM analysis engine (`moss.jvm`, `moss.archive`, `moss.analysis`, `moss.output`, `moss.cli`) directly with `lib/UI` and `lib/Http`.
+Pure-native GPU-rendered desktop decompiler and MCP server written in Joyeer, linking the in-process [Moss](../moss/README.md) JVM analysis engine (`moss.jvm`, `moss.archive`, `moss.analysis`, `moss.output`, `moss.cli`) directly with `lib/UI` and `lib/Http`.
 
 ## Capabilities
 
@@ -19,7 +19,7 @@ Pure-native GPU-rendered desktop decompiler and MCP server written in Joyeer, li
 From an MSVC Developer shell matching your target architecture (with `JOYEER_BUILD_UI=ON` and `JOYEER_BUILD_COMPRESSION=ON`):
 
 ```text
-out/build/arm64-debug/bin/fern build --compiler out/build/arm64-debug/bin/joyeer --manifest-path example/moss-code/project.toml --bin-dir target/bin
+out/build/arm64-debug/bin/fern build --compiler out/build/arm64-debug/bin/joyeer --manifest-path tools/moss-code/project.toml --bin-dir target/bin
 target/bin/moss-code --smoke-test
 target/bin/moss-code --target tools/moss/tests/fixtures/jvm/Fixtures.jar
 ```

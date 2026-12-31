@@ -421,7 +421,7 @@ implementation, and area reviewer sign-off.
   rect, `NSPasteboard` clipboard, `NSCursor` switching), `ui_coretext.m`,
   `ui_sokol.c` (`SOKOL_METAL`); verified on macOS ARM64 by `UI.NativeOracle`,
   `UI.TestsDebug`, `UI.TestsOptimized`, `UI.Fern` (4/4), and
-  `example/moss-code/` (`--smoke-test` + live launch at `0.0%` idle CPU).
+  `tools/moss-code/` (`--smoke-test` + live launch at `0.0%` idle CPU).
 - [ ] **Linux backend.** Implement `Wayland`/`X11` window + `HarfBuzz`/`FreeType`
   text shim alongside `sokol_gfx` (`SOKOL_GLCORE` / `SOKOL_VULKAN`) behind
   `PlatformHAL`.
