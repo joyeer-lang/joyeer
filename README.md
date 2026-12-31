@@ -89,8 +89,8 @@ See the [fern guide](docs/impl/fern.md) for workspaces and manifests, and the
   web server using worker tasks, channels, and TCP networking
 - [`example/ui-gallery/`](example/ui-gallery/README.md) — GPU-rendered desktop
   UI showcase (`lib/UI/`)
-- [`example/moss-code/`](example/moss-code/project.toml) — native GPU-rendered
-  desktop coding client with Markdown, diffs, and SSE streaming
+- [`tools/moss-code/`](tools/moss-code/README.md) — native GPU-rendered
+  JVM decompiler and AI workbench with Markdown, diffs, and SSE streaming
 - [`example/ui-ios-todo/`](example/ui-ios-todo/README.md) — iOS/iPadOS Todo app
   sample
 

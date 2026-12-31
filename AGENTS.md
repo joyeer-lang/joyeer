@@ -148,6 +148,7 @@ source -> lexer -> parser -> name resolution -> type checking
 | Local project manager | [Fern](docs/impl/fern.md) |
 | Benchmarks and performance baselines | [Benchmarks](benchmark/README.md) |
 | JVM inspection tool | [Moss README](tools/moss/README.md) and [instructions](tools/moss/AGENTS.md) |
+| JVM decompiler & AI workbench | [Moss Code README](tools/moss-code/README.md) |
 | All documentation | [Index](docs/README.md) |
 
 Keep this file focused on current development rules. Put implementation detail
