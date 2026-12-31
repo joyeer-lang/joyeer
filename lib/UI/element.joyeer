@@ -17,6 +17,7 @@ public enum ElementKind<A: Copyable> {
     Button(label: String, onClick: A?),
     Checkbox(label: String, checked: Bool, onToggle: A?),
     ScrollView,
+    HorizontalScrollView(showArrows: Bool),
     ResizeHandle(onDrag: ((Float): A)?, onReset: A?, activeColor: Color, fromEnd: Bool),
     Modal(onDismiss: A?),
     Popover(placement: PopoverPlacement, offset: Float, onDismiss: A?),
@@ -233,6 +234,25 @@ public func ScrollView<A: Copyable>(
     return Element(
         key: key,
         kind: .ScrollView,
+        styles: consume combined,
+        onClick: nil,
+        children: consume children)
+}
+
+// Horizontally scrollable clipped strip with optional clickable `<` / `>` overflow arrows
+// and a subtle horizontal scrollbar thumb when content exceeds the viewport width.
+public func HorizontalScrollView<A: Copyable>(
+    showArrows: Bool = true,
+    styles: [Style] = [],
+    key: String? = nil,
+    @collect children: consuming [Element<A>] = []): Element<A> {
+    var combined: [Style] = [.FlexDirection(.Row), .Align(.Center)]
+    for style in styles {
+        &combined.append(element: style)
+    }
+    return Element(
+        key: key,
+        kind: .HorizontalScrollView(showArrows: showArrows),
         styles: consume combined,
         onClick: nil,
         children: consume children)
@@ -804,6 +824,7 @@ public func mapAction<A: Copyable, B: Copyable>(
                 .None => nil,
             }),
         .ScrollView => .ScrollView,
+        .HorizontalScrollView(showArrows: sa) => .HorizontalScrollView(showArrows: sa),
         .ResizeHandle(onDrag: _, onReset: opt, activeColor: ac, fromEnd: fe) => .ResizeHandle(
             onDrag: nil,
             onReset: match opt {

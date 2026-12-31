@@ -1261,7 +1261,8 @@ func runAgentLoop(
                 messageId: req.messageId,
                 callId: uiToolId,
                 name: tc.name,
-                summary: summaryText))
+                summary: summaryText,
+                arguments: tc.arguments))
 
             let parsedArgs = match parseJson(input: if tc.arguments.count > 0 { tc.arguments } else { "{}" }) {
                 .Ok(v) => v,

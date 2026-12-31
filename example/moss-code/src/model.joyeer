@@ -47,13 +47,43 @@ enum SettingsTab {
 
 extension SettingsTab: Equatable {}
 
-struct ToolCall {
+enum TaskKind {
+    ToolCall,
+    BackgroundTask,
+}
+
+extension TaskKind: Equatable {}
+
+enum TimelineItem {
+    Thinking(Int),
+    Text(Int),
+    Task(Int),
+    Error(Int),
+}
+
+extension TimelineItem: Equatable {}
+
+struct ThinkingStep {
     let id: Int
+    var text: String
+    var expanded: Bool
+    var finished: Bool
+    let startedAtMs: Int
+    var durationMs: Int
+}
+
+struct TaskStep {
+    let id: Int
+    let kind: TaskKind
     let name: String
+    let title: String
     let summary: String
-    var detail: String
+    var inputDetail: String
+    var outputDetail: String
     var status: ToolStatus
     var expanded: Bool
+    let startedAtMs: Int
+    var durationMs: Int
 }
 
 enum DiffLineKind {
@@ -168,11 +198,16 @@ struct ChatMessage {
     let role: Role
     var modelLabel: String
     var content: String
-    var thinking: String
-    var thinkingExpanded: Bool
-    var toolCalls: [ToolCall]
+    var timeline: [TimelineItem]
+    var thinkingSteps: [ThinkingStep]
+    var textBlocks: [String]
+    var taskSteps: [TaskStep]
+    var errorBlocks: [String]
+    var expandedGroups: [Int]
     let diff: DiffCard?
     var streaming: Bool
+    let startedAtMs: Int
+    var durationMs: Int
 }
 
 struct ChatSession {
@@ -225,6 +260,7 @@ struct AppState {
     var isStreaming: Bool
     var activeStreamMessageId: Int
     var composerModelMenuOpen: Bool
+    var backgroundTasksExpanded: Bool
     var nextMessageId: Int
     var nextSessionId: Int
     var settingsNotice: String
@@ -313,12 +349,14 @@ enum AppAction {
     ToggleComposerModelMenu,
     CloseComposerModelMenu,
     SwitchComposerModel(providerId: Int, model: String),
-    ToggleThinking(messageId: Int),
+    ToggleBackgroundTasksTray,
+    ToggleThinkingStep(messageId: Int, stepId: Int),
+    ToggleTaskStep(messageId: Int, stepId: Int),
+    ToggleActivityGroup(messageId: Int, groupKey: Int),
     CopyText(String),
-    ToggleToolCall(messageId: Int, toolId: Int),
     StreamThinkingChunk(sessionId: Int, messageId: Int, delta: String),
     StreamChunk(sessionId: Int, messageId: Int, delta: String),
-    StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String),
+    StreamToolStart(sessionId: Int, messageId: Int, callId: Int, name: String, summary: String, arguments: String),
     StreamToolFinish(sessionId: Int, messageId: Int, callId: Int, detail: String, status: ToolStatus),
     StreamToolCall(sessionId: Int, messageId: Int, name: String, summary: String, detail: String, status: ToolStatus),
     StreamDecompiledCode(code: String),

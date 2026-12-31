@@ -86,6 +86,7 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         isStreaming: false,
         activeStreamMessageId: -1,
         composerModelMenuOpen: false,
+        backgroundTasksExpanded: false,
         nextMessageId: 10,
         nextSessionId: 2,
         settingsNotice: "")
@@ -810,13 +811,25 @@ func update(
                 updateActiveSessionLabels(state: &state)
             }
         },
-        .ToggleThinking(messageId: targetMsg) => {
+        .ToggleBackgroundTasksTray => {
+            &state.backgroundTasksExpanded = !state.backgroundTasksExpanded
+        },
+        .ToggleThinkingStep(messageId: targetMsg, stepId: targetStep) => {
             let sIdx = activeSessionIndex(state: state)
             var mi = 0
             while mi < state.sessions[sIdx].messages.count {
                 if state.sessions[sIdx].messages[mi].id == targetMsg {
-                    let cur = state.sessions[sIdx].messages[mi].thinkingExpanded
-                    &state.sessions[sIdx].messages[mi].thinkingExpanded = !cur
+                    toggleThinkingStep(msg: &state.sessions[sIdx].messages[mi], stepId: targetStep)
+                }
+                mi += 1
+            }
+        },
+        .ToggleActivityGroup(messageId: targetMsg, groupKey: gk) => {
+            let sIdx = activeSessionIndex(state: state)
+            var mi = 0
+            while mi < state.sessions[sIdx].messages.count {
+                if state.sessions[sIdx].messages[mi].id == targetMsg {
+                    toggleActivityGroup(msg: &state.sessions[sIdx].messages[mi], groupKey: gk)
                 }
                 mi += 1
             }
@@ -833,12 +846,7 @@ func update(
                 var mi = 0
                 while mi < state.sessions[sIdx].messages.count {
                     if state.sessions[sIdx].messages[mi].id == stopMid {
-                        &state.sessions[sIdx].messages[mi].streaming = false
-                        if state.sessions[sIdx].messages[mi].content.count > 0 {
-                            &state.sessions[sIdx].messages[mi].content = state.sessions[sIdx].messages[mi].content + "\n\n*(stopped)*"
-                        } else {
-                            &state.sessions[sIdx].messages[mi].content = "*(stopped)*"
-                        }
+                        stopMessageTurn(msg: &state.sessions[sIdx].messages[mi])
                     }
                     mi += 1
                 }
@@ -884,16 +892,9 @@ func update(
                     "- `/models` — Open **Settings → Model providers** (or use the model dropdown in the composer).\n" +
                     "- `/clear` — Clear the current conversation session.\n\n" +
                     "Tip: Click the **`@Context`** chip at the top-left of the composer to toggle attaching active bytecode & CFG on or off for general Ollama chat."
-                &state.sessions[sIdx].messages.append(element: ChatMessage(
+                &state.sessions[sIdx].messages.append(element: newCommandMessage(
                     id: helpId,
-                    role: .Assistant,
-                    modelLabel: "command",
-                    content: helpText,
-                    thinking: "",
-                    thinkingExpanded: false,
-                    toolCalls: [],
-                    diff: nil,
-                    streaming: false))
+                    content: helpText))
                 return commandNone()
             }
 
@@ -920,7 +921,7 @@ func update(
 
             // Auto-title session from the first user prompt (Claude Code style).
             if state.sessions[sIdx].messages.count == 0 {
-                let shortTitle = truncateText(text: rawPrompt, maxBytes: 34)
+                let shortTitle = truncateSingleLineTitle(text: rawPrompt, maxBytes: 36)
                 &state.sessions[sIdx].title = shortTitle
             }
 
@@ -930,25 +931,12 @@ func update(
             &state.nextMessageId += 2
             let modelForTurn = activeModelDisplayLabel(state: state)
 
-            &state.sessions[sIdx].messages.append(element: ChatMessage(
+            &state.sessions[sIdx].messages.append(element: newUserMessage(
                 id: userMsgId,
-                role: .User,
-                modelLabel: "",
-                content: rawPrompt,
-                thinking: "",
-                thinkingExpanded: false,
-                toolCalls: [],
-                diff: nil,
-                streaming: false))
-            &state.sessions[sIdx].messages.append(element: ChatMessage(
+                content: rawPrompt))
+            &state.sessions[sIdx].messages.append(element: newAssistantMessage(
                 id: asstMsgId,
-                role: .Assistant,
                 modelLabel: modelForTurn,
-                content: "",
-                thinking: "",
-                thinkingExpanded: false,
-                toolCalls: [],
-                diff: nil,
                 streaming: true))
             &state.sessions[sIdx].tokenCount += prompt.count
             &state.isStreaming = true
@@ -1002,19 +990,12 @@ func update(
             let handle = spawn(function: streamAgentReplyWorker, input: consume req)
             &tasks.trackStream(taskId: taskId, receiver: consume rx, handle: consume handle)
         },
-        .ToggleToolCall(messageId: targetMsg, toolId: targetTool) => {
+        .ToggleTaskStep(messageId: targetMsg, stepId: targetStep) => {
             let sIdx = activeSessionIndex(state: state)
             var mi = 0
             while mi < state.sessions[sIdx].messages.count {
                 if state.sessions[sIdx].messages[mi].id == targetMsg {
-                    var ti = 0
-                    while ti < state.sessions[sIdx].messages[mi].toolCalls.count {
-                        if state.sessions[sIdx].messages[mi].toolCalls[ti].id == targetTool {
-                            let cur = state.sessions[sIdx].messages[mi].toolCalls[ti].expanded
-                            &state.sessions[sIdx].messages[mi].toolCalls[ti].expanded = !cur
-                        }
-                        ti += 1
-                    }
+                    toggleTaskStep(msg: &state.sessions[sIdx].messages[mi], stepId: targetStep)
                 }
                 mi += 1
             }
@@ -1027,7 +1008,7 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].thinking = state.sessions[si].messages[mi].thinking + delta
+                            appendThinkingDelta(msg: &state.sessions[si].messages[mi], delta: delta)
                         }
                         mi += 1
                     }
@@ -1043,7 +1024,7 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + delta
+                            appendTextDelta(msg: &state.sessions[si].messages[mi], delta: delta)
                             &state.sessions[si].tokenCount += delta.count
                         }
                         mi += 1
@@ -1052,7 +1033,7 @@ func update(
                 si += 1
             }
         },
-        .StreamToolStart(sessionId: sid, messageId: mid, callId: cid, name: tname, summary: tsum) => {
+        .StreamToolStart(sessionId: sid, messageId: mid, callId: cid, name: tname, summary: tsum, arguments: targs) => {
             if state.activeStreamMessageId != mid { return commandNone() }
             var si = 0
             while si < state.sessions.count {
@@ -1060,13 +1041,13 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].toolCalls.append(element: ToolCall(
-                                id: cid,
+                            startTaskStep(
+                                msg: &state.sessions[si].messages[mi],
+                                callId: cid,
+                                kind: .ToolCall,
                                 name: tname,
                                 summary: tsum,
-                                detail: "",
-                                status: .Running,
-                                expanded: false))
+                                arguments: targs)
                         }
                         mi += 1
                     }
@@ -1082,14 +1063,11 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            var ti = 0
-                            while ti < state.sessions[si].messages[mi].toolCalls.count {
-                                if state.sessions[si].messages[mi].toolCalls[ti].id == cid {
-                                    &state.sessions[si].messages[mi].toolCalls[ti].detail = tdet
-                                    &state.sessions[si].messages[mi].toolCalls[ti].status = tstat
-                                }
-                                ti += 1
-                            }
+                            finishTaskStep(
+                                msg: &state.sessions[si].messages[mi],
+                                callId: cid,
+                                detail: tdet,
+                                status: tstat)
                         }
                         mi += 1
                     }
@@ -1105,14 +1083,14 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            let nextTid = state.sessions[si].messages[mi].toolCalls.count + 100
-                            &state.sessions[si].messages[mi].toolCalls.append(element: ToolCall(
-                                id: nextTid,
+                            let kind: TaskKind = if tname == "Provider" { .BackgroundTask } else { .ToolCall }
+                            appendInstantTaskStep(
+                                msg: &state.sessions[si].messages[mi],
+                                kind: kind,
                                 name: tname,
                                 summary: tsum,
                                 detail: tdet,
-                                status: tstat,
-                                expanded: false))
+                                status: tstat)
                         }
                         mi += 1
                     }
@@ -1133,7 +1111,7 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].streaming = false
+                            finalizeMessageTurn(msg: &state.sessions[si].messages[mi])
                         }
                         mi += 1
                     }
@@ -1151,8 +1129,7 @@ func update(
                     var mi = 0
                     while mi < state.sessions[si].messages.count {
                         if state.sessions[si].messages[mi].id == mid {
-                            &state.sessions[si].messages[mi].content = state.sessions[si].messages[mi].content + "\n\n**Error:** " + errText
-                            &state.sessions[si].messages[mi].streaming = false
+                            appendErrorBlock(msg: &state.sessions[si].messages[mi], errorText: errText)
                         }
                         mi += 1
                     }
@@ -1178,7 +1155,8 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
         gap: 0.0,
         styles: [
             .Width(.Px(state.sidebarWidth)),
-            .FlexShrink(0.0),
+            .MinWidth(.Px(minSidebarWidth)),
+            .FlexShrink(0.4),
             .Height(.Percent(100.0)),
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
         ],
@@ -1321,8 +1299,9 @@ func inspectorTabButton(
     return View(
         styles: [
             .FlexDirection(.Row),
-            .Gap(6.0),
+            .Gap(5.5),
             .Align(.Center),
+            .FlexShrink(0.0),
             .PaddingXY(horizontal: 9.0, vertical: 5.0),
             .CornerRadius(6.0),
             .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
@@ -1336,7 +1315,7 @@ func inspectorTabButton(
         onClick: .Some(.SelectInspectorTab(tab))) {
         Icon(
             name: icon,
-            size: 13.5,
+            size: 13.0,
             color: if isSel { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
         Text(
             value: label,
@@ -1352,7 +1331,8 @@ func canvasViewPill(label: String, viewKind: CanvasView, active: CanvasView, key
     let isSel = viewKind == active
     return View(
         styles: [
-            .PaddingXY(horizontal: 9.0, vertical: 4.0),
+            .FlexShrink(0.0),
+            .PaddingXY(horizontal: 8.0, vertical: 4.0),
             .CornerRadius(5.0),
             .Background(if isSel { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
             .Hover([.Background(colorRgb8(r: 36, g: 48, b: 70))]),
@@ -1616,13 +1596,16 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
         gap: 0.0,
         styles: [
             .Width(.Px(state.inspectorWidth)),
-            .FlexShrink(0.0),
+            .MinWidth(.Px(220.0)),
+            .FlexShrink(1.0),
             .Height(.Percent(100.0)),
             .Background(colorRgb8(r: 17, g: 22, b: 32)),
         ],
         key: "inspector-pane") {
+        // GitHub Copilot-style single-row titlebar: horizontally scrollable tab strip with
+        // automatic `<` / `>` arrows + scrollbar when narrow, beside Inspector toggle & window captions.
         HStack(
-            gap: 4.0,
+            gap: 6.0,
             styles: [
                 .Height(.Px(tbHeight)),
                 .FlexShrink(0.0),
@@ -1630,10 +1613,20 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
                 .PaddingEdges(Edges(top: 0.0, right: 12.0 + tb.right, bottom: 0.0, left: 10.0)),
             ],
             key: "inspector-titlebar") {
-            inspectorTabButton(label: "Files", icon: .Folder, tab: .Files, active: state.inspectorTab, key: "tab-files")
-            inspectorTabButton(label: "Canvas", icon: .FileCode, tab: .Canvas, active: state.inspectorTab, key: "tab-canvas")
-            inspectorTabButton(label: "Symbols (\(state.overlays.count))", icon: .Layers, tab: .Symbols, active: state.inspectorTab, key: "tab-symbols")
-            Spacer()
+            HorizontalScrollView(
+                showArrows: true,
+                styles: [
+                    .FlexGrow(1.0),
+                    .Height(.Percent(100.0)),
+                    .Gap(4.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 2.0, vertical: 0.0),
+                ],
+                key: "inspector-tabs-scroll") {
+                inspectorTabButton(label: "Files", icon: .Folder, tab: .Files, active: state.inspectorTab, key: "tab-files")
+                inspectorTabButton(label: "Canvas", icon: .FileCode, tab: .Canvas, active: state.inspectorTab, key: "tab-canvas")
+                inspectorTabButton(label: "Symbols (\(state.overlays.count))", icon: .Layers, tab: .Symbols, active: state.inspectorTab, key: "tab-symbols")
+            }
             InspectorToggleButton(
                 expanded: true,
                 onClick: .ToggleInspector,
@@ -1646,18 +1639,19 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
         if state.inspectorTab == .Files {
             viewFilesArchivePane(state: state)
         } else if state.inspectorTab == .Canvas {
-            // Canvas sub-header: Bytecode | CFG | Decompiled switcher + honesty badge
+            // Canvas sub-header: Bytecode | CFG | Decompiled switcher + compact honesty badge
             HStack(
                 gap: 6.0,
                 styles: [
                     .FlexShrink(0.0),
                     .Align(.Center),
-                    .PaddingXY(horizontal: 12.0, vertical: 7.0),
-                    .Background(colorRgb8(r: 15, g: 20, b: 29)),
+                    .PaddingXY(horizontal: 10.0, vertical: 6.0),
+                    .Background(colorRgb8(r: 14, g: 19, b: 28)),
                 ]) {
                 HStack(
-                    gap: 3.0,
+                    gap: 2.0,
                     styles: [
+                        .FlexShrink(0.0),
                         .Padding(2.0),
                         .CornerRadius(7.0),
                         .Background(colorRgb8(r: 11, g: 15, b: 21)),
@@ -1667,12 +1661,14 @@ func viewInspectorPane(state: AppState, tb: TitlebarInsets): Element<AppAction> 
                     canvasViewPill(label: "Decompiled", viewKind: .Decompiled, active: state.canvasView, key: "cv-decompiled")
                 }
                 Spacer()
-                if state.canvasView == .Bytecode {
-                    Badge(label: "Deterministic · javap", background: colorRgb8(r: 22, g: 68, b: 48), color: colorRgb8(r: 110, g: 231, b: 183))
-                } else if state.canvasView == .Cfg {
-                    Badge(label: "Dominators & Loops", background: colorRgb8(r: 28, g: 38, b: 56), color: colorRgb8(r: 147, g: 197, b: 253))
-                } else {
-                    Badge(label: "AI-Reconstructed", background: colorRgb8(r: 82, g: 56, b: 22), color: colorRgb8(r: 253, g: 224, b: 71))
+                View(styles: [.FlexShrink(0.0)]) {
+                    if state.canvasView == .Bytecode {
+                        Badge(label: "javap", background: colorRgb8(r: 22, g: 68, b: 48), color: colorRgb8(r: 110, g: 231, b: 183))
+                    } else if state.canvasView == .Cfg {
+                        Badge(label: "CFG", background: colorRgb8(r: 28, g: 38, b: 56), color: colorRgb8(r: 147, g: 197, b: 253))
+                    } else {
+                        Badge(label: "AI Java", background: colorRgb8(r: 82, g: 56, b: 22), color: colorRgb8(r: 253, g: 224, b: 71))
+                    }
                 }
             }
             Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 12))
@@ -2377,8 +2373,225 @@ func testCopilotDeviceFlowStateTransitions(): Bool {
     if state.providers[idx2].oauthToken.count != 0 ||
         state.providers[idx2].sessionToken.count != 0 ||
         state.providers[idx2].accountLogin.count != 0 ||
-        state.providers[idx2].copilotModels.count != 0 {
+        state.providers[idx2].copilotModels.count != 0 ||
+        state.providers[idx2].model.count != 0 {
         print(value: "FAIL: SignOutCopilot did not clear credentials and models")
+        return false
+    }
+    return true
+}
+
+func hasNodeIdentitySuffix(tree: borrowing RetainedTree, suffix: borrowing String): Bool {
+    var i = 0
+    while i < tree.nodes.count {
+        if hasSuffix(text: tree.nodes[i].identity, suffix: suffix) {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+
+func testConversationTimelineAndBackgroundTasks(): Bool {
+    // 1. Verify rich markdown parsing (H1, ordered list, blockquote, horizontal rule).
+    let md = "# Summary\n\n1. Inspect bytecode\n2. Build CFG\n\n> Verified against dominator tree.\n\n---\nDone."
+    let blocks = parseMarkdownBlocks(text: md)
+    if blocks.count != 6 {
+        print(value: "FAIL: rich markdown block count expected 6, got \(blocks.count)")
+        return false
+    }
+
+    // 2. Verify chronological Thinking -> Prose -> Grouped Tools -> Thinking -> Prose timeline.
+    var state = initialAppState(overrideTarget: defaultSampleTargetPath())
+    state.autoDiscoverProviders = false
+    let sid = state.sessions[0].id
+    let mid = 9001
+    &state.sessions[0].messages.append(element: newUserMessage(id: 9000, content: "Analyze m0"))
+    &state.sessions[0].messages.append(element: newAssistantMessage(id: mid, modelLabel: "gemini-4-neon", streaming: true))
+    state.isStreaming = true
+    state.activeStreamMessageId = mid
+
+    var win: Window
+    match openWindow(options: WindowOptions(
+        title: "Timeline Test",
+        logicalWidth: 640,
+        logicalHeight: 480,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { win = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not open window for timeline test")
+            return false
+        },
+    }
+    var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
+
+    let _t1 = update(state: &state, action: .StreamThinkingChunk(sessionId: sid, messageId: mid, delta: "First inspect m0 bytecode."), tasks: &tasks)
+    let _p1 = update(state: &state, action: .StreamChunk(sessionId: sid, messageId: mid, delta: "I will inspect `m0`."), tasks: &tasks)
+    let _s1 = update(state: &state, action: .StreamToolStart(
+        sessionId: sid,
+        messageId: mid,
+        callId: 1,
+        name: "moss_disasm",
+        summary: "m0",
+        arguments: "{\"entry\":\"Example25.class\",\"method\":\"m0\"}"), tasks: &tasks)
+    let _s2 = update(state: &state, action: .StreamToolStart(
+        sessionId: sid,
+        messageId: mid,
+        callId: 2,
+        name: "moss_cfg",
+        summary: "m0",
+        arguments: "{\"entry\":\"Example25.class\",\"method\":\"m0\"}"), tasks: &tasks)
+
+    // While tools are running, the 2-step activity group should be expanded by default.
+    var runTree = newRetainedTree()
+    var runActions: [AppAction] = []
+    reconcile(tree: &runTree, root: view(state: state), actions: &runActions)
+    layoutRetainedTreeHeadless(tree: &runTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if !hasNodeIdentitySuffix(tree: runTree, suffix: "/k:act-group-body-\(mid)-2") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: running activity group was not expanded by default")
+        return false
+    }
+
+    let _f1 = update(state: &state, action: .StreamToolFinish(sessionId: sid, messageId: mid, callId: 1, detail: "0: iload_0\n1: ireturn", status: .Done), tasks: &tasks)
+    let _f2 = update(state: &state, action: .StreamToolFinish(sessionId: sid, messageId: mid, callId: 2, detail: "BB0 -> EXIT", status: .Done), tasks: &tasks)
+    let _t2 = update(state: &state, action: .StreamThinkingChunk(sessionId: sid, messageId: mid, delta: "Now summarize the result."), tasks: &tasks)
+    let _p2 = update(state: &state, action: .StreamChunk(sessionId: sid, messageId: mid, delta: "\nAll done."), tasks: &tasks)
+    let _dn = update(state: &state, action: .StreamDone(sessionId: sid, messageId: mid), tasks: &tasks)
+
+    let msg = state.sessions[0].messages[1]
+    if msg.timeline.count != 6 || msg.thinkingSteps.count != 2 || msg.taskSteps.count != 2 ||
+        msg.taskSteps[0].title != "Disassemble m0" || msg.taskSteps[1].title != "Analyze CFG for m0" {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: timeline structure or human-readable task titles mismatch")
+        return false
+    }
+
+    // Once completed, thinking & activity group start collapsed; toggling them expands their bodies.
+    let _expThink = update(state: &state, action: .ToggleThinkingStep(messageId: mid, stepId: 1), tasks: &tasks)
+    let _expGroup = update(state: &state, action: .ToggleActivityGroup(messageId: mid, groupKey: 2), tasks: &tasks)
+    let _expStep = update(state: &state, action: .ToggleTaskStep(messageId: mid, stepId: 1), tasks: &tasks)
+
+    // Verify BackgroundTasksTray appears when MCP is running and expands on toggle.
+    state.mcp.running = true
+    let _expBg = update(state: &state, action: .ToggleBackgroundTasksTray, tasks: &tasks)
+
+    var expTree = newRetainedTree()
+    var expActions: [AppAction] = []
+    reconcile(tree: &expTree, root: view(state: state), actions: &expActions)
+    layoutRetainedTreeHeadless(tree: &expTree, availableWidth: 1400.0, availableHeight: 860.0)
+
+    consume tasks.shutdown()
+    consume win.close()
+
+    if !hasNodeIdentitySuffix(tree: expTree, suffix: "/k:think-body-\(mid)-1") ||
+        !hasNodeIdentitySuffix(tree: expTree, suffix: "/k:act-group-body-\(mid)-2") ||
+        !hasNodeIdentitySuffix(tree: expTree, suffix: "/k:task-detail-\(mid)-1") ||
+        !hasNodeIdentitySuffix(tree: expTree, suffix: "/k:bg-tasks-body") {
+        print(value: "FAIL: expanded thinking, activity group, task detail, or background tasks tray missing")
+        return false
+    }
+
+    // 3. Verify InspectorPane single-row horizontal tab strip never crushes tabs at min width,
+    //    overflows cleanly with clickable `<` / `>` arrows, and scrolls left/right on arrow clicks.
+    var narrowState = initialAppState(overrideTarget: defaultSampleTargetPath())
+    narrowState.autoDiscoverProviders = false
+    narrowState.inspectorVisible = true
+    narrowState.inspectorWidth = minInspectorWidth
+    var narrowTree = newRetainedTree()
+    var narrowActions: [AppAction] = []
+    reconcile(tree: &narrowTree, root: view(state: narrowState), actions: &narrowActions)
+    layoutRetainedTreeHeadless(tree: &narrowTree, availableWidth: 1200.0, availableHeight: 800.0)
+    var filesIdx = -1
+    var canvasIdx = -1
+    var symbolsIdx = -1
+    var toggleIdx = -1
+    var hScrollIdx = -1
+    var ni = 0
+    while ni < narrowTree.nodes.count {
+        let id = narrowTree.nodes[ni].identity
+        if hasSuffix(text: id, suffix: "/k:tab-files") { filesIdx = ni }
+        if hasSuffix(text: id, suffix: "/k:tab-canvas") { canvasIdx = ni }
+        if hasSuffix(text: id, suffix: "/k:tab-symbols") { symbolsIdx = ni }
+        if hasSuffix(text: id, suffix: "/k:inspector-toggle") { toggleIdx = ni }
+        if hasSuffix(text: id, suffix: "/k:inspector-tabs-scroll") { hScrollIdx = ni }
+        ni += 1
+    }
+    if filesIdx < 0 || canvasIdx < 0 || symbolsIdx < 0 || toggleIdx < 0 || hScrollIdx < 0 {
+        print(value: "FAIL: InspectorPane horizontal tab strip nodes missing")
+        return false
+    }
+    let rf = narrowTree.nodes[filesIdx].paintRect
+    let rc = narrowTree.nodes[canvasIdx].paintRect
+    let rs = narrowTree.nodes[symbolsIdx].paintRect
+    let rt = narrowTree.nodes[toggleIdx].paintRect
+    let rh = narrowTree.nodes[hScrollIdx].paintRect
+    if rf.width < 52.0 || rc.width < 60.0 || rs.width < 68.0 ||
+        rf.x + rf.width > rc.x + 0.5 ||
+        rc.x + rc.width > rs.x + 0.5 ||
+        rh.x + rh.width > rt.x + 0.5 ||
+        narrowTree.nodes[hScrollIdx].contentWidth <= rh.width + 1.0 {
+        print(value: "FAIL: InspectorPane horizontal tab strip invalid at min width (files=\(rf.width) canvas=\(rc.width) symbols=\(rs.width) viewW=\(rh.width) contentW=\(narrowTree.nodes[hScrollIdx].contentWidth))")
+        return false
+    }
+    // Click the right `>` arrow to scroll right, then click the left `<` arrow to scroll back.
+    if !handleScrollArrowClick(tree: &narrowTree, x: rh.x + rh.width - 8.0, y: rh.y + rh.height * 0.5) {
+        print(value: "FAIL: clicking right scroll arrow did not scroll InspectorPane tabs")
+        return false
+    }
+    if narrowTree.nodes[hScrollIdx].scrollOffsetX <= 0.5 {
+        print(value: "FAIL: right scroll arrow did not advance scrollOffsetX")
+        return false
+    }
+    if !handleScrollArrowClick(tree: &narrowTree, x: rh.x + 8.0, y: rh.y + rh.height * 0.5) {
+        print(value: "FAIL: clicking left scroll arrow did not scroll InspectorPane tabs back")
+        return false
+    }
+    if narrowTree.nodes[hScrollIdx].scrollOffsetX > 0.5 {
+        print(value: "FAIL: left scroll arrow did not return scrollOffsetX to 0")
+        return false
+    }
+
+    // 3b. Verify default 3-pane widths (244 + conv + 500) shrink cleanly inside a 900px window
+    //     so InspectorPane never overflows under the Windows caption buttons (tb.right).
+    var win900State = initialAppState(overrideTarget: defaultSampleTargetPath())
+    win900State.autoDiscoverProviders = false
+    win900State.inspectorVisible = true
+    var win900Tree = newRetainedTree()
+    var win900Actions: [AppAction] = []
+    reconcile(tree: &win900Tree, root: view(state: win900State), actions: &win900Actions)
+    layoutRetainedTreeHeadless(tree: &win900Tree, availableWidth: 900.0, availableHeight: 700.0)
+    var pane900Idx = -1
+    var tog900Idx = -1
+    var w9i = 0
+    while w9i < win900Tree.nodes.count {
+        let id = win900Tree.nodes[w9i].identity
+        if hasSuffix(text: id, suffix: "/k:inspector-pane") { pane900Idx = w9i }
+        if hasSuffix(text: id, suffix: "/k:inspector-toggle") { tog900Idx = w9i }
+        w9i += 1
+    }
+    if pane900Idx < 0 || tog900Idx < 0 {
+        print(value: "FAIL: 900px window layout missing inspector-pane or inspector-toggle")
+        return false
+    }
+    let p900 = win900Tree.nodes[pane900Idx].paintRect
+    let t900 = win900Tree.nodes[tog900Idx].paintRect
+    let tb900 = defaultTitlebarInsets()
+    if p900.x + p900.width > 900.5 || t900.x + t900.width > 900.0 - tb900.right + 0.5 {
+        print(value: "FAIL: InspectorPane overflowed 900px window right edge (paneRight=\(p900.x + p900.width) toggleRight=\(t900.x + t900.width) maxToggleRight=\(900.0 - tb900.right))")
+        return false
+    }
+
+    // 4. Verify session auto-titling produces a clean single-line ellipsis without log truncation markers.
+    let autoTitle = truncateSingleLineTitle(
+        text: "Decompile the currently selected method into clean Java source based strictly on its bytecode.",
+        maxBytes: 36)
+    if autoTitle.count == 0 || containsAsciiCaseInsensitive(haystack: autoTitle, needle: "truncated to") {
+        print(value: "FAIL: session title contains raw log truncation marker: '\(autoTitle)'")
         return false
     }
     return true
@@ -2390,6 +2603,7 @@ func runSmokeTest(): Int {
     if !testSettingsSplitDialog() { return 1 }
     if !testSlashCommandsAndComposer() { return 1 }
     if !testCopilotDeviceFlowStateTransitions() { return 1 }
+    if !testConversationTimelineAndBackgroundTasks() { return 1 }
 
     var state = initialAppState(overrideTarget: defaultSampleTargetPath())
     state.autoDiscoverProviders = false
