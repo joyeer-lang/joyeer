@@ -262,6 +262,8 @@ func viewStarterPromptCard(
 
 func viewEmptySessionWelcome(state: AppState): Element<AppAction> {
     let hasBinaryContext = state.attachActiveContext && state.workspace.targetPath.count > 0
+    let groupName = activeSessionGroupName(state: state)
+    let groupPath = activeSessionGroupPath(state: state)
     return VStack(
         gap: 20.0,
         styles: [
@@ -277,22 +279,29 @@ func viewEmptySessionWelcome(state: AppState): Element<AppAction> {
                     .Justify(.Center),
                     .Align(.Center),
                 ]) {
-                    Icon(name: .Sparkles, size: 16.5, color: convAccentWarmSoft())
+                    Icon(name: if groupName.count > 0 { .Folder } else { .Sparkles }, size: 16.5, color: convAccentWarmSoft())
                 }
                 VStack(gap: 2.0) {
                     Text(
-                        value: "Moss Code",
+                        value: if groupName.count > 0 { groupName } else { "Moss Code" },
                         styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(convTextPrimary())])
                     Text(
                         value: activeProviderName(state: state) + " · " + activeModelDisplayLabel(state: state),
                         styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(convTextMuted())])
                 }
             }
+            if groupPath.count > 0 {
+                Text(
+                    value: groupPath,
+                    styles: [.FontFamily(.Mono), .FontSize(11.2), .Color(convTextMuted())])
+            }
             Paragraph(
                 value: if hasBinaryContext {
                     "Binary context attached (" + activeContextSummary(ws: state.workspace) + "). Ask anything or use a quick action below."
+                } else if groupName.count > 0 {
+                    "Project session in " + groupName + " — ask anything, or open a binary in the right pane and attach context when needed."
                 } else {
-                    "Clean session — start chatting directly with your selected model, or open a binary in the right pane and attach context when needed."
+                    "Standalone chat — start chatting directly with your selected model, or add a Project / Folder group in the sidebar."
                 },
                 styles: [.FontSize(13.2), .LineHeight(1.55), .Color(convTextSecondary())],
                 selectable: false)
@@ -328,6 +337,7 @@ func viewConversationHeader(state: AppState, tb: TitlebarInsets, session: ChatSe
     let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
     let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
     let headerRightPad: Float = if state.inspectorVisible { 16.0 } else { 12.0 + tb.right }
+    let grpName = activeSessionGroupName(state: state)
 
     return HStack(
         gap: 10.0,
@@ -346,6 +356,27 @@ func viewConversationHeader(state: AppState, tb: TitlebarInsets, session: ChatSe
                 iconColor: convTextSecondary(),
                 hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
                 key: "sidebar-toggle")
+        }
+        if grpName.count > 0 {
+            HStack(
+                gap: 5.0,
+                styles: [
+                    .Align(.Center),
+                    .FlexShrink(0.0),
+                    .PaddingXY(horizontal: 7.0, vertical: 3.0),
+                    .CornerRadius(6.0),
+                    .Background(convBgSurface()),
+                    .Border(width: 1.0, color: convBorderSubtle()),
+                ],
+                key: "titlebar-group-pill") {
+                Icon(name: .Folder, size: 11.5, color: convTextSecondary())
+                Text(
+                    value: truncateSingleLineTitle(text: grpName, maxBytes: 22),
+                    styles: [.FontSize(11.5), .FontWeight(.Medium), .Color(convTextSecondary())])
+            }
+            Text(value: "/", styles: [.FontSize(12.5), .Color(convTextMuted()), .FlexShrink(0.0)])
+        } else {
+            Icon(name: .MessageSquare, size: 13.0, color: convTextMuted())
         }
         Text(
             value: truncateSingleLineTitle(text: session.title, maxBytes: 38),

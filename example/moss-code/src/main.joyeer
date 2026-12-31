@@ -11,7 +11,115 @@ func makePersistedConfig(state: borrowing AppState): PersistedConfig {
         attachActiveContext: state.attachActiveContext,
         mcpPort: state.mcp.port,
         mcpReadOnly: state.mcp.readOnly,
-        lastTargetPath: state.workspace.targetPath)
+        lastTargetPath: state.workspace.targetPath,
+        sessionGroups: state.sessionGroups)
+}
+
+func persistConfigIfAutoEnabled(state: borrowing AppState): Void {
+    if state.autoDiscoverProviders {
+        let cfg = makePersistedConfig(state: state)
+        let _saved = savePersistedConfig(cfg: cfg)
+    }
+}
+
+func isBinaryFileTarget(path: borrowing String): Bool {
+    if path.count == 0 { return false }
+    return match fileKind(path: path) {
+        .Ok(.File) => true,
+        _ => false,
+    }
+}
+
+func applySessionWorkspaceContext(state: inout AppState, sess: borrowing ChatSession): Void {
+    var desiredTarget = sess.targetPath
+    if desiredTarget.count == 0 && sess.groupId > 0 {
+        let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: sess.groupId)
+        if gIdx >= 0 {
+            let gp = state.sessionGroups[gIdx].folderPath
+            if isBinaryFileTarget(path: gp) {
+                desiredTarget = gp
+            } else if gp.count > 0 {
+                &state.targetInput = gp
+            }
+        }
+    }
+    if desiredTarget.count > 0 && desiredTarget != state.workspace.targetPath {
+        &state.targetInput = desiredTarget
+        &state.workspace = openTargetWorkspace(path: desiredTarget)
+    }
+    if sess.groupId == 0 && sess.targetPath.count == 0 {
+        &state.attachActiveContext = false
+    }
+}
+
+func createSessionInGroup(state: inout AppState, groupId: Int): Void {
+    let validGroupIdx = findSessionGroupIndex(groups: state.sessionGroups, id: groupId)
+    let resolvedGroupId = if validGroupIdx >= 0 { groupId } else { 0 }
+    let id = state.nextSessionId
+    &state.nextSessionId += 1
+    let modelLbl = activeModelName(state: state)
+
+    var initTargetPath = ""
+    var initTargetLabel = ""
+    var title = "New Chat"
+    if validGroupIdx >= 0 {
+        &state.sessionGroups[validGroupIdx].collapsed = false
+        title = "New Session"
+        let gp = state.sessionGroups[validGroupIdx].folderPath
+        if isBinaryFileTarget(path: gp) {
+            initTargetPath = gp
+            if gp != state.workspace.targetPath {
+                &state.targetInput = gp
+                &state.workspace = openTargetWorkspace(path: gp)
+            }
+            initTargetLabel = activeContextSummary(ws: state.workspace)
+        } else if gp.count > 0 {
+            &state.targetInput = gp
+            initTargetLabel = state.sessionGroups[validGroupIdx].name
+        }
+    } else {
+        &state.chatsGroupCollapsed = false
+        &state.attachActiveContext = false
+    }
+
+    &state.sessions.append(element: ChatSession(
+        id: id,
+        groupId: resolvedGroupId,
+        title: title,
+        targetLabel: initTargetLabel,
+        targetPath: initTargetPath,
+        model: modelLbl,
+        messages: [],
+        tokenCount: 0))
+    &state.activeSessionId = id
+    &state.showSettings = false
+    &state.sidebarAddMenuOpen = false
+    &state.sessionFilterOpen = false
+    &state.draft = ""
+}
+
+func removeSessionById(sessions: borrowing [ChatSession], id: Int): [ChatSession] {
+    var out: [ChatSession] = []
+    var i = 0
+    while i < sessions.count {
+        if sessions[i].id != id {
+            &out.append(element: sessions[i])
+        }
+        i += 1
+    }
+    return out
+}
+
+func removeSessionGroupById(groups: borrowing [SessionGroup], id: Int): [SessionGroup] {
+    var out: [SessionGroup] = []
+    var i = 0
+    while i < groups.count {
+        if groups[i].id != id {
+            &out.append(element: groups[i])
+        }
+        i += 1
+    }
+    return out
 }
 
 func maxProviderId(providers: borrowing [ConfiguredProvider]): Int {
@@ -32,6 +140,25 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         openTargetWorkspace(path: targetPath)
     } else {
         emptyWorkspace()
+    }
+
+    var groups = cfg.sessionGroups
+    var nextGroupId = maxSessionGroupId(groups: groups) + 1
+    var initialGroupId = 0
+    if overrideTarget.count > 0 {
+        let existingIdx = findSessionGroupByPath(groups: groups, path: overrideTarget)
+        if existingIdx >= 0 {
+            initialGroupId = groups[existingIdx].id
+        } else {
+            let gid = nextGroupId
+            nextGroupId += 1
+            &groups.append(element: SessionGroup(
+                id: gid,
+                name: projectGroupNameFromPath(path: overrideTarget),
+                folderPath: overrideTarget,
+                collapsed: false))
+            initialGroupId = gid
+        }
     }
 
     let activeIdx = findProviderIndex(providers: cfg.providers, id: cfg.activeProviderId)
@@ -73,11 +200,24 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         workspace: ws,
         overlays: [],
         nextOverlayId: 1,
+        sessionGroups: groups,
+        nextGroupId: nextGroupId,
+        chatsGroupCollapsed: false,
+        sessionFilterOpen: false,
+        sessionFilterKind: .All,
+        sessionSearch: "",
+        sidebarAddMenuOpen: false,
+        showAddGroupDialog: false,
+        addGroupPathInput: "",
+        addGroupNameInput: "",
+        addGroupError: "",
         sessions: [
             ChatSession(
                 id: 1,
-                title: "New Session",
+                groupId: initialGroupId,
+                title: if initialGroupId > 0 { "New Session" } else { "New Chat" },
                 targetLabel: activeContextSummary(ws: ws),
+                targetPath: if overrideTarget.count > 0 { overrideTarget } else { "" },
                 model: modelLabel,
                 messages: [],
                 tokenCount: 0),
@@ -743,6 +883,10 @@ func update(
             &state.inspectorTab = .Files
             &state.inspectorVisible = true
             &state.composerAttachMenuOpen = false
+            let sIdx = activeSessionIndex(state: state)
+            if sIdx >= 0 && sIdx < state.sessions.count {
+                &state.sessions[sIdx].targetPath = path
+            }
             updateActiveSessionLabels(state: &state)
         },
         .SelectArchiveEntry(entry) => {
@@ -779,22 +923,178 @@ func update(
         .SelectSession(id) => {
             &state.activeSessionId = id
             &state.showSettings = false
+            &state.sidebarAddMenuOpen = false
+            &state.sessionFilterOpen = false
+            let sIdx = activeSessionIndex(state: state)
+            if sIdx >= 0 && sIdx < state.sessions.count {
+                let chosen = state.sessions[sIdx]
+                applySessionWorkspaceContext(state: &state, sess: chosen)
+            }
         },
         .NewSession => {
-            let id = state.nextSessionId
-            &state.nextSessionId += 1
-            let modelLbl = activeModelName(state: state)
-            &state.attachActiveContext = false
-            &state.sessions.append(element: ChatSession(
-                id: id,
-                title: "Session #\(id)",
-                targetLabel: "",
-                model: modelLbl,
-                messages: [],
-                tokenCount: 0))
-            &state.activeSessionId = id
+            let sIdx = activeSessionIndex(state: state)
+            let curGroupId = if sIdx >= 0 && sIdx < state.sessions.count {
+                state.sessions[sIdx].groupId
+            } else {
+                0
+            }
+            createSessionInGroup(state: &state, groupId: curGroupId)
+        },
+        .NewChatSession => {
+            createSessionInGroup(state: &state, groupId: 0)
+        },
+        .NewGroupSession(gid) => {
+            createSessionInGroup(state: &state, groupId: gid)
+        },
+        .DeleteSession(targetId) => {
+            if state.sessions.count <= 1 {
+                let sIdx = activeSessionIndex(state: state)
+                if sIdx >= 0 && sIdx < state.sessions.count {
+                    &state.sessions[sIdx].messages = []
+                    &state.sessions[sIdx].tokenCount = 0
+                    &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
+                }
+                return commandNone()
+            }
+            let remaining = removeSessionById(sessions: state.sessions, id: targetId)
+            &state.sessions = remaining
+            if state.activeSessionId == targetId && state.sessions.count > 0 {
+                &state.activeSessionId = state.sessions[0].id
+                let chosen = state.sessions[0]
+                applySessionWorkspaceContext(state: &state, sess: chosen)
+            }
+        },
+        .ToggleChatsGroup => {
+            &state.chatsGroupCollapsed = !state.chatsGroupCollapsed
+        },
+        .ToggleSessionGroup(gid) => {
+            let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+            if gIdx >= 0 {
+                let cur = state.sessionGroups[gIdx].collapsed
+                &state.sessionGroups[gIdx].collapsed = !cur
+            }
+        },
+        .ToggleSessionFilterMenu => {
+            &state.sidebarAddMenuOpen = false
+            &state.sessionFilterOpen = !state.sessionFilterOpen
+        },
+        .CloseSessionFilterMenu => {
+            &state.sessionFilterOpen = false
+        },
+        .SetSessionFilterKind(kind) => {
+            &state.sessionFilterKind = kind
+            &state.sessionFilterOpen = false
+        },
+        .SessionSearchChanged(q) => {
+            &state.sessionSearch = q
+        },
+        .ClearSessionFilter => {
+            &state.sessionFilterKind = .All
+            &state.sessionSearch = ""
+            &state.sessionFilterOpen = false
+        },
+        .ToggleSidebarAddMenu => {
+            &state.sessionFilterOpen = false
+            &state.sidebarAddMenuOpen = !state.sidebarAddMenuOpen
+        },
+        .CloseSidebarAddMenu => {
+            &state.sidebarAddMenuOpen = false
+        },
+        .OpenAddGroupDialog => {
+            &state.sidebarAddMenuOpen = false
+            &state.sessionFilterOpen = false
             &state.showSettings = false
-            &state.draft = ""
+            &state.showAddGroupDialog = true
+            &state.addGroupPathInput = ""
+            &state.addGroupNameInput = ""
+            &state.addGroupError = ""
+        },
+        .CloseAddGroupDialog => {
+            &state.showAddGroupDialog = false
+            &state.addGroupError = ""
+        },
+        .AddGroupPathChanged(val) => {
+            &state.addGroupPathInput = val
+            &state.addGroupError = ""
+        },
+        .AddGroupNameChanged(val) => {
+            &state.addGroupNameInput = val
+            &state.addGroupError = ""
+        },
+        .FillAddGroupCurrentDir => {
+            match currentDirectory() {
+                .Ok(dir) => {
+                    &state.addGroupPathInput = dir
+                    if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
+                        &state.addGroupNameInput = projectGroupNameFromPath(path: dir)
+                    }
+                    &state.addGroupError = ""
+                },
+                .Err(_) => {
+                    &state.addGroupError = "Unable to query current working directory."
+                },
+            }
+        },
+        .FillAddGroupSamplePath => {
+            let sample = defaultSampleTargetPath()
+            if sample.count > 0 {
+                &state.addGroupPathInput = sample
+                if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
+                    &state.addGroupNameInput = projectGroupNameFromPath(path: sample)
+                }
+                &state.addGroupError = ""
+            }
+        },
+        .ConfirmAddGroup => {
+            let trimmedPath = trimAsciiSpaces(text: state.addGroupPathInput)
+            let trimmedName = trimAsciiSpaces(text: state.addGroupNameInput)
+            if trimmedPath.count == 0 && trimmedName.count == 0 {
+                &state.addGroupError = "Enter a folder/binary path or a project name."
+                return commandNone()
+            }
+            let existingIdx = if trimmedPath.count > 0 {
+                findSessionGroupByPath(groups: state.sessionGroups, path: trimmedPath)
+            } else {
+                -1
+            }
+            if existingIdx >= 0 {
+                let existingId = state.sessionGroups[existingIdx].id
+                &state.sessionGroups[existingIdx].collapsed = false
+                &state.showAddGroupDialog = false
+                &state.addGroupError = ""
+                createSessionInGroup(state: &state, groupId: existingId)
+                return commandNone()
+            }
+            let resolvedName = if trimmedName.count > 0 {
+                trimmedName
+            } else {
+                projectGroupNameFromPath(path: trimmedPath)
+            }
+            let newGid = state.nextGroupId
+            &state.nextGroupId += 1
+            &state.sessionGroups.append(element: SessionGroup(
+                id: newGid,
+                name: resolvedName,
+                folderPath: trimmedPath,
+                collapsed: false))
+            &state.showAddGroupDialog = false
+            &state.addGroupPathInput = ""
+            &state.addGroupNameInput = ""
+            &state.addGroupError = ""
+            createSessionInGroup(state: &state, groupId: newGid)
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .RemoveSessionGroup(targetGid) => {
+            // Re-home sessions from the removed group to ordinary Chats (groupId = 0) so no history is lost.
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].groupId == targetGid {
+                    &state.sessions[si].groupId = 0
+                }
+                si += 1
+            }
+            &state.sessionGroups = removeSessionGroupById(groups: state.sessionGroups, id: targetGid)
+            persistConfigIfAutoEnabled(state: state)
         },
         .DraftChanged(next) => { &state.draft = next },
         .ToggleComposerModelMenu => {
@@ -895,7 +1195,7 @@ func update(
             if rawPrompt == "/clear" {
                 &state.sessions[sIdx].messages = []
                 &state.sessions[sIdx].tokenCount = 0
-                &state.sessions[sIdx].title = "New Session"
+                &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
                 return commandNone()
             }
             if rawPrompt == "/models" || rawPrompt == "/model" {
@@ -1232,147 +1532,7 @@ func update(
     return commandNone()
 }
 
-// =========================================================================
-// Left Sidebar: Sessions + Live MCP + Settings (clean & minimal)
-// =========================================================================
-
-func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
-    let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
-    let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
-
-    return VStack(
-        gap: 0.0,
-        styles: [
-            .Width(.Px(state.sidebarWidth)),
-            .MinWidth(.Px(minSidebarWidth)),
-            .FlexShrink(0.4),
-            .Height(.Percent(100.0)),
-            .Background(colorRgb8(r: 17, g: 22, b: 32)),
-        ],
-        key: "sidebar") {
-        // Unified titlebar strip
-        HStack(
-            gap: 8.0,
-            styles: [
-                .Height(.Px(tbHeight)),
-                .FlexShrink(0.0),
-                .Align(.Center),
-                .PaddingEdges(Edges(top: 0.0, right: 12.0, bottom: 0.0, left: toggleLeftPad)),
-            ]) {
-            SidebarToggleButton(
-                expanded: true,
-                onClick: .ToggleSidebar,
-                iconColor: colorRgb8(r: 148, g: 163, b: 184),
-                hoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 22),
-                key: "sidebar-toggle")
-            Text(
-                value: "MOSS CODE",
-                styles: [.FontSize(11.5), .FontWeight(.Bold), .Color(colorRgb8(r: 217, g: 119, b: 87))])
-        }
-
-        VStack(
-            gap: 12.0,
-            styles: [
-                .FlexGrow(1.0),
-                .PaddingEdges(Edges(top: 4.0, right: 14.0, bottom: 14.0, left: 14.0)),
-            ]) {
-            Button(
-                label: "+ New Session",
-                onClick: .NewSession,
-                styles: [
-                    .Width(.Percent(100.0)),
-                    .Background(colorRgb8(r: 217, g: 119, b: 87)),
-                    .Hover([.Background(colorRgb8(r: 230, g: 135, b: 102))]),
-                ])
-            Divider()
-            Text(
-                value: "SESSIONS",
-                styles: [.FontSize(11.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-            ScrollView(styles: [.FlexGrow(1.0), .Gap(6.0)], key: "sessions-scroll") {
-                for sess in state.sessions {
-                    let isActive = sess.id == state.activeSessionId
-                    View(
-                        styles: [
-                            .FlexDirection(.Column),
-                            .Gap(3.0),
-                            .PaddingXY(horizontal: 10.0, vertical: 8.0),
-                            .CornerRadius(8.0),
-                            .Background(if isActive { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
-                            .Transition(ms: 100),
-                            .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
-                        ],
-                        key: "sess-\(sess.id)",
-                        onClick: .Some(.SelectSession(sess.id))) {
-                        Text(
-                            value: sess.title,
-                            styles: [
-                                .FontSize(13.0),
-                                .FontWeight(if isActive { .SemiBold } else { .Regular }),
-                                .Color(colorRgb8(r: 241, g: 245, b: 249)),
-                            ])
-                        Text(
-                            value: sess.targetLabel,
-                            styles: [.FontFamily(.Mono), .FontSize(10.5), .Color(colorRgb8(r: 100, g: 116, b: 139))])
-                    }
-                }
-            }
-
-            Divider()
-            // Live MCP status indicator pill
-            View(
-                styles: [
-                    .FlexDirection(.Row),
-                    .Gap(8.0),
-                    .Align(.Center),
-                    .PaddingXY(horizontal: 10.0, vertical: 7.0),
-                    .CornerRadius(8.0),
-                    .Background(if state.mcp.running { colorRgb8(r: 20, g: 52, b: 40) } else { colorRgb8(r: 13, g: 17, b: 23) }),
-                    .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
-                ],
-                key: "sidebar-mcp",
-                onClick: .Some(.ToggleMcpServer)) {
-                Icon(
-                    name: .Radio,
-                    size: 14.0,
-                    color: if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 148, g: 163, b: 184) })
-                Text(
-                    value: if state.mcp.running { "MCP :\(state.mcp.port) ON" } else { "Start Live MCP" },
-                    styles: [
-                        .FontFamily(.Mono),
-                        .FontSize(11.5),
-                        .FontWeight(.SemiBold),
-                        .Color(if state.mcp.running { colorRgb8(r: 110, g: 231, b: 183) } else { colorRgb8(r: 203, g: 213, b: 225) }),
-                    ])
-            }
-
-            // Settings button
-            View(
-                styles: [
-                    .FlexDirection(.Row),
-                    .Gap(8.0),
-                    .Align(.Center),
-                    .PaddingXY(horizontal: 10.0, vertical: 8.0),
-                    .CornerRadius(8.0),
-                    .Background(if state.showSettings { colorRgb8(r: 30, g: 40, b: 58) } else { colorTransparent() }),
-                    .Hover([.Background(colorRgb8(r: 28, g: 36, b: 52))]),
-                ],
-                key: "sidebar-settings",
-                onClick: .Some(.ToggleSettings)) {
-                Icon(
-                    name: .Settings,
-                    size: 16.0,
-                    color: if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 148, g: 163, b: 184) })
-                Text(
-                    value: "Settings (Providers & MCP)",
-                    styles: [
-                        .FontSize(12.5),
-                        .FontWeight(if state.showSettings { .SemiBold } else { .Regular }),
-                        .Color(if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
-                    ])
-            }
-        }
-    }
-}
+// Sidebar UI lives in sidebar_view.joyeer.
 
 // =========================================================================
 // Right Inspector Pane: Files (JAR/APK Structure) | Canvas | Symbols
@@ -1867,6 +2027,9 @@ func view(state: AppState): Element<AppAction> {
         }
         if state.showSettings {
             viewSettingsDialog(state: state)
+        }
+        if state.showAddGroupDialog {
+            viewAddGroupDialog(state: state)
         }
     }
 }
@@ -2924,6 +3087,200 @@ func testGenericLlmProtocols(): Bool {
     return true
 }
 
+func testSessionGroupsAndCopilotSidebar(): Bool {
+    // 1. Config JSON round-trip preserves session_groups (project/folder groups).
+    let p1 = makeDefaultProvider(id: 1, kind: .Demo)
+    let grpSample = [
+        SessionGroup(id: 1, name: "joyeer-lang", folderPath: "C:\\Source\\joyeer-lang", collapsed: false),
+        SessionGroup(id: 2, name: "app-jar", folderPath: "Fixtures.jar", collapsed: true),
+    ]
+    let cfg = PersistedConfig(
+        activeProviderId: 1,
+        providers: [p1],
+        attachActiveContext: false,
+        mcpPort: defaultMcpPort,
+        mcpReadOnly: false,
+        lastTargetPath: "",
+        sessionGroups: grpSample)
+    let rawCfg = serializeConfigJson(cfg: cfg)
+    let rt = deserializeConfigJson(text: rawCfg, defaults: cfg)
+    if rt.sessionGroups.count != 2 ||
+        rt.sessionGroups[0].name != "joyeer-lang" ||
+        rt.sessionGroups[0].folderPath != "C:\\Source\\joyeer-lang" ||
+        rt.sessionGroups[1].name != "app-jar" ||
+        !rt.sessionGroups[1].collapsed {
+        print(value: "FAIL: PersistedConfig sessionGroups JSON roundtrip mismatch")
+        return false
+    }
+    if projectGroupNameFromPath(path: "C:\\Source\\joyeer-lang\\") != "joyeer-lang" ||
+        projectGroupNameFromPath(path: "/Users/dev/my-app/") != "my-app" {
+        print(value: "FAIL: projectGroupNameFromPath mismatch")
+        return false
+    }
+
+    // 2. Clean state starts with ordinary Chat (groupId == 0) + ability to add Project/Folder groups.
+    var state = initialAppState(overrideTarget: "")
+    state.autoDiscoverProviders = false
+    state.sessionGroups = []
+    state.nextGroupId = 1
+    if state.sessions.count != 1 || state.sessions[0].groupId != 0 {
+        print(value: "FAIL: clean initial state should start with an ordinary Chat (groupId == 0)")
+        return false
+    }
+
+    var win: Window
+    match openWindow(options: WindowOptions(
+        title: "Sidebar Groups Test",
+        logicalWidth: 900,
+        logicalHeight: 640,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { win = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not open window for sidebar groups test")
+            return false
+        },
+    }
+    var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
+
+    // Open Add Project dialog -> verify modal renders -> confirm new folder group.
+    let _o1 = update(state: &state, action: .OpenAddGroupDialog, tasks: &tasks)
+    var modalTree = newRetainedTree()
+    var modalActions: [AppAction] = []
+    reconcile(tree: &modalTree, root: view(state: state), actions: &modalActions)
+    layoutRetainedTreeHeadless(tree: &modalTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if modalTree.topmostModalNode < 0 || !hasNodeIdentitySuffix(tree: modalTree, suffix: "/k:add-group-dialog") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: OpenAddGroupDialog did not register topmostModalNode")
+        return false
+    }
+
+    // Reject empty submission with validation error.
+    let _bad = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
+    if state.addGroupError.count == 0 || !state.showAddGroupDialog {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: empty ConfirmAddGroup should report validation error")
+        return false
+    }
+
+    let _p = update(state: &state, action: .AddGroupPathChanged("C:\\Source\\joyeer-lang"), tasks: &tasks)
+    let _ok = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
+    if state.showAddGroupDialog || state.sessionGroups.count != 1 ||
+        state.sessionGroups[0].name != "joyeer-lang" || state.sessions.count != 2 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: ConfirmAddGroup did not create joyeer-lang group and session")
+        return false
+    }
+    let grpId = state.sessionGroups[0].id
+    let projSessId = state.activeSessionId
+    if state.sessions[1].groupId != grpId {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: newly created project session does not reference groupId")
+        return false
+    }
+
+    // Create another ordinary chat and verify sidebar tree renders both Chats and joyeer-lang groups.
+    let _nc = update(state: &state, action: .NewChatSession, tasks: &tasks)
+    let chatSessId = state.activeSessionId
+    if state.sessions.count != 3 || state.sessions[2].groupId != 0 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: NewChatSession did not create ordinary chat in Chats group")
+        return false
+    }
+
+    var tree = newRetainedTree()
+    var actions: [AppAction] = []
+    reconcile(tree: &tree, root: view(state: state), actions: &actions)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1400.0, availableHeight: 860.0)
+    if !hasNodeIdentitySuffix(tree: tree, suffix: "/k:group-header-chats") ||
+        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:group-header-\(grpId)") ||
+        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:sess-\(projSessId)") ||
+        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:sess-\(chatSessId)") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: Copilot-style grouped sidebar missing Chats or project group/session nodes")
+        return false
+    }
+
+    // Collapsing project group hides its child sessions in the UI tree.
+    let _col = update(state: &state, action: .ToggleSessionGroup(grpId), tasks: &tasks)
+    var colTree = newRetainedTree()
+    var colActions: [AppAction] = []
+    reconcile(tree: &colTree, root: view(state: state), actions: &colActions)
+    if hasNodeIdentitySuffix(tree: colTree, suffix: "/k:sess-\(projSessId)") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: collapsed project group still rendered its child session")
+        return false
+    }
+    let _exp = update(state: &state, action: .ToggleSessionGroup(grpId), tasks: &tasks)
+
+    // Filtering by ProjectsOnly hides Chats section; ChatsOnly hides project section.
+    let _fp = update(state: &state, action: .SetSessionFilterKind(.ProjectsOnly), tasks: &tasks)
+    var fpTree = newRetainedTree()
+    var fpActions: [AppAction] = []
+    reconcile(tree: &fpTree, root: view(state: state), actions: &fpActions)
+    if hasNodeIdentitySuffix(tree: fpTree, suffix: "/k:group-header-chats") ||
+        !hasNodeIdentitySuffix(tree: fpTree, suffix: "/k:group-header-\(grpId)") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: ProjectsOnly filter did not hide Chats group")
+        return false
+    }
+    let _cf = update(state: &state, action: .ClearSessionFilter, tasks: &tasks)
+
+    // Sidebar `+` menu and filter popovers open cleanly.
+    let _addPop = update(state: &state, action: .ToggleSidebarAddMenu, tasks: &tasks)
+    var addTree = newRetainedTree()
+    var addActions: [AppAction] = []
+    reconcile(tree: &addTree, root: view(state: state), actions: &addActions)
+    layoutRetainedTreeHeadless(tree: &addTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if addTree.topmostPopoverNode < 0 ||
+        !hasSuffix(text: addTree.nodes[addTree.topmostPopoverNode].identity, suffix: "/k:sidebar-add-popover") {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: sidebar + button did not open sidebar-add-popover")
+        return false
+    }
+
+    // Removing a project group re-homes its sessions back to Chats (groupId == 0) instead of dropping them.
+    let _rmGrp = update(state: &state, action: .RemoveSessionGroup(grpId), tasks: &tasks)
+    if state.sessionGroups.count != 0 || state.sessions.count != 3 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: RemoveSessionGroup dropped sessions or failed to remove group")
+        return false
+    }
+    var allRehomed = true
+    var si = 0
+    while si < state.sessions.count {
+        if state.sessions[si].groupId != 0 { allRehomed = false }
+        si += 1
+    }
+    if !allRehomed {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: RemoveSessionGroup did not re-home sessions to Chats")
+        return false
+    }
+
+    // Deleting active session falls back to a remaining session cleanly.
+    let _del = update(state: &state, action: .DeleteSession(chatSessId), tasks: &tasks)
+    consume tasks.shutdown()
+    consume win.close()
+    if state.sessions.count != 2 || state.activeSessionId == chatSessId {
+        print(value: "FAIL: DeleteSession did not remove session and switch active session")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     if !testConfigAndEndpoints() { return 1 }
     if !testGenericLlmProtocols() { return 1 }
@@ -2932,6 +3289,7 @@ func runSmokeTest(): Int {
     if !testSlashCommandsAndComposer() { return 1 }
     if !testCopilotDeviceFlowStateTransitions() { return 1 }
     if !testConversationTimelineAndBackgroundTasks() { return 1 }
+    if !testSessionGroupsAndCopilotSidebar() { return 1 }
 
     var state = initialAppState(overrideTarget: defaultSampleTargetPath())
     state.autoDiscoverProviders = false

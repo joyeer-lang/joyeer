@@ -1,3 +1,4 @@
+import Foundation
 import System
 
 enum Role {
@@ -46,6 +47,21 @@ enum SettingsTab {
 }
 
 extension SettingsTab: Equatable {}
+
+enum SessionFilterKind {
+    All,
+    ChatsOnly,
+    ProjectsOnly,
+}
+
+extension SessionFilterKind: Equatable {}
+
+struct SessionGroup {
+    let id: Int
+    var name: String
+    var folderPath: String
+    var collapsed: Bool
+}
 
 enum TaskKind {
     ToolCall,
@@ -242,8 +258,10 @@ struct ChatMessage {
 
 struct ChatSession {
     let id: Int
+    var groupId: Int = 0
     var title: String
     var targetLabel: String
+    var targetPath: String = ""
     var model: String
     var messages: [ChatMessage]
     var tokenCount: Int
@@ -284,6 +302,17 @@ struct AppState {
     var workspace: TargetWorkspace
     var overlays: [OverlayEntry]
     var nextOverlayId: Int
+    var sessionGroups: [SessionGroup]
+    var nextGroupId: Int
+    var chatsGroupCollapsed: Bool
+    var sessionFilterOpen: Bool
+    var sessionFilterKind: SessionFilterKind
+    var sessionSearch: String
+    var sidebarAddMenuOpen: Bool
+    var showAddGroupDialog: Bool
+    var addGroupPathInput: String
+    var addGroupNameInput: String
+    var addGroupError: String
     var sessions: [ChatSession]
     var activeSessionId: Int
     var draft: String
@@ -373,6 +402,26 @@ enum AppAction {
     ToggleOverlayApplied(Int),
     SelectSession(Int),
     NewSession,
+    NewChatSession,
+    NewGroupSession(Int),
+    DeleteSession(Int),
+    ToggleChatsGroup,
+    ToggleSessionGroup(Int),
+    ToggleSessionFilterMenu,
+    CloseSessionFilterMenu,
+    SetSessionFilterKind(SessionFilterKind),
+    SessionSearchChanged(String),
+    ClearSessionFilter,
+    ToggleSidebarAddMenu,
+    CloseSidebarAddMenu,
+    OpenAddGroupDialog,
+    CloseAddGroupDialog,
+    AddGroupPathChanged(String),
+    AddGroupNameChanged(String),
+    FillAddGroupCurrentDir,
+    FillAddGroupSamplePath,
+    ConfirmAddGroup,
+    RemoveSessionGroup(Int),
     DraftChanged(String),
     SubmitPrompt,
     StopStreaming,
@@ -458,6 +507,18 @@ func makeEditProviderHostChanged(value: String): AppAction {
 
 func makeEditProviderClientIdChanged(value: String): AppAction {
     return .EditProviderClientIdChanged(value)
+}
+
+func makeSessionSearchChanged(value: String): AppAction {
+    return .SessionSearchChanged(value)
+}
+
+func makeAddGroupPathChanged(value: String): AppAction {
+    return .AddGroupPathChanged(value)
+}
+
+func makeAddGroupNameChanged(value: String): AppAction {
+    return .AddGroupNameChanged(value)
 }
 
 func providerDisplayName(provider: ProviderKind): String {
@@ -562,4 +623,95 @@ func activeSessionIndex(state: borrowing AppState): Int {
         i += 1
     }
     return 0
+}
+
+func findSessionGroupIndex(groups: borrowing [SessionGroup], id: Int): Int {
+    if id <= 0 { return -1 }
+    var i = 0
+    while i < groups.count {
+        if groups[i].id == id {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func findSessionGroupByPath(groups: borrowing [SessionGroup], path: borrowing String): Int {
+    if path.count == 0 { return -1 }
+    var i = 0
+    while i < groups.count {
+        if groups[i].folderPath == path {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func maxSessionGroupId(groups: borrowing [SessionGroup]): Int {
+    var maxId = 0
+    var i = 0
+    while i < groups.count {
+        if groups[i].id > maxId {
+            maxId = groups[i].id
+        }
+        i += 1
+    }
+    return maxId
+}
+
+func projectGroupNameFromPath(path: borrowing String): String {
+    var end = path.count
+    while end > 0 && (path[end - 1] == 47 || path[end - 1] == 92 || path[end - 1] == 32) {
+        end -= 1
+    }
+    if end == 0 { return "Project" }
+    var lastSep = -1
+    var i = 0
+    while i < end {
+        if path[i] == 47 || path[i] == 92 {
+            lastSep = i
+        }
+        i += 1
+    }
+    let start = if lastSep >= 0 { lastSep + 1 } else { 0 }
+    if start >= end { return "Project" }
+    return substring(text: path, start: start, end: end)
+}
+
+func activeSessionGroupName(state: borrowing AppState): String {
+    let sIdx = activeSessionIndex(state: state)
+    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
+    let gid = state.sessions[sIdx].groupId
+    let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+    if gIdx >= 0 {
+        return state.sessionGroups[gIdx].name
+    }
+    return ""
+}
+
+func activeSessionGroupPath(state: borrowing AppState): String {
+    let sIdx = activeSessionIndex(state: state)
+    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
+    let gid = state.sessions[sIdx].groupId
+    let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+    if gIdx >= 0 {
+        return state.sessionGroups[gIdx].folderPath
+    }
+    return ""
+}
+
+func sessionHasActiveStream(state: borrowing AppState, session: borrowing ChatSession): Bool {
+    if !state.isStreaming || state.activeStreamMessageId < 0 {
+        return false
+    }
+    var i = 0
+    while i < session.messages.count {
+        if session.messages[i].id == state.activeStreamMessageId {
+            return true
+        }
+        i += 1
+    }
+    return false
 }

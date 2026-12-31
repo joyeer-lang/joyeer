@@ -26,6 +26,7 @@ struct PersistedConfig {
     let mcpPort: Int
     let mcpReadOnly: Bool
     let lastTargetPath: String
+    let sessionGroups: [SessionGroup] = []
 }
 
 func trimAsciiSpaces(text: borrowing String): String {
@@ -464,12 +465,27 @@ func serializeProviderJson(p: borrowing ConfiguredProvider): JsonValue {
     ])
 }
 
+func serializeSessionGroupJson(g: borrowing SessionGroup): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "id", value: .IntVal(g.id)),
+        JsonField(key: "name", value: .StringVal(g.name)),
+        JsonField(key: "folder_path", value: .StringVal(g.folderPath)),
+        JsonField(key: "collapsed", value: .BoolVal(g.collapsed)),
+    ])
+}
+
 func serializeConfigJson(cfg: borrowing PersistedConfig): String {
     var provArr: [JsonValue] = []
     var i = 0
     while i < cfg.providers.count {
         &provArr.append(element: serializeProviderJson(p: cfg.providers[i]))
         i += 1
+    }
+    var grpArr: [JsonValue] = []
+    var gi = 0
+    while gi < cfg.sessionGroups.count {
+        &grpArr.append(element: serializeSessionGroupJson(g: cfg.sessionGroups[gi]))
+        gi += 1
     }
     let root = JsonValue.ObjectVal([
         JsonField(key: "active_provider_id", value: .IntVal(cfg.activeProviderId)),
@@ -478,6 +494,7 @@ func serializeConfigJson(cfg: borrowing PersistedConfig): String {
         JsonField(key: "mcp_port", value: .IntVal(cfg.mcpPort)),
         JsonField(key: "mcp_read_only", value: .BoolVal(cfg.mcpReadOnly)),
         JsonField(key: "last_target_path", value: .StringVal(cfg.lastTargetPath)),
+        JsonField(key: "session_groups", value: .ArrayVal(grpArr)),
     ])
     return stringifyJson(value: root)
 }
@@ -545,6 +562,46 @@ func deserializeProviderJson(item: borrowing JsonValue, fallbackId: Int): Config
     return p
 }
 
+func deserializeSessionGroupsJson(doc: borrowing JsonValue, fallback: borrowing [SessionGroup]): [SessionGroup] {
+    match jsonObjectGet(value: doc, key: "session_groups") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    var groups: [SessionGroup] = []
+                    var i = 0
+                    while i < items.count {
+                        let item = items[i]
+                        let rawId = jsonIntOrDefault(obj: item, key: "id", fallback: i + 1)
+                        let gid = if rawId > 0 { rawId } else { i + 1 }
+                        let folderPath = trimAsciiSpaces(
+                            text: jsonStringOrDefault(obj: item, key: "folder_path", fallback: ""))
+                        let rawName = trimAsciiSpaces(
+                            text: jsonStringOrDefault(obj: item, key: "name", fallback: ""))
+                        let name = if rawName.count > 0 {
+                            rawName
+                        } else if folderPath.count > 0 {
+                            projectGroupNameFromPath(path: folderPath)
+                        } else {
+                            "Project #\(gid)"
+                        }
+                        let collapsed = jsonBoolOrDefault(obj: item, key: "collapsed", fallback: false)
+                        &groups.append(element: SessionGroup(
+                            id: gid,
+                            name: name,
+                            folderPath: folderPath,
+                            collapsed: collapsed))
+                        i += 1
+                    }
+                    return groups
+                },
+                .None => {},
+            }
+        },
+        .None => {},
+    }
+    return fallback
+}
+
 func deserializeConfigJson(text: borrowing String, defaults: borrowing PersistedConfig): PersistedConfig {
     let doc = match parseJson(input: text) {
         .Ok(v) => v,
@@ -554,6 +611,7 @@ func deserializeConfigJson(text: borrowing String, defaults: borrowing Persisted
     let mcpPort = jsonIntOrDefault(obj: doc, key: "mcp_port", fallback: defaults.mcpPort)
     let mcpReadOnly = jsonBoolOrDefault(obj: doc, key: "mcp_read_only", fallback: defaults.mcpReadOnly)
     let lastTarget = jsonStringOrDefault(obj: doc, key: "last_target_path", fallback: defaults.lastTargetPath)
+    let sessionGroups = deserializeSessionGroupsJson(doc: doc, fallback: defaults.sessionGroups)
 
     // New multi-provider array schema
     match jsonObjectGet(value: doc, key: "providers") {
@@ -580,7 +638,8 @@ func deserializeConfigJson(text: borrowing String, defaults: borrowing Persisted
                         attachActiveContext: attach,
                         mcpPort: if mcpPort > 0 && mcpPort <= 65535 { mcpPort } else { defaultMcpPort },
                         mcpReadOnly: mcpReadOnly,
-                        lastTargetPath: lastTarget)
+                        lastTargetPath: lastTarget,
+                        sessionGroups: sessionGroups)
                 },
                 .None => {},
             }

@@ -28,6 +28,7 @@ sources = [
     "src/providers.joyeer",
     "src/mcp.joyeer",
     "src/settings_view.joyeer",
+    "src/sidebar_view.joyeer",
     "src/conversation_view.joyeer",
     "src/main.joyeer",
 ]

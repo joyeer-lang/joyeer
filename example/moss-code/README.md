@@ -4,6 +4,7 @@ Pure-native GPU-rendered desktop decompiler and MCP server written in Joyeer, li
 
 ## Capabilities
 
+- **Copilot-style grouped sessions**: organize conversations under standalone **Chats** and collapsible **Project / Folder** groups (persisted in `config.json`), with sidebar search/type filtering (`All`, `Chats`, `Projects`) and per-session binary target context.
 - **In-process Moss JVM & archive browsing**: opens `.jar`, `.apk`, `.zip`, and `.class` files in the right **Files** tab (showing directory/class/dex/xml/meta structure and per-class methods), and renders exact `javap -c -p -l` bytecode, structural `CFG` (dominators & loops), and AI-reconstructed Java in **Canvas**.
 - **Configurable AI providers**:
   - **Ollama (Local)**: OpenAI-compatible `/v1/chat/completions` streaming with `/api/tags` local model discovery, Moss tool-calling loop, and automatic fallback to pinned Bytecode + CFG context for local models without native function calling.
