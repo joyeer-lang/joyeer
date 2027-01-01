@@ -296,13 +296,8 @@ func viewSidebarFilterButton(state: AppState): Element<AppAction> {
 }
 
 func viewSidebarAddButton(state: AppState): Element<AppAction> {
-    let sIdx = activeSessionIndex(state: state)
-    let activeGroupId = if sIdx >= 0 && sIdx < state.sessions.count {
-        state.sessions[sIdx].groupId
-    } else {
-        0
-    }
-    let activeGrpIdx = findSessionGroupIndex(groups: state.sessionGroups, id: activeGroupId)
+    let curGroupId = activeGroupId(state: state)
+    let activeGrpIdx = findSessionGroupIndex(groups: state.sessionGroups, id: curGroupId)
 
     return View(
         styles: [
@@ -405,6 +400,38 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                 .FlexGrow(1.0),
                 .PaddingEdges(Edges(top: 4.0, right: 10.0, bottom: 12.0, left: 10.0)),
             ]) {
+            // Top-level "+ New" entry (returns to the centered Start Chat page without creating an empty session)
+            let onStandaloneStart = state.activeSessionId <= 0 && state.draftGroupId == 0
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(8.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 9.0, vertical: 7.0),
+                    .CornerRadius(7.0),
+                    .Background(if onStandaloneStart {
+                        colorRgb8(r: 28, g: 37, b: 54)
+                    } else {
+                        colorTransparent()
+                    }),
+                    .Transition(ms: 90),
+                    .Hover([.Background(colorRgb8(r: 28, g: 37, b: 54))]),
+                ],
+                key: "sidebar-new-chat-btn",
+                onClick: .Some(.NewChatSession)) {
+                Icon(
+                    name: .Plus,
+                    size: 14.5,
+                    color: if onStandaloneStart { convTextPrimary() } else { convTextSecondary() })
+                Text(
+                    value: "New",
+                    styles: [
+                        .FontSize(13.0),
+                        .FontWeight(if onStandaloneStart { .SemiBold } else { .Medium }),
+                        .Color(if onStandaloneStart { convTextPrimary() } else { convTextSecondary() }),
+                    ])
+            }
+
             // GitHub Copilot-style "Sessions" header with filter + add buttons
             HStack(
                 gap: 4.0,
@@ -511,6 +538,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                     removeKey: "group-remove-\(grp.id)")
                                 if expandGrp {
                                     if grpSessions.count == 0 {
+                                        let onGroupStart = state.activeSessionId <= 0 && state.draftGroupId == grp.id
                                         View(
                                             styles: [
                                                 .FlexDirection(.Row),
@@ -518,14 +546,25 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                                 .Align(.Center),
                                                 .PaddingEdges(Edges(top: 6.0, right: 8.0, bottom: 6.0, left: 22.0)),
                                                 .CornerRadius(7.0),
+                                                .Background(if onGroupStart {
+                                                    colorRgb8(r: 28, g: 37, b: 54)
+                                                } else {
+                                                    colorTransparent()
+                                                }),
                                                 .Hover([.Background(colorRgb8(r: 24, g: 31, b: 46))]),
                                             ],
                                             key: "group-empty-new-\(grp.id)",
                                             onClick: .Some(.NewGroupSession(grp.id))) {
-                                            Icon(name: .Plus, size: 11.5, color: convTextMuted())
+                                            Icon(
+                                                name: .Plus,
+                                                size: 11.5,
+                                                color: if onGroupStart { convTextPrimary() } else { convTextMuted() })
                                             Text(
                                                 value: "New session",
-                                                styles: [.FontSize(12.0), .Color(convTextMuted())])
+                                                styles: [
+                                                    .FontSize(12.0),
+                                                    .Color(if onGroupStart { convTextPrimary() } else { convTextMuted() }),
+                                                ])
                                         }
                                     } else {
                                         for sess in grpSessions {

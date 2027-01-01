@@ -311,11 +311,15 @@ struct AppState {
     var sidebarAddMenuOpen: Bool
     var sessions: [ChatSession]
     var activeSessionId: Int
+    var draftGroupId: Int
+    var draftTargetPath: String
     var draft: String
     var isStreaming: Bool
     var activeStreamMessageId: Int
     var composerModelMenuOpen: Bool
     var composerAttachMenuOpen: Bool
+    var composerFolderMenuOpen: Bool
+    var composerFolderSearch: String
     var backgroundTasksExpanded: Bool
     var nextMessageId: Int
     var nextSessionId: Int
@@ -422,6 +426,10 @@ enum AppAction {
     SwitchComposerModel(providerId: Int, model: String),
     ToggleComposerAttachMenu,
     CloseComposerAttachMenu,
+    ToggleComposerFolderMenu,
+    CloseComposerFolderMenu,
+    ComposerFolderSearchChanged(String),
+    SelectComposerFolder(Int),
     OpenInspectorFiles,
     ToggleBackgroundTasksTray,
     ToggleThinkingStep(messageId: Int, stepId: Int),
@@ -502,6 +510,10 @@ func makeEditProviderClientIdChanged(value: String): AppAction {
 
 func makeSessionSearchChanged(value: String): AppAction {
     return .SessionSearchChanged(value)
+}
+
+func makeComposerFolderSearchChanged(value: String): AppAction {
+    return .ComposerFolderSearchChanged(value)
 }
 
 func providerDisplayName(provider: ProviderKind): String {
@@ -598,6 +610,9 @@ func providerCardSubtitle(p: borrowing ConfiguredProvider): String {
 }
 
 func activeSessionIndex(state: borrowing AppState): Int {
+    if state.activeSessionId <= 0 {
+        return -1
+    }
     var i = 0
     while i < state.sessions.count {
         if state.sessions[i].id == state.activeSessionId {
@@ -605,7 +620,15 @@ func activeSessionIndex(state: borrowing AppState): Int {
         }
         i += 1
     }
-    return 0
+    return -1
+}
+
+func activeGroupId(state: borrowing AppState): Int {
+    let sIdx = activeSessionIndex(state: state)
+    if sIdx >= 0 && sIdx < state.sessions.count {
+        return state.sessions[sIdx].groupId
+    }
+    return state.draftGroupId
 }
 
 func findSessionGroupIndex(groups: borrowing [SessionGroup], id: Int): Int {
@@ -664,9 +687,7 @@ func projectGroupNameFromPath(path: borrowing String): String {
 }
 
 func activeSessionGroupName(state: borrowing AppState): String {
-    let sIdx = activeSessionIndex(state: state)
-    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
-    let gid = state.sessions[sIdx].groupId
+    let gid = activeGroupId(state: state)
     let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
     if gIdx >= 0 {
         return state.sessionGroups[gIdx].name
@@ -675,9 +696,7 @@ func activeSessionGroupName(state: borrowing AppState): String {
 }
 
 func activeSessionGroupPath(state: borrowing AppState): String {
-    let sIdx = activeSessionIndex(state: state)
-    if sIdx < 0 || sIdx >= state.sessions.count { return "" }
-    let gid = state.sessions[sIdx].groupId
+    let gid = activeGroupId(state: state)
     let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
     if gIdx >= 0 {
         return state.sessionGroups[gIdx].folderPath
