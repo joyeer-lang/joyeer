@@ -420,7 +420,116 @@ func viewComposerAttachButton(state: AppState): Element<AppAction> {
     }
 }
 
-func viewComposerDock(state: AppState): Element<AppAction> {
+func viewComposerFolderPicker(state: AppState, preferBelow: Bool): Element<AppAction> {
+    let curGroupId = activeGroupId(state: state)
+    let grpName = activeSessionGroupName(state: state)
+    let triggerLabel = if grpName.count > 0 {
+        truncateSingleLineTitle(text: grpName, maxBytes: 28)
+    } else {
+        "Chat"
+    }
+    let triggerIcon: LucideIcon = if grpName.count > 0 { .Folder } else { .MessageSquare }
+    let query = trimAsciiSpaces(text: state.composerFolderSearch)
+    let showChat = query.count == 0 || containsAsciiCaseInsensitive(haystack: "Chat", needle: query)
+    var matchedGroups: [SessionGroup] = []
+    var gi = 0
+    while gi < state.sessionGroups.count {
+        let g = state.sessionGroups[gi]
+        if query.count == 0 ||
+            containsAsciiCaseInsensitive(haystack: g.name, needle: query) ||
+            containsAsciiCaseInsensitive(haystack: g.folderPath, needle: query) {
+            &matchedGroups.append(element: g)
+        }
+        gi += 1
+    }
+
+    return DropdownButton(
+        label: triggerLabel,
+        open: state.composerFolderMenuOpen,
+        onToggle: .ToggleComposerFolderMenu,
+        onDismiss: .CloseComposerFolderMenu,
+        icon: .Some(triggerIcon),
+        showChevron: false,
+        placement: if preferBelow { .BottomStart } else { .TopStart },
+        offset: 6.0,
+        menuWidth: 300.0,
+        buttonBackground: if state.composerFolderMenuOpen {
+            colorRgba8(r: 255, g: 255, b: 255, a: 16)
+        } else {
+            colorTransparent()
+        },
+        buttonHoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 12),
+        buttonActiveBackground: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+        buttonBorder: colorTransparent(),
+        buttonActiveBorder: colorRgba8(r: 255, g: 255, b: 255, a: 28),
+        buttonTextColor: if grpName.count > 0 { convTextBody() } else { convTextSecondary() },
+        buttonIconColor: if grpName.count > 0 { convTextSecondary() } else { convTextMuted() },
+        buttonStyles: [.PaddingXY(horizontal: 8.0, vertical: 4.5), .CornerRadius(7.0)],
+        key: "composer-folder-picker") {
+        VStack(gap: 0.0, styles: [.Padding(6.0)]) {
+            TextArea(
+                value: state.composerFolderSearch,
+                placeholder: "Search folders...",
+                onChange: makeComposerFolderSearchChanged,
+                styles: [
+                    .Width(.Percent(100.0)),
+                    .MinHeight(.Px(30.0)),
+                    .PaddingXY(horizontal: 8.0, vertical: 5.0),
+                    .Background(colorTransparent()),
+                    .Border(width: 0.0, color: colorTransparent()),
+                    .Color(convTextPrimary()),
+                    .FontSize(12.5),
+                ],
+                key: "composer-folder-search")
+            Divider(color: convBorderSubtle())
+            ScrollView(
+                styles: [.Gap(2.0), .MaxHeight(.Px(220.0)), .PaddingXY(horizontal: 0.0, vertical: 4.0)],
+                key: "composer-folder-scroll") {
+                if showChat {
+                    DropdownMenuItem(
+                        title: "Chat",
+                        onClick: .SelectComposerFolder(0),
+                        icon: .Some(.MessageSquare),
+                        iconColor: convTextSecondary(),
+                        selected: curGroupId == 0,
+                        key: "cmp-folder-chat")
+                }
+                if showChat && matchedGroups.count > 0 {
+                    Divider(color: convBorderSubtle())
+                }
+                for grp in matchedGroups {
+                    DropdownMenuItem(
+                        title: grp.name,
+                        onClick: .SelectComposerFolder(grp.id),
+                        icon: .Some(.Folder),
+                        iconColor: convTextSecondary(),
+                        selected: curGroupId == grp.id,
+                        key: "cmp-folder-\(grp.id)")
+                }
+                if !showChat && matchedGroups.count == 0 {
+                    Text(
+                        value: "No matching folders",
+                        styles: [
+                            .FontSize(11.8),
+                            .Color(convTextMuted()),
+                            .PaddingXY(horizontal: 10.0, vertical: 8.0),
+                        ])
+                }
+            }
+            Divider(color: convBorderSubtle())
+            VStack(gap: 2.0, styles: [.PaddingEdges(Edges(top: 4.0, right: 0.0, bottom: 0.0, left: 0.0))]) {
+                DropdownMenuItem(
+                    title: "Add local folder...",
+                    onClick: .PickLocalFolder,
+                    icon: .Some(.Folder),
+                    iconColor: colorRgb8(r: 110, g: 231, b: 183),
+                    key: "cmp-folder-add-local")
+            }
+        }
+    }
+}
+
+func viewComposerInputAndFooter(state: AppState, maxWidth: Float, preferBelow: Bool): Element<AppAction> {
     let canSend = !state.isStreaming && trimAsciiSpaces(text: state.draft).count > 0
     let hasAttachedCtx = state.attachActiveContext && state.workspace.targetPath.count > 0
     let ctxSummary = activeContextSummary(ws: state.workspace)
@@ -428,19 +537,15 @@ func viewComposerDock(state: AppState): Element<AppAction> {
     return VStack(
         gap: 0.0,
         styles: [
-            .FlexShrink(0.0),
+            .Width(.Percent(100.0)),
+            .MaxWidth(.Px(maxWidth)),
             .Align(.Center),
-            .PaddingEdges(Edges(top: 6.0, right: 20.0, bottom: 14.0, left: 20.0)),
-            .Background(convBgCanvas()),
         ]) {
-        viewBackgroundTasksTray(state: state)
-
         // Clean pill/rounded border wrapping ONLY the text input + attachments (+ left, Send right)
         VStack(
             gap: 6.0,
             styles: [
                 .Width(.Percent(100.0)),
-                .MaxWidth(.Px(820.0)),
                 .PaddingEdges(Edges(top: 7.0, right: 10.0, bottom: 7.0, left: 10.0)),
                 .CornerRadius(if hasAttachedCtx { 16.0 } else { 22.0 }),
                 .Background(convBgSurface()),
@@ -563,18 +668,32 @@ func viewComposerDock(state: AppState): Element<AppAction> {
             }
         }
 
-        // Borderless footer row OUTSIDE the input frame: right-aligned model selector
+        // Borderless footer row OUTSIDE the input frame: context/folder picker left, model selector right
         HStack(
-            gap: 8.0,
+            gap: 10.0,
             styles: [
                 .Width(.Percent(100.0)),
-                .MaxWidth(.Px(820.0)),
                 .Align(.Center),
-                .PaddingEdges(Edges(top: 5.0, right: 6.0, bottom: 0.0, left: 6.0)),
+                .PaddingEdges(Edges(top: 6.0, right: 6.0, bottom: 0.0, left: 6.0)),
             ],
             key: "composer-footer-row") {
+            viewComposerFolderPicker(state: state, preferBelow: preferBelow)
             Spacer()
             viewComposerModelPicker(state: state)
         }
+    }
+}
+
+func viewComposerDock(state: AppState): Element<AppAction> {
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .FlexShrink(0.0),
+            .Align(.Center),
+            .PaddingEdges(Edges(top: 6.0, right: 20.0, bottom: 14.0, left: 20.0)),
+            .Background(convBgCanvas()),
+        ]) {
+        viewBackgroundTasksTray(state: state)
+        viewComposerInputAndFooter(state: state, maxWidth: 820.0, preferBelow: false)
     }
 }

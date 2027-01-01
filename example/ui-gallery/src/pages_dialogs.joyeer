@@ -1148,3 +1148,197 @@ func viewDropdownsPage(state: GalleryState, tc: ThemeColors): Element<GalleryAct
             tc: tc)
     }
 }
+
+func systemDialogActionButton(
+    label: String,
+    icon: LucideIcon,
+    action: GalleryAction,
+    primary: Bool,
+    tc: ThemeColors,
+    key: String): Element<GalleryAction> {
+    let bg = if primary { tc.accent } else { colorRgb8(r: 42, g: 52, b: 72) }
+    let hoverBg = if primary { tc.accentHover } else { colorRgb8(r: 56, g: 68, b: 92) }
+    return View(
+        styles: [
+            .FlexDirection(.Row),
+            .Gap(8.0),
+            .Align(.Center),
+            .PaddingXY(horizontal: 14.0, vertical: 9.0),
+            .CornerRadius(8.0),
+            .Background(bg),
+            .Transition(ms: 110),
+            .Hover([.Background(hoverBg)]),
+        ],
+        key: key,
+        onClick: .Some(action)) {
+        Icon(name: icon, size: 15.0, color: colorRgb8(r: 248, g: 250, b: 252))
+        Text(
+            value: label,
+            styles: [.FontSize(13.0), .FontWeight(.SemiBold), .Color(colorRgb8(r: 248, g: 250, b: 252))])
+    }
+}
+
+func viewSystemDialogsPage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> {
+    let statusBadgeBg = if state.sysDialogPaths.count > 0 {
+        colorRgba8(r: 34, g: 197, b: 94, a: 32)
+    } else {
+        colorRgba8(r: 148, g: 163, b: 184, a: 28)
+    }
+    let statusBadgeColor = if state.sysDialogPaths.count > 0 {
+        colorRgb8(r: 134, g: 239, b: 172)
+    } else {
+        tc.textSecondary
+    }
+
+    return VStack(gap: 16.0) {
+        pageHeader(
+            title: "System Dialogs",
+            subtitle: "Native OS file pickers, folder pickers, save panels, and system alert boxes (AppKit NSOpenPanel/NSSavePanel/NSAlert on macOS, Win32 IFileDialog/MessageBoxW on Windows).",
+            apiTag: "UI.pickFolder · UI.pickFile · UI.saveFile · UI.showMessageDialog",
+            tc: tc)
+
+        Card(gap: 14.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                Text(
+                    value: "Native File & Folder Pickers",
+                    styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+                Spacer()
+                Badge(label: state.sysDialogKind, background: statusBadgeBg, color: statusBadgeColor)
+            }
+            Paragraph(
+                value: "Invoke the operating system's native picker modal directly from a TEA action. Cancelling returns .Ok(nil) (or [] for multi-select) without raising an error.",
+                styles: [.FontSize(13.0), .LineHeight(1.45), .Color(tc.textSecondary)])
+
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                systemDialogActionButton(
+                    label: "Pick Local Folder...",
+                    icon: .Folder,
+                    action: .PickSystemFolder,
+                    primary: true,
+                    tc: tc,
+                    key: "btn-sys-pick-folder")
+                systemDialogActionButton(
+                    label: "Pick Single File...",
+                    icon: .FileCode,
+                    action: .PickSystemFile,
+                    primary: false,
+                    tc: tc,
+                    key: "btn-sys-pick-file")
+                systemDialogActionButton(
+                    label: "Pick Multiple Files...",
+                    icon: .FileText,
+                    action: .PickSystemFiles,
+                    primary: false,
+                    tc: tc,
+                    key: "btn-sys-pick-files")
+                systemDialogActionButton(
+                    label: "Save File As...",
+                    icon: .FileText,
+                    action: .SaveSystemFile,
+                    primary: false,
+                    tc: tc,
+                    key: "btn-sys-save-file")
+                if state.sysDialogPaths.count > 0 {
+                    systemDialogActionButton(
+                        label: "Clear",
+                        icon: .Trash2,
+                        action: .ClearSystemDialogResult,
+                        primary: false,
+                        tc: tc,
+                        key: "btn-sys-clear")
+                }
+            }
+
+            VStack(
+                gap: 8.0,
+                styles: [
+                    .Padding(12.0),
+                    .CornerRadius(10.0),
+                    .Background(tc.subtleBg),
+                    .Border(width: 1.0, color: tc.border),
+                ],
+                key: "sys-dialog-result-box") {
+                Text(
+                    value: state.sysDialogStatus,
+                    styles: [.FontSize(12.5), .Color(tc.textSecondary)])
+                for p in state.sysDialogPaths {
+                    HStack(
+                        gap: 8.0,
+                        styles: [
+                            .Align(.Center),
+                            .PaddingXY(horizontal: 10.0, vertical: 7.0),
+                            .CornerRadius(7.0),
+                            .Background(tc.surfaceBg),
+                            .Border(width: 1.0, color: tc.border),
+                        ]) {
+                        Icon(name: .Folder, size: 13.0, color: tc.accentHover)
+                        Text(
+                            value: p,
+                            styles: [.FontFamily(.Mono), .FontSize(12.0), .Color(tc.textPrimary), .FlexGrow(1.0)])
+                        View(
+                            styles: [
+                                .FlexDirection(.Row),
+                                .Gap(4.0),
+                                .Align(.Center),
+                                .PaddingXY(horizontal: 8.0, vertical: 4.0),
+                                .CornerRadius(6.0),
+                                .Background(colorRgba8(r: 255, g: 255, b: 255, a: 14)),
+                                .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 28))]),
+                            ],
+                            onClick: .Some(.CopySystemDialogPath(p))) {
+                            Icon(name: .Copy, size: 12.0, color: tc.textSecondary)
+                            Text(value: "Copy", styles: [.FontSize(11.0), .Color(tc.textSecondary)])
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(gap: 14.0, styles: [.Background(tc.surfaceBg), .Border(width: 1.0, color: tc.border)]) {
+            Text(
+                value: "Native OS Alerts & Confirmations",
+                styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(tc.textPrimary)])
+            Paragraph(
+                value: "Display standard platform message dialogs with severity icon (Info, Warning, Error) and button combinations (OK, OK/Cancel, Yes/No).",
+                styles: [.FontSize(13.0), .LineHeight(1.45), .Color(tc.textSecondary)])
+            HStack(gap: 10.0, styles: [.Align(.Center)]) {
+                Button(
+                    label: "Info Alert (OK)",
+                    onClick: .ShowSystemAlert(level: .Info, buttons: .Ok),
+                    styles: [.Background(tc.accent), .Hover([.Background(tc.accentHover)])],
+                    key: "btn-sys-alert-info")
+                Button(
+                    label: "Warning (OK / Cancel)",
+                    onClick: .ShowSystemAlert(level: .Warning, buttons: .OkCancel),
+                    styles: [
+                        .Background(colorRgb8(r: 180, g: 112, b: 24)),
+                        .Hover([.Background(colorRgb8(r: 210, g: 132, b: 32))]),
+                    ],
+                    key: "btn-sys-alert-warn")
+                Button(
+                    label: "Confirm (Yes / No)",
+                    onClick: .ShowSystemAlert(level: .Info, buttons: .YesNo),
+                    styles: [
+                        .Background(colorRgb8(r: 42, g: 52, b: 72)),
+                        .Hover([.Background(colorRgb8(r: 56, g: 68, b: 92))]),
+                    ],
+                    key: "btn-sys-alert-yesno")
+                Button(
+                    label: "Critical Error (OK)",
+                    onClick: .ShowSystemAlert(level: .Error, buttons: .Ok),
+                    styles: [
+                        .Background(colorRgb8(r: 153, g: 42, b: 48)),
+                        .Hover([.Background(colorRgb8(r: 185, g: 52, b: 60))]),
+                    ],
+                    key: "btn-sys-alert-error")
+            }
+            Text(
+                value: state.sysAlertStatus,
+                styles: [.FontFamily(.Mono), .FontSize(12.5), .Color(tc.textSecondary)])
+        }
+
+        codeSnippetCard(
+            code: "// Native folder picker (macOS NSOpenPanel / Windows IFileOpenDialog)\nmatch UI.pickFolder(options: FileDialogOptions(title: \"Add Local Folder\")) {\n    .Ok(.Some(folderPath)) => { /* add project folder */ },\n    .Ok(.None) => { /* user cancelled */ },\n    .Err(err) => { /* handle platform error */ },\n}\n\n// Native file picker with extension filters\nlet file = UI.pickFile(options: FileDialogOptions(\n    title: \"Open JVM Archive\",\n    filters: [FileFilter(name: \"JVM Archives\", extensions: [\"jar\", \"apk\", \"zip\", \"class\"])]))",
+            tc: tc)
+    }
+}

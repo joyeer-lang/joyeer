@@ -96,6 +96,24 @@ extern "C" {
 #define JOYEER_UI_FONT_STYLE_NORMAL  0u
 #define JOYEER_UI_FONT_STYLE_ITALIC  1u
 
+#define JOYEER_UI_DIALOG_OPEN_FILE   0u
+#define JOYEER_UI_DIALOG_OPEN_FILES  1u
+#define JOYEER_UI_DIALOG_OPEN_FOLDER 2u
+#define JOYEER_UI_DIALOG_SAVE_FILE   3u
+
+#define JOYEER_UI_ALERT_INFO         0u
+#define JOYEER_UI_ALERT_WARNING      1u
+#define JOYEER_UI_ALERT_ERROR        2u
+
+#define JOYEER_UI_ALERT_BUTTONS_OK        0u
+#define JOYEER_UI_ALERT_BUTTONS_OK_CANCEL 1u
+#define JOYEER_UI_ALERT_BUTTONS_YES_NO    2u
+
+#define JOYEER_UI_ALERT_RESPONSE_OK     0
+#define JOYEER_UI_ALERT_RESPONSE_CANCEL 1
+#define JOYEER_UI_ALERT_RESPONSE_YES    2
+#define JOYEER_UI_ALERT_RESPONSE_NO     3
+
 int64_t joyeer_ui_window_create(
     const uint8_t* title_utf8, int64_t title_len,
     int32_t logical_width, int32_t logical_height,
@@ -163,6 +181,31 @@ int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
 
 // Open an HTTP/HTTPS URL in the system default browser.
 int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len);
+
+// Show a native OS file/folder/save dialog (modal on the main thread).
+// `filters_utf8` encodes optional filter lines: "<name>\t<ext1>,<ext2>\n...".
+// Returns: >0 total UTF-8 byte length of NUL-separated selected path(s)
+// (copied to out_utf8 if <= out_cap, otherwise cached for joyeer_ui_dialog_read_result),
+// 0 if cancelled, or <0 JOYEER_UI_ERR_* on error.
+int32_t joyeer_ui_dialog_file(
+    uint32_t kind,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* default_path_utf8, int64_t default_path_len,
+    const uint8_t* default_name_utf8, int64_t default_name_len,
+    const uint8_t* filters_utf8, int64_t filters_len,
+    uint8_t* out_utf8, int32_t out_cap);
+
+// Read cached UTF-8 path bytes from the last joyeer_ui_dialog_file() call when
+// its return value exceeded out_cap. Frees the cached buffer once copied.
+int32_t joyeer_ui_dialog_read_result(uint8_t* out_utf8, int32_t out_cap);
+
+// Show a native OS alert / confirmation dialog (modal on the main thread).
+// Returns JOYEER_UI_ALERT_RESPONSE_* (>= 0), or <0 JOYEER_UI_ERR_* on error.
+int32_t joyeer_ui_dialog_alert(
+    uint32_t level,
+    uint32_t buttons,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* message_utf8, int64_t message_len);
 
 int32_t joyeer_ui_atlas_create(
     int64_t window, uint32_t atlas_id,

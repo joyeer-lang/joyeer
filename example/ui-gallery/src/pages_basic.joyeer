@@ -154,6 +154,12 @@ func viewHomePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction> 
                 target: .Dialogs,
                 tc: tc)
             galleryTile(
+                title: "System Dialogs",
+                desc: "Native OS folder picker, file open/save panels, and system alert boxes via PlatformHAL.",
+                tag: "OS",
+                target: .SystemDialogs,
+                tc: tc)
+            galleryTile(
                 title: "Dropdowns & Popovers",
                 desc: "Anchored DropdownButton controls, searchable rich menus, and automatic ScrollView/viewport clamping.",
                 tag: "Overlays",

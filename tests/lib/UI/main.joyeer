@@ -1716,6 +1716,61 @@ func testDropdownButtonAnchoredPopover(): Result<Void, String> {
     return .Ok(())
 }
 
+func testSystemDialogHelpersAndValidation(): Result<Void, String> {
+    let encoded = UI.encodeFileFilters(filters: [
+        UI.FileFilter(name: "JVM Archives", extensions: [".jar", "apk", " zip "]),
+        UI.FileFilter(name: "Bad\tName\nLine", extensions: [".joyeer"]),
+        UI.FileFilter(name: "Empty", extensions: []),
+    ])
+    if encoded != "JVM Archives\tjar,apk,zip\nBadNameLine\tjoyeer" {
+        return .Err("encodeFileFilters mismatch: '\(encoded)'")
+    }
+
+    // Verify NUL-delimited path decoding (single, multiple, trailing NUL, empty).
+    let sampleBytes: [UInt8] = [
+        47, 116, 109, 112, 47, 97, // "/tmp/a"
+        0,
+        47, 116, 109, 112, 47, 98, // "/tmp/b"
+        0,
+    ]
+    let splitPaths = UI.PlatformHAL.splitNulSeparatedPaths(bytes: sampleBytes, length: sampleBytes.count)
+    if splitPaths.count != 2 || splitPaths[0] != "/tmp/a" || splitPaths[1] != "/tmp/b" {
+        return .Err("splitNulSeparatedPaths mismatch (count=\(splitPaths.count))")
+    }
+    let emptyPaths = UI.PlatformHAL.splitNulSeparatedPaths(bytes: sampleBytes, length: 0)
+    if emptyPaths.count != 0 {
+        return .Err("splitNulSeparatedPaths expected 0 paths for length=0")
+    }
+
+    // Verify invalid HAL dialog arguments fail fast without launching an interactive OS modal.
+    match UI.PlatformHAL.dialogPickPaths(
+        kind: 99,
+        title: "Invalid",
+        defaultPath: "",
+        defaultName: "",
+        filters: "") {
+        .Err(.InvalidArgument) => {},
+        _ => { return .Err("expected InvalidArgument for unknown dialog kind") },
+    }
+    match UI.PlatformHAL.dialogAlert(
+        level: 99,
+        buttons: UI.PlatformHAL.alertButtonsOk,
+        title: "Invalid",
+        message: "Bad level") {
+        .Err(.InvalidArgument) => {},
+        _ => { return .Err("expected InvalidArgument for unknown alert level") },
+    }
+    match UI.PlatformHAL.dialogAlert(
+        level: UI.PlatformHAL.alertLevelInfo,
+        buttons: 99,
+        title: "Invalid",
+        message: "Bad buttons") {
+        .Err(.InvalidArgument) => {},
+        _ => { return .Err("expected InvalidArgument for unknown alert buttons") },
+    }
+    return .Ok(())
+}
+
 func runAll(): Result<Void, String> {
     testWireLayouts()?
     testWindowAndGpuSubmit()?
@@ -1734,6 +1789,7 @@ func runAll(): Result<Void, String> {
     testOverflowingScrollViewDoesNotShrinkSiblings()?
     testModalSplitDialogIsolation()?
     testDropdownButtonAnchoredPopover()?
+    testSystemDialogHelpersAndValidation()?
     return .Ok(())
 }
 

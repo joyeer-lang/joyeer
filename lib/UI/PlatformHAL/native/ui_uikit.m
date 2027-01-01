@@ -787,6 +787,40 @@ int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
     }
 }
 
+int32_t joyeer_ui_dialog_file(
+    uint32_t kind,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* default_path_utf8, int64_t default_path_len,
+    const uint8_t* default_name_utf8, int64_t default_name_len,
+    const uint8_t* filters_utf8, int64_t filters_len,
+    uint8_t* out_utf8, int32_t out_cap) {
+    if (kind > JOYEER_UI_DIALOG_SAVE_FILE) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_path_len < 0 || (default_path_len > 0 && !default_path_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_name_len < 0 || (default_name_len > 0 && !default_name_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (filters_len < 0 || (filters_len > 0 && !filters_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    return JOYEER_UI_ERR_UNSUPPORTED;
+}
+
+int32_t joyeer_ui_dialog_read_result(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+int32_t joyeer_ui_dialog_alert(
+    uint32_t level,
+    uint32_t buttons,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* message_utf8, int64_t message_len) {
+    if (level > JOYEER_UI_ALERT_ERROR || buttons > JOYEER_UI_ALERT_BUTTONS_YES_NO) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (message_len < 0 || (message_len > 0 && !message_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    return JOYEER_UI_ERR_UNSUPPORTED;
+}
+
 int32_t joyeer_ui_window_complete_task(int64_t window, int64_t task_id) {
     if (task_id <= 0) return JOYEER_UI_ERR_INVALID_ARGUMENT;
     pthread_mutex_lock(&g_ios_lock);

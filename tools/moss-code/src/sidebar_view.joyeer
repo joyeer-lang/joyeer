@@ -296,13 +296,8 @@ func viewSidebarFilterButton(state: AppState): Element<AppAction> {
 }
 
 func viewSidebarAddButton(state: AppState): Element<AppAction> {
-    let sIdx = activeSessionIndex(state: state)
-    let activeGroupId = if sIdx >= 0 && sIdx < state.sessions.count {
-        state.sessions[sIdx].groupId
-    } else {
-        0
-    }
-    let activeGrpIdx = findSessionGroupIndex(groups: state.sessionGroups, id: activeGroupId)
+    let curGroupId = activeGroupId(state: state)
+    let activeGrpIdx = findSessionGroupIndex(groups: state.sessionGroups, id: curGroupId)
 
     return View(
         styles: [
@@ -328,37 +323,31 @@ func viewSidebarAddButton(state: AppState): Element<AppAction> {
                 placement: .BottomStart,
                 offset: 6.0,
                 onDismiss: .Some(.CloseSidebarAddMenu),
-                width: .Px(250.0),
+                width: .Px(220.0),
                 maxHeight: .Px(300.0),
                 key: "sidebar-add-popover") {
                 VStack(gap: 3.0, styles: [.Padding(6.0)]) {
                     DropdownMenuItem(
                         title: "New Chat",
                         onClick: .NewChatSession,
-                        description: "Standalone chat without project context",
                         icon: .Some(.MessageSquare),
                         iconColor: colorRgb8(r: 147, g: 197, b: 253),
-                        iconBackground: colorRgba8(r: 59, g: 130, b: 246, a: 28),
                         key: "sidebar-menu-new-chat")
                     if activeGrpIdx >= 0 {
                         let activeGrp = state.sessionGroups[activeGrpIdx]
                         DropdownMenuItem(
                             title: "New session in " + activeGrp.name,
                             onClick: .NewGroupSession(activeGrp.id),
-                            description: "Scoped to this project / folder group",
                             icon: .Some(.Sparkles),
                             iconColor: convAccentWarmSoft(),
-                            iconBackground: colorRgba8(r: 217, g: 119, b: 87, a: 28),
                             key: "sidebar-menu-new-active-group")
                     }
                     Divider(color: convBorderSubtle())
                     DropdownMenuItem(
-                        title: "Add Project or Folder...",
-                        onClick: .OpenAddGroupDialog,
-                        description: "Group sessions by folder or JAR/APK target",
+                        title: "Add local folder...",
+                        onClick: .PickLocalFolder,
                         icon: .Some(.Folder),
                         iconColor: colorRgb8(r: 110, g: 231, b: 183),
-                        iconBackground: colorRgba8(r: 16, g: 185, b: 129, a: 28),
                         key: "sidebar-menu-add-group")
                 }
             }
@@ -411,6 +400,38 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                 .FlexGrow(1.0),
                 .PaddingEdges(Edges(top: 4.0, right: 10.0, bottom: 12.0, left: 10.0)),
             ]) {
+            // Top-level "+ New" entry (returns to the centered Start Chat page without creating an empty session)
+            let onStandaloneStart = state.activeSessionId <= 0 && state.draftGroupId == 0
+            View(
+                styles: [
+                    .FlexDirection(.Row),
+                    .Gap(8.0),
+                    .Align(.Center),
+                    .PaddingXY(horizontal: 9.0, vertical: 7.0),
+                    .CornerRadius(7.0),
+                    .Background(if onStandaloneStart {
+                        colorRgb8(r: 28, g: 37, b: 54)
+                    } else {
+                        colorTransparent()
+                    }),
+                    .Transition(ms: 90),
+                    .Hover([.Background(colorRgb8(r: 28, g: 37, b: 54))]),
+                ],
+                key: "sidebar-new-chat-btn",
+                onClick: .Some(.NewChatSession)) {
+                Icon(
+                    name: .Plus,
+                    size: 14.5,
+                    color: if onStandaloneStart { convTextPrimary() } else { convTextSecondary() })
+                Text(
+                    value: "New",
+                    styles: [
+                        .FontSize(13.0),
+                        .FontWeight(if onStandaloneStart { .SemiBold } else { .Medium }),
+                        .Color(if onStandaloneStart { convTextPrimary() } else { convTextSecondary() }),
+                    ])
+            }
+
             // GitHub Copilot-style "Sessions" header with filter + add buttons
             HStack(
                 gap: 4.0,
@@ -517,6 +538,7 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                     removeKey: "group-remove-\(grp.id)")
                                 if expandGrp {
                                     if grpSessions.count == 0 {
+                                        let onGroupStart = state.activeSessionId <= 0 && state.draftGroupId == grp.id
                                         View(
                                             styles: [
                                                 .FlexDirection(.Row),
@@ -524,14 +546,25 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                                 .Align(.Center),
                                                 .PaddingEdges(Edges(top: 6.0, right: 8.0, bottom: 6.0, left: 22.0)),
                                                 .CornerRadius(7.0),
+                                                .Background(if onGroupStart {
+                                                    colorRgb8(r: 28, g: 37, b: 54)
+                                                } else {
+                                                    colorTransparent()
+                                                }),
                                                 .Hover([.Background(colorRgb8(r: 24, g: 31, b: 46))]),
                                             ],
                                             key: "group-empty-new-\(grp.id)",
                                             onClick: .Some(.NewGroupSession(grp.id))) {
-                                            Icon(name: .Plus, size: 11.5, color: convTextMuted())
+                                            Icon(
+                                                name: .Plus,
+                                                size: 11.5,
+                                                color: if onGroupStart { convTextPrimary() } else { convTextMuted() })
                                             Text(
                                                 value: "New session",
-                                                styles: [.FontSize(12.0), .Color(convTextMuted())])
+                                                styles: [
+                                                    .FontSize(12.0),
+                                                    .Color(if onGroupStart { convTextPrimary() } else { convTextMuted() }),
+                                                ])
                                         }
                                     } else {
                                         for sess in grpSessions {
@@ -556,10 +589,10 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                                 .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 10))]),
                             ],
                             key: "sidebar-empty-add-group",
-                            onClick: .Some(.OpenAddGroupDialog)) {
+                            onClick: .Some(.PickLocalFolder)) {
                             Icon(name: .Folder, size: 14.5, color: convTextMuted())
                             Text(
-                                value: "Add project or folder...",
+                                value: "Add local folder...",
                                 styles: [.FontSize(12.5), .Color(convTextMuted())])
                         }
                     }
@@ -618,171 +651,6 @@ func viewSidebar(state: AppState, tb: TitlebarInsets): Element<AppAction> {
                         .FontWeight(if state.showSettings { .SemiBold } else { .Regular }),
                         .Color(if state.showSettings { colorRgb8(r: 248, g: 250, b: 252) } else { colorRgb8(r: 203, g: 213, b: 225) }),
                     ])
-            }
-        }
-    }
-}
-
-// =========================================================================
-// Add Project / Folder Modal Dialog
-// =========================================================================
-
-func describeGroupPathStatus(rawPath: borrowing String): String {
-    let trimmed = trimAsciiSpaces(text: rawPath)
-    if trimmed.count == 0 {
-        return "Optional — leave empty to create a logical project group by name."
-    }
-    return match fileKind(path: trimmed) {
-        .Ok(.Directory) => "Local folder detected — sessions in this group inherit this project directory.",
-        .Ok(.File) => "Binary/file detected — sessions in this group open this target automatically.",
-        _ => "Path not found on disk yet — will still be saved as the group's path.",
-    }
-}
-
-func viewAddGroupDialog(state: AppState): Element<AppAction> {
-    let trimmedPath = trimAsciiSpaces(text: state.addGroupPathInput)
-    let suggestedName = if trimmedPath.count > 0 {
-        projectGroupNameFromPath(path: trimmedPath)
-    } else {
-        "e.g. joyeer-lang"
-    }
-    let pathStatus = describeGroupPathStatus(rawPath: state.addGroupPathInput)
-    let samplePath = defaultSampleTargetPath()
-
-    return Dialog(
-        onDismiss: .Some(.CloseAddGroupDialog),
-        width: .Px(480.0),
-        maxWidth: .Px(520.0),
-        cornerRadius: 14.0,
-        key: "add-group-dialog") {
-        VStack(gap: 14.0, styles: [.Padding(20.0)]) {
-            HStack(gap: 10.0, styles: [.Align(.Center)]) {
-                View(styles: [
-                    .Width(.Px(32.0)),
-                    .Height(.Px(32.0)),
-                    .CornerRadius(8.0),
-                    .Background(colorRgba8(r: 16, g: 185, b: 129, a: 30)),
-                    .Justify(.Center),
-                    .Align(.Center),
-                ]) {
-                    Icon(name: .Folder, size: 16.5, color: colorRgb8(r: 110, g: 231, b: 183))
-                }
-                VStack(gap: 2.0, styles: [.FlexGrow(1.0), .MinWidth(.Px(0.0))]) {
-                    Text(
-                        value: "Add Project or Folder",
-                        styles: [.FontSize(15.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
-                    Text(
-                        value: "Organize sessions by repository folder or JVM binary target.",
-                        styles: [.FontSize(12.0), .Color(convTextSecondary())])
-                }
-                View(
-                    styles: [
-                        .Width(.Px(26.0)),
-                        .Height(.Px(26.0)),
-                        .CornerRadius(6.0),
-                        .Justify(.Center),
-                        .Align(.Center),
-                        .Hover([.Background(colorRgba8(r: 255, g: 255, b: 255, a: 16))]),
-                    ],
-                    key: "add-group-close",
-                    onClick: .Some(.CloseAddGroupDialog)) {
-                    Icon(name: .X, size: 14.5, color: convTextSecondary())
-                }
-            }
-
-            Divider(color: convBorderSubtle())
-
-            VStack(gap: 6.0) {
-                Text(
-                    value: "Folder or Binary Path",
-                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
-                TextArea(
-                    value: state.addGroupPathInput,
-                    placeholder: "C:\\Source\\joyeer-lang or path\\to\\app.jar",
-                    onChange: makeAddGroupPathChanged,
-                    onSubmit: .Some(.ConfirmAddGroup),
-                    styles: [
-                        .Width(.Percent(100.0)),
-                        .MinHeight(.Px(34.0)),
-                        .FontFamily(.Mono),
-                        .FontSize(12.0),
-                    ],
-                    key: "add-group-path-input")
-                HStack(gap: 6.0, styles: [.Align(.Center)]) {
-                    Button(
-                        label: "Use Current Folder",
-                        onClick: .FillAddGroupCurrentDir,
-                        styles: [
-                            .FontSize(11.0),
-                            .PaddingXY(horizontal: 9.0, vertical: 4.5),
-                            .Background(colorRgb8(r: 30, g: 40, b: 58)),
-                            .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
-                        ],
-                        key: "btn-fill-cwd")
-                    if samplePath.count > 0 {
-                        Button(
-                            label: "Sample Fixtures.jar",
-                            onClick: .FillAddGroupSamplePath,
-                            styles: [
-                                .FontSize(11.0),
-                                .PaddingXY(horizontal: 9.0, vertical: 4.5),
-                                .Background(colorRgb8(r: 30, g: 40, b: 58)),
-                                .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
-                            ],
-                            key: "btn-fill-sample")
-                    }
-                }
-                Text(
-                    value: pathStatus,
-                    styles: [.FontSize(11.2), .Color(convTextMuted())])
-            }
-
-            VStack(gap: 6.0) {
-                Text(
-                    value: "Project Name (optional)",
-                    styles: [.FontSize(12.0), .FontWeight(.SemiBold), .Color(convTextPrimary())])
-                TextArea(
-                    value: state.addGroupNameInput,
-                    placeholder: suggestedName,
-                    onChange: makeAddGroupNameChanged,
-                    onSubmit: .Some(.ConfirmAddGroup),
-                    styles: [
-                        .Width(.Percent(100.0)),
-                        .MinHeight(.Px(34.0)),
-                        .FontSize(12.5),
-                    ],
-                    key: "add-group-name-input")
-            }
-
-            if state.addGroupError.count > 0 {
-                Text(
-                    value: state.addGroupError,
-                    styles: [.FontSize(11.8), .Color(convStatusError())])
-            }
-
-            Divider(color: convBorderSubtle())
-
-            HStack(gap: 8.0, styles: [.Justify(.End), .Align(.Center)]) {
-                Button(
-                    label: "Cancel",
-                    onClick: .CloseAddGroupDialog,
-                    styles: [
-                        .FontSize(12.5),
-                        .PaddingXY(horizontal: 14.0, vertical: 7.0),
-                        .Background(colorRgb8(r: 30, g: 40, b: 58)),
-                        .Hover([.Background(colorRgb8(r: 38, g: 50, b: 72))]),
-                    ],
-                    key: "btn-cancel-add-group")
-                Button(
-                    label: "Add Project",
-                    onClick: .ConfirmAddGroup,
-                    styles: [
-                        .FontSize(12.5),
-                        .PaddingXY(horizontal: 14.0, vertical: 7.0),
-                        .Background(convAccentWarm()),
-                        .Hover([.Background(convAccentWarmSoft())]),
-                    ],
-                    key: "btn-confirm-add-group")
             }
         }
     }
