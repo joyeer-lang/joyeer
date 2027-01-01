@@ -234,10 +234,26 @@ static bool mac_is_on_traffic_lights(NSWindow* nswin, NSPoint locInWindow) {
     os_unfair_lock_unlock(&g_mac_lock);
 }
 - (void)windowDidBecomeKey:(NSNotification*)notification {
-    (void)notification;
+    NSWindow* nswin = (NSWindow*)notification.object;
+    NSView* view = nil;
+    BOOL imeActive = NO;
     os_unfair_lock_lock(&g_mac_lock);
-    mac_push_event_locked(win, JOYEER_UI_EVENT_FOCUS_CHANGED, 0, 0.0f, 0.0f, 1, 0);
+    if (win) {
+        view = (NSView*)win->native_view;
+        imeActive = (win->ime_h > 0.0f);
+    }
+    mac_push_event_locked(win, JOYEER_UI_EVENT_FOCUS_CHANGED, 0, 0.0f, 0.0f, 0, 1);
     os_unfair_lock_unlock(&g_mac_lock);
+    if (nswin && view) {
+        if (nswin.firstResponder != view) {
+            [nswin makeFirstResponder:view];
+        }
+        if (imeActive) {
+            [[view inputContext] activate];
+            [[view inputContext] invalidateCharacterCoordinates];
+            NSAccessibilityPostNotification(view, NSAccessibilityFocusedUIElementChangedNotification);
+        }
+    }
 }
 - (void)windowDidResignKey:(NSNotification*)notification {
     (void)notification;
@@ -281,10 +297,24 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 @public
     JoyeerUiAppleWindow* win;
     BOOL ime_handled_keydown;
+    BOOL ime_did_command;
+    NSString* marked_text;
+    NSRange marked_selected_range;
 }
+- (void)clearMarkedTextLocal;
 @end
 
 @implementation JoyeerMacView
+- (void)dealloc {
+    [self->marked_text release];
+    self->marked_text = nil;
+    [super dealloc];
+}
+- (void)clearMarkedTextLocal {
+    [self->marked_text release];
+    self->marked_text = nil;
+    self->marked_selected_range = NSMakeRange(0, 0);
+}
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (CALayer*)makeBackingLayer { return [CAMetalLayer layer]; }
@@ -301,6 +331,12 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 }
 - (void)mouseDragged:(NSEvent*)event { [self mouseMoved:event]; }
 - (void)mouseDown:(NSEvent*)event {
+    if (self.window && self.window.firstResponder != self) {
+        [self.window makeFirstResponder:self];
+    }
+    if ([self hasMarkedText]) {
+        [[self inputContext] handleEvent:event];
+    }
     NSPoint p = [self logicalPoint:event];
     os_unfair_lock_lock(&g_mac_lock);
     mac_push_event_locked(win, JOYEER_UI_EVENT_MOUSE_DOWN, mac_modifiers(event.modifierFlags),
@@ -328,24 +364,31 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
         dx, dy, 0, 0);
     os_unfair_lock_unlock(&g_mac_lock);
 }
+- (void)flagsChanged:(NSEvent*)event {
+    [[self inputContext] handleEvent:event];
+}
 - (void)keyDown:(NSEvent*)event {
     uint32_t mods = mac_modifiers(event.modifierFlags);
     uint32_t kc = mac_normalize_keycode(event);
-    BOOL hadMarked = NO;
+    BOOL hadMarked = [self hasMarkedText];
+    BOOL imeActive = NO;
     os_unfair_lock_lock(&g_mac_lock);
-    hadMarked = (win && win->ime_preedit_len > 0);
+    imeActive = (win && win->ime_h > 0.0f);
+    if (win && win->ime_preedit_len > 0) {
+        hadMarked = YES;
+    }
     os_unfair_lock_unlock(&g_mac_lock);
 
     self->ime_handled_keydown = NO;
-    if (!(mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META))) {
-        [self interpretKeyEvents:@[event]];
+    self->ime_did_command = NO;
+    BOOL ctxHandled = NO;
+    if (!(mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META)) && (imeActive || hadMarked)) {
+        ctxHandled = [[self inputContext] handleEvent:event];
     }
 
-    // Forward KeyDown for shortcuts, navigation/editing keys, or when IME did not consume the key.
-    BOOL isControlKey = (kc == 8u || kc == 9u || kc == 13u || kc == 27u ||
-        (kc >= 33u && kc <= 40u) || kc == 46u);
-    if (!hadMarked && (!self->ime_handled_keydown || isControlKey ||
-        (mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META)))) {
+    // Forward KeyDown for shortcuts, navigation/editing commands, or when IME did not consume the key.
+    if (!hadMarked && ((mods & (JOYEER_UI_MOD_CTRL | JOYEER_UI_MOD_META)) ||
+        (!self->ime_handled_keydown && (self->ime_did_command || !ctxHandled)))) {
         os_unfair_lock_lock(&g_mac_lock);
         mac_push_event_locked(win, JOYEER_UI_EVENT_KEY_DOWN, mods, 0.0f, 0.0f, kc, event.isARepeat ? 1u : 0u);
         os_unfair_lock_unlock(&g_mac_lock);
@@ -362,6 +405,7 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 
 - (void)doCommandBySelector:(SEL)selector {
     (void)selector;
+    self->ime_did_command = YES;
     // Let keyDown emit normalized KEY_DOWN for navigation/control keys.
 }
 
@@ -370,7 +414,17 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
     NSString* text = [string isKindOfClass:[NSAttributedString class]]
         ? [(NSAttributedString*)string string]
         : (NSString*)string;
-    if (!text || text.length == 0) return;
+    [self clearMarkedTextLocal];
+    if (!text || text.length == 0) {
+        os_unfair_lock_lock(&g_mac_lock);
+        if (win && win->ime_preedit_len > 0) {
+            win->ime_preedit_len = 0;
+            win->ime_preedit_cursor = 0;
+            mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f, 0, 0);
+        }
+        os_unfair_lock_unlock(&g_mac_lock);
+        return;
+    }
     self->ime_handled_keydown = YES;
     NSData* utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
     if (!utf8 || utf8.length == 0) return;
@@ -382,8 +436,14 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
             win->ime_preedit_cursor = 0;
             mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f, 0, 0);
         }
-        memcpy(win->ime_commit, utf8.bytes, len);
-        win->ime_commit_len = len;
+        if (win->ime_commit_count == JOYEER_UI_IME_COMMIT_QUEUE_CAP) {
+            win->ime_commit_head = (win->ime_commit_head + 1u) % JOYEER_UI_IME_COMMIT_QUEUE_CAP;
+            win->ime_commit_count -= 1u;
+        }
+        uint32_t idx = (win->ime_commit_head + win->ime_commit_count) % JOYEER_UI_IME_COMMIT_QUEUE_CAP;
+        memcpy(win->ime_commits[idx], utf8.bytes, len);
+        win->ime_commit_lens[idx] = len;
+        win->ime_commit_count += 1u;
         mac_push_event_locked(win, JOYEER_UI_EVENT_IME_COMMIT, 0, 0.0f, 0.0f, len, 0);
     }
     os_unfair_lock_unlock(&g_mac_lock);
@@ -395,18 +455,29 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
         ? [(NSAttributedString*)string string]
         : (NSString*)string;
     self->ime_handled_keydown = YES;
+    [self->marked_text release];
+    if (!text || text.length == 0) {
+        self->marked_text = nil;
+        self->marked_selected_range = NSMakeRange(0, 0);
+    } else {
+        self->marked_text = [text copy];
+        NSUInteger loc = selectedRange.location <= text.length ? selectedRange.location : text.length;
+        NSUInteger maxLen = text.length - loc;
+        NSUInteger selLen = selectedRange.length <= maxLen ? selectedRange.length : maxLen;
+        self->marked_selected_range = NSMakeRange(loc, selLen);
+    }
     os_unfair_lock_lock(&g_mac_lock);
     if (win) {
-        if (!text || text.length == 0) {
+        if (!self->marked_text || self->marked_text.length == 0) {
             win->ime_preedit_len = 0;
             win->ime_preedit_cursor = 0;
         } else {
-            NSData* utf8 = [text dataUsingEncoding:NSUTF8StringEncoding];
+            NSData* utf8 = [self->marked_text dataUsingEncoding:NSUTF8StringEncoding];
             uint32_t len = utf8 ? (uint32_t)(utf8.length < JOYEER_UI_IME_BUF_CAP ? utf8.length : JOYEER_UI_IME_BUF_CAP) : 0u;
             if (len > 0) memcpy(win->ime_preedit, utf8.bytes, len);
             win->ime_preedit_len = len;
-            NSUInteger prefixChars = selectedRange.location <= text.length ? selectedRange.location : text.length;
-            NSData* prefixUtf8 = [[text substringToIndex:prefixChars] dataUsingEncoding:NSUTF8StringEncoding];
+            NSUInteger prefixChars = self->marked_selected_range.location;
+            NSData* prefixUtf8 = [[self->marked_text substringToIndex:prefixChars] dataUsingEncoding:NSUTF8StringEncoding];
             win->ime_preedit_cursor = prefixUtf8 ? (uint32_t)(prefixUtf8.length <= len ? prefixUtf8.length : len) : len;
         }
         mac_push_event_locked(win, JOYEER_UI_EVENT_IME_PREEDIT, 0, 0.0f, 0.0f,
@@ -416,6 +487,7 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 }
 
 - (void)unmarkText {
+    [self clearMarkedTextLocal];
     os_unfair_lock_lock(&g_mac_lock);
     if (win && win->ime_preedit_len > 0) {
         win->ime_preedit_len = 0;
@@ -426,31 +498,42 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 }
 
 - (BOOL)hasMarkedText {
-    BOOL has = NO;
-    os_unfair_lock_lock(&g_mac_lock);
-    has = (win && win->ime_preedit_len > 0);
-    os_unfair_lock_unlock(&g_mac_lock);
-    return has;
+    return self->marked_text != nil && self->marked_text.length > 0;
 }
 
 - (NSRange)markedRange {
-    NSUInteger len = 0;
-    os_unfair_lock_lock(&g_mac_lock);
-    len = win ? win->ime_preedit_len : 0u;
-    os_unfair_lock_unlock(&g_mac_lock);
-    return len > 0 ? NSMakeRange(0, len) : NSMakeRange(NSNotFound, 0);
+    if (self->marked_text && self->marked_text.length > 0) {
+        return NSMakeRange(0, self->marked_text.length);
+    }
+    return NSMakeRange(NSNotFound, 0);
 }
 
 - (NSRange)selectedRange {
+    if (self->marked_text && self->marked_text.length > 0) {
+        return self->marked_selected_range;
+    }
     return NSMakeRange(0, 0);
 }
 
 - (NSArray<NSAttributedStringKey>*)validAttributesForMarkedText {
-    return @[];
+    return @[
+        NSMarkedClauseSegmentAttributeName,
+        NSGlyphInfoAttributeName,
+        NSUnderlineStyleAttributeName,
+        NSUnderlineColorAttributeName,
+    ];
 }
 
 - (NSAttributedString*)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
-    (void)range;
+    if (self->marked_text && self->marked_text.length > 0) {
+        NSRange full = NSMakeRange(0, self->marked_text.length);
+        NSRange inter = NSIntersectionRange(range, full);
+        if (inter.length > 0) {
+            if (actualRange) *actualRange = inter;
+            NSString* sub = [self->marked_text substringWithRange:inter];
+            return [[[NSAttributedString alloc] initWithString:sub] autorelease];
+        }
+    }
     if (actualRange) *actualRange = NSMakeRange(NSNotFound, 0);
     return nil;
 }
@@ -461,8 +544,7 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
 }
 
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
-    (void)range;
-    if (actualRange) *actualRange = NSMakeRange(0, 0);
+    if (actualRange) *actualRange = range;
     NSRect localRect = NSMakeRect(0, 0, 1, 18);
     os_unfair_lock_lock(&g_mac_lock);
     if (win && win->ime_h > 0.0f) {
@@ -471,6 +553,48 @@ static uint32_t mac_normalize_keycode(NSEvent* event) {
     os_unfair_lock_unlock(&g_mac_lock);
     NSRect winRect = [self convertRect:localRect toView:nil];
     return self.window ? [self.window convertRectToScreen:winRect] : winRect;
+}
+
+// ---- NSAccessibility (allows macOS and third-party IMEs to recognize focused text inputs) ----
+
+- (BOOL)isAccessibilityElement {
+    return YES;
+}
+
+- (NSAccessibilityRole)accessibilityRole {
+    BOOL textFocused = NO;
+    os_unfair_lock_lock(&g_mac_lock);
+    textFocused = (win && win->ime_h > 0.0f);
+    os_unfair_lock_unlock(&g_mac_lock);
+    return textFocused ? NSAccessibilityTextAreaRole : NSAccessibilityGroupRole;
+}
+
+- (id)accessibilityFocusedUIElement {
+    return self;
+}
+
+- (BOOL)isAccessibilityFocused {
+    return self.window && self.window.isKeyWindow && self.window.firstResponder == self;
+}
+
+- (NSString*)accessibilityValue {
+    return self->marked_text ? self->marked_text : @"";
+}
+
+- (NSInteger)accessibilityNumberOfCharacters {
+    return (NSInteger)(self->marked_text ? self->marked_text.length : 0);
+}
+
+- (NSRange)accessibilitySelectedTextRange {
+    return [self selectedRange];
+}
+
+- (NSRange)accessibilityVisibleCharacterRange {
+    return NSMakeRange(0, self->marked_text ? self->marked_text.length : 0);
+}
+
+- (NSRect)accessibilityFrameForRange:(NSRange)range {
+    return [self firstRectForCharacterRange:range actualRange:NULL];
 }
 @end
 
@@ -501,8 +625,13 @@ int64_t joyeer_ui_window_create(
         }
 
         if ((flags & JOYEER_UI_WINDOW_HIDDEN) == 0) {
+            static bool g_mac_app_launched = false;
             [NSApplication sharedApplication];
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            if (!g_mac_app_launched) {
+                [NSApp finishLaunching];
+                g_mac_app_launched = true;
+            }
 
             NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                 NSWindowStyleMaskMiniaturizable;
@@ -1071,17 +1200,64 @@ int64_t joyeer_ui_window_poll_completed_task(int64_t window) {
 
 int32_t joyeer_ui_window_set_ime_rect(
     int64_t window, float x, float y, float width, float height) {
+    bool hidden = false;
+    bool was_active = false;
+    bool now_active = (height > 0.0f);
+    bool changed = false;
+    NSWindow* nswin = nil;
+    JoyeerMacView* view = nil;
+
     os_unfair_lock_lock(&g_mac_lock);
     JoyeerUiAppleWindow* win = mac_lookup_locked(window);
     if (!win) {
         os_unfair_lock_unlock(&g_mac_lock);
         return JOYEER_UI_ERR_INVALID_HANDLE;
     }
-    win->ime_x = x;
-    win->ime_y = y;
-    win->ime_w = width;
-    win->ime_h = height;
+    hidden = (win->flags & JOYEER_UI_WINDOW_HIDDEN) != 0;
+    was_active = (win->ime_h > 0.0f);
+    nswin = (NSWindow*)win->native_window;
+    view = (JoyeerMacView*)win->native_view;
+    if (now_active) {
+        changed = (win->ime_x != x || win->ime_y != y || win->ime_w != width || win->ime_h != height);
+        win->ime_x = x;
+        win->ime_y = y;
+        win->ime_w = width;
+        win->ime_h = height;
+    } else {
+        changed = was_active;
+        win->ime_x = 0.0f;
+        win->ime_y = 0.0f;
+        win->ime_w = 0.0f;
+        win->ime_h = 0.0f;
+        win->ime_preedit_len = 0;
+        win->ime_preedit_cursor = 0;
+    }
     os_unfair_lock_unlock(&g_mac_lock);
+
+    if (!hidden && view && [NSThread isMainThread]) {
+        @autoreleasepool {
+            if (now_active) {
+                if (nswin && nswin.firstResponder != view) {
+                    [nswin makeFirstResponder:view];
+                }
+                if (!was_active && nswin && nswin.isKeyWindow) {
+                    [[view inputContext] activate];
+                }
+                if (!was_active || changed) {
+                    [[view inputContext] invalidateCharacterCoordinates];
+                }
+                if (!was_active) {
+                    NSAccessibilityPostNotification(view, NSAccessibilityFocusedUIElementChangedNotification);
+                } else if (changed) {
+                    NSAccessibilityPostNotification(view, NSAccessibilitySelectedTextChangedNotification);
+                }
+            } else if (was_active) {
+                [[view inputContext] discardMarkedText];
+                [view clearMarkedTextLocal];
+                NSAccessibilityPostNotification(view, NSAccessibilityFocusedUIElementChangedNotification);
+            }
+        }
+    }
     return JOYEER_UI_OK;
 }
 
@@ -1094,10 +1270,22 @@ int32_t joyeer_ui_window_ime_text(
         os_unfair_lock_unlock(&g_mac_lock);
         return JOYEER_UI_ERR_INVALID_HANDLE;
     }
-    const uint8_t* src = (kind == JOYEER_UI_IME_TEXT_COMMIT) ? win->ime_commit : win->ime_preedit;
-    uint32_t len = (kind == JOYEER_UI_IME_TEXT_COMMIT) ? win->ime_commit_len : win->ime_preedit_len;
-    if (len > 0 && out_utf8 && (int32_t)len <= out_cap) {
-        memcpy(out_utf8, src, len);
+    uint32_t len = 0u;
+    if (kind == JOYEER_UI_IME_TEXT_COMMIT) {
+        if (win->ime_commit_count > 0) {
+            uint32_t idx = win->ime_commit_head;
+            len = win->ime_commit_lens[idx];
+            if (out_utf8 && out_cap > 0 && (int32_t)len <= out_cap) {
+                if (len > 0) memcpy(out_utf8, win->ime_commits[idx], len);
+                win->ime_commit_head = (win->ime_commit_head + 1u) % JOYEER_UI_IME_COMMIT_QUEUE_CAP;
+                win->ime_commit_count -= 1u;
+            }
+        }
+    } else {
+        len = win->ime_preedit_len;
+        if (len > 0 && out_utf8 && (int32_t)len <= out_cap) {
+            memcpy(out_utf8, win->ime_preedit, len);
+        }
     }
     os_unfair_lock_unlock(&g_mac_lock);
     return (int32_t)len;
