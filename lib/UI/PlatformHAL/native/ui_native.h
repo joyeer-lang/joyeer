@@ -58,6 +58,7 @@ extern "C" {
 #define JOYEER_UI_CURSOR_COL_RESIZE      3u
 
 #define JOYEER_UI_IME_BUF_CAP            1024u
+#define JOYEER_UI_IME_COMMIT_QUEUE_CAP   32u
 
 #define JOYEER_UI_LIFECYCLE_ACTIVE         0u
 #define JOYEER_UI_LIFECYCLE_INACTIVE       1u
@@ -403,8 +404,10 @@ typedef struct JoyeerUiAppleWindow {
     uint8_t ime_preedit[JOYEER_UI_IME_BUF_CAP];
     uint32_t ime_preedit_len;
     uint32_t ime_preedit_cursor;
-    uint8_t ime_commit[JOYEER_UI_IME_BUF_CAP];
-    uint32_t ime_commit_len;
+    uint8_t ime_commits[JOYEER_UI_IME_COMMIT_QUEUE_CAP][JOYEER_UI_IME_BUF_CAP];
+    uint32_t ime_commit_lens[JOYEER_UI_IME_COMMIT_QUEUE_CAP];
+    uint32_t ime_commit_head;
+    uint32_t ime_commit_count;
     uint32_t cursor_kind;
 } JoyeerUiAppleWindow;
 

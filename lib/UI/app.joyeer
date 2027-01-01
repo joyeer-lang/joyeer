@@ -360,6 +360,7 @@ public struct AppDriver<S, A: Copyable> {
     var lastMouseY: Float
     var keyboardBottomInset: Float
     var draggingTextNode: Int
+    var imeActive: Bool
     var lastCursor: CursorKind
     var lastDpiScale: Float
     var needsViewRebuild: Bool
@@ -433,10 +434,19 @@ public struct AppDriver<S, A: Copyable> {
         }
     }
 
+    mutating func clearIme(): Void {
+        if self.imeActive {
+            let _res = self.window.setImeRect(rect: Rect(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
+            &self.imeActive = false
+        }
+    }
+
     mutating func syncImeRect(): Void {
         let fIdx = self.retained.focusedNode
-        if fIdx < 0 || fIdx >= self.retained.nodes.count { return }
-        if !self.retained.nodes[fIdx].isTextArea { return }
+        if fIdx < 0 || fIdx >= self.retained.nodes.count || !self.retained.nodes[fIdx].isTextArea {
+            &self.clearIme()
+            return
+        }
         let cr = caretLogicalRect(
             tree: self.retained,
             nodeIdx: fIdx,
@@ -444,6 +454,7 @@ public struct AppDriver<S, A: Copyable> {
             fonts: self.fonts,
             dpiScale: self.lastDpiScale)
         let _res = self.window.setImeRect(rect: cr)
+        &self.imeActive = true
     }
 
     func selectedTextOfNode(nodeIdx: Int): String {
@@ -835,6 +846,10 @@ public struct AppDriver<S, A: Copyable> {
                                     if hit.nodeIndex >= 0 && hit.nodeIndex < self.retained.nodes.count {
                                         let hitNode = self.retained.nodes[hit.nodeIndex]
                                         if hitNode.isTextArea || hitNode.isSelectable {
+                                            let prevFocused = self.retained.focusedNode
+                                            if prevFocused != hit.nodeIndex {
+                                                &self.clearIme()
+                                            }
                                             let _fc = setFocus(tree: &self.retained, nodeIdx: hit.nodeIndex)
                                             let byteIdx = hitTestTextByte(
                                                 tree: self.retained,
@@ -855,19 +870,19 @@ public struct AppDriver<S, A: Copyable> {
                                             syncNodeEphemeral(tree: &self.retained, nodeIdx: hit.nodeIndex)
                                             &self.draggingTextNode = hit.nodeIndex
                                             &self.needsPaint = true
-                                            if hitNode.isTextArea {
-                                                &self.syncImeRect()
-                                            }
+                                            &self.syncImeRect()
                                         } else {
                                             if setFocus(tree: &self.retained, nodeIdx: -1) {
                                                 &self.needsPaint = true
                                             }
+                                            &self.syncImeRect()
                                             &self.draggingTextNode = -1
                                         }
                                     } else {
                                         if setFocus(tree: &self.retained, nodeIdx: -1) {
                                             &self.needsPaint = true
                                         }
+                                        &self.syncImeRect()
                                         &self.draggingTextNode = -1
                                     }
                                     let effSafeForArrow = self.effectiveSafeArea()
@@ -1031,6 +1046,7 @@ public struct AppDriver<S, A: Copyable> {
                             if kc == keyEscape {
                                 if self.retained.focusedNode >= 0 {
                                     let _cf = setFocus(tree: &self.retained, nodeIdx: -1)
+                                    &self.syncImeRect()
                                     &self.needsPaint = true
                                 } else if self.retained.topmostPopoverNode >= 0 && self.retained.topmostPopoverNode < self.retained.nodes.count {
                                     let dismissIdx = self.retained.nodes[self.retained.topmostPopoverNode].actionIndex
@@ -1439,6 +1455,7 @@ public func createAppDriver<S, A: Copyable>(
         lastMouseY: -1.0,
         keyboardBottomInset: 0.0,
         draggingTextNode: -1,
+        imeActive: false,
         lastCursor: .Default,
         lastDpiScale: 1.0,
         needsViewRebuild: true,

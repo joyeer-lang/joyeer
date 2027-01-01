@@ -246,6 +246,8 @@ public struct TextSystem {
 
     // Shapes `text`, uploads any missing glyphs into `self.atlas`, and emits physical-pixel
     // `MonochromeSprite`s into `scene` positioned at top-left `(x, y)` in logical pixels.
+    // When `lineHeight` exceeds the font's natural line height, extra leading is split evenly
+    // above and below the line (CSS half-leading).
     public mutating func drawLine(
         window: borrowing Window,
         scene: inout Scene,
@@ -256,11 +258,14 @@ public struct TextSystem {
         y: Float,
         text: String,
         color: Color,
-        clip: Rect = unclippedRect()): Result<LineMetrics, WindowError> {
+        clip: Rect = unclippedRect(),
+        lineHeight: Float = 0.0): Result<LineMetrics, WindowError> {
         let line = (&self.shapeLine(
             font: font, fontSizePx: fontSizePx, dpiScale: dpiScale, text: text))?
         let sizeQ = quantizeQuarterPx(fontSizePx: fontSizePx, dpiScale: dpiScale)
-        let baselineY = y + line.metrics.ascent
+        let naturalH = line.metrics.lineHeight()
+        let halfLeading: Float = if lineHeight > naturalH { (lineHeight - naturalH) * 0.5 } else { 0.0 }
+        let baselineY = y + halfLeading + line.metrics.ascent
         let physClip = clip.scaled(scale: dpiScale)
 
         var i = 0
