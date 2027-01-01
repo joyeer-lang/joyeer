@@ -2,6 +2,7 @@
 
 @import Cocoa;
 @import QuartzCore;
+@import UniformTypeIdentifiers;
 
 #include "ui_native.h"
 
@@ -1172,6 +1173,295 @@ int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
             return JOYEER_UI_ERR_INVALID_ARGUMENT;
         }
         return [[NSWorkspace sharedWorkspace] openURL:url] ? JOYEER_UI_OK : JOYEER_UI_ERR_PLATFORM;
+    }
+}
+
+static uint8_t* g_mac_dialog_cache = NULL;
+static int32_t g_mac_dialog_cache_len = 0;
+
+static void mac_dialog_clear_cache(void) {
+    os_unfair_lock_lock(&g_mac_lock);
+    free(g_mac_dialog_cache);
+    g_mac_dialog_cache = NULL;
+    g_mac_dialog_cache_len = 0;
+    os_unfair_lock_unlock(&g_mac_lock);
+}
+
+static NSString* mac_nsstring_from_utf8(const uint8_t* bytes, int64_t len) {
+    if (!bytes || len <= 0) return nil;
+    return [[[NSString alloc] initWithBytes:bytes
+                                     length:(NSUInteger)len
+                                   encoding:NSUTF8StringEncoding] autorelease];
+}
+
+static void mac_apply_dialog_filters(NSSavePanel* panel, NSString* filtersStr) {
+    if (!filtersStr || filtersStr.length == 0) return;
+    NSMutableArray* exts = [NSMutableArray array];
+    BOOL allowAll = NO;
+    NSArray* lines = [filtersStr componentsSeparatedByString:@"\n"];
+    for (NSString* line in lines) {
+        if (line.length == 0) continue;
+        NSRange tab = [line rangeOfString:@"\t"];
+        NSString* extList = (tab.location != NSNotFound)
+            ? [line substringFromIndex:(tab.location + 1)]
+            : line;
+        NSArray* parts = [extList componentsSeparatedByString:@","];
+        for (NSString* raw in parts) {
+            NSString* ext = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([ext hasPrefix:@"."]) ext = [ext substringFromIndex:1];
+            if (ext.length == 0) continue;
+            if ([ext isEqualToString:@"*"]) {
+                allowAll = YES;
+                break;
+            }
+            if (![exts containsObject:ext]) {
+                [exts addObject:ext];
+            }
+        }
+        if (allowAll) break;
+    }
+    if (allowAll || exts.count == 0) return;
+    if (@available(macOS 11.0, *)) {
+        NSMutableArray<UTType*>* types = [NSMutableArray arrayWithCapacity:exts.count];
+        for (NSString* ext in exts) {
+            UTType* t = [UTType typeWithFilenameExtension:ext];
+            if (t) [types addObject:t];
+        }
+        if (types.count > 0) {
+            [panel setAllowedContentTypes:types];
+        }
+    }
+}
+
+static int32_t mac_run_dialog_file_main(
+    uint32_t kind,
+    NSString* titleStr,
+    NSString* defaultPathStr,
+    NSString* defaultNameStr,
+    NSString* filtersStr,
+    uint8_t* out_utf8,
+    int32_t out_cap) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSWindow* prevKey = [NSApp keyWindow];
+        if (!prevKey) prevKey = [NSApp mainWindow];
+
+        NSSavePanel* panel = nil;
+        NSOpenPanel* openPanel = nil;
+        if (kind == JOYEER_UI_DIALOG_SAVE_FILE) {
+            panel = [NSSavePanel savePanel];
+            [panel setCanCreateDirectories:YES];
+            if (defaultNameStr && defaultNameStr.length > 0) {
+                [panel setNameFieldStringValue:defaultNameStr];
+            }
+            mac_apply_dialog_filters(panel, filtersStr);
+        } else {
+            openPanel = [NSOpenPanel openPanel];
+            panel = openPanel;
+            if (kind == JOYEER_UI_DIALOG_OPEN_FOLDER) {
+                [openPanel setCanChooseFiles:NO];
+                [openPanel setCanChooseDirectories:YES];
+                [openPanel setAllowsMultipleSelection:NO];
+                [openPanel setCanCreateDirectories:YES];
+            } else {
+                [openPanel setCanChooseFiles:YES];
+                [openPanel setCanChooseDirectories:NO];
+                [openPanel setAllowsMultipleSelection:(kind == JOYEER_UI_DIALOG_OPEN_FILES)];
+                mac_apply_dialog_filters(panel, filtersStr);
+            }
+        }
+
+        if (titleStr && titleStr.length > 0) {
+            [panel setTitle:titleStr];
+            [panel setMessage:titleStr];
+        }
+
+        if (defaultPathStr && defaultPathStr.length > 0) {
+            BOOL isDir = NO;
+            if ([[NSFileManager defaultManager] fileExistsAtPath:defaultPathStr isDirectory:&isDir]) {
+                NSString* dirPath = isDir ? defaultPathStr : [defaultPathStr stringByDeletingLastPathComponent];
+                if (dirPath && dirPath.length > 0) {
+                    [panel setDirectoryURL:[NSURL fileURLWithPath:dirPath isDirectory:YES]];
+                }
+            }
+        }
+
+        [NSApp activateIgnoringOtherApps:YES];
+        NSModalResponse resp = [panel runModal];
+        if (prevKey) {
+            [prevKey makeKeyAndOrderFront:nil];
+        }
+        if (resp != NSModalResponseOK) {
+            return 0;
+        }
+
+        NSMutableData* packed = [NSMutableData data];
+        if (openPanel && kind == JOYEER_UI_DIALOG_OPEN_FILES) {
+            NSArray<NSURL*>* urls = [openPanel URLs];
+            for (NSUInteger i = 0; i < urls.count; ++i) {
+                NSString* p = urls[i].path;
+                if (!p || p.length == 0) continue;
+                NSData* utf8 = [p dataUsingEncoding:NSUTF8StringEncoding];
+                if (!utf8 || utf8.length == 0) continue;
+                if (packed.length > 0) {
+                    uint8_t nul = 0;
+                    [packed appendBytes:&nul length:1];
+                }
+                [packed appendData:utf8];
+            }
+        } else {
+            NSString* p = panel.URL.path;
+            if (p && p.length > 0) {
+                NSData* utf8 = [p dataUsingEncoding:NSUTF8StringEncoding];
+                if (utf8 && utf8.length > 0) {
+                    [packed appendData:utf8];
+                }
+            }
+        }
+
+        if (packed.length == 0) return 0;
+        if (packed.length > (NSUInteger)INT32_MAX) return JOYEER_UI_ERR_PLATFORM;
+        int32_t totalLen = (int32_t)packed.length;
+
+        if (out_utf8 && totalLen <= out_cap) {
+            memcpy(out_utf8, packed.bytes, (size_t)totalLen);
+            return totalLen;
+        }
+
+        uint8_t* copy = (uint8_t*)malloc((size_t)totalLen);
+        if (!copy) return JOYEER_UI_ERR_PLATFORM;
+        memcpy(copy, packed.bytes, (size_t)totalLen);
+        os_unfair_lock_lock(&g_mac_lock);
+        free(g_mac_dialog_cache);
+        g_mac_dialog_cache = copy;
+        g_mac_dialog_cache_len = totalLen;
+        os_unfair_lock_unlock(&g_mac_lock);
+        return totalLen;
+    }
+}
+
+int32_t joyeer_ui_dialog_file(
+    uint32_t kind,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* default_path_utf8, int64_t default_path_len,
+    const uint8_t* default_name_utf8, int64_t default_name_len,
+    const uint8_t* filters_utf8, int64_t filters_len,
+    uint8_t* out_utf8, int32_t out_cap) {
+    if (kind > JOYEER_UI_DIALOG_SAVE_FILE) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_path_len < 0 || (default_path_len > 0 && !default_path_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_name_len < 0 || (default_name_len > 0 && !default_name_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (filters_len < 0 || (filters_len > 0 && !filters_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    mac_dialog_clear_cache();
+
+    @autoreleasepool {
+        NSString* titleStr = mac_nsstring_from_utf8(title_utf8, title_len);
+        NSString* defaultPathStr = mac_nsstring_from_utf8(default_path_utf8, default_path_len);
+        NSString* defaultNameStr = mac_nsstring_from_utf8(default_name_utf8, default_name_len);
+        NSString* filtersStr = mac_nsstring_from_utf8(filters_utf8, filters_len);
+
+        if ([NSThread isMainThread]) {
+            return mac_run_dialog_file_main(
+                kind, titleStr, defaultPathStr, defaultNameStr, filtersStr, out_utf8, out_cap);
+        }
+        __block int32_t result = JOYEER_UI_ERR_PLATFORM;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            result = mac_run_dialog_file_main(
+                kind, titleStr, defaultPathStr, defaultNameStr, filtersStr, out_utf8, out_cap);
+        });
+        return result;
+    }
+}
+
+int32_t joyeer_ui_dialog_read_result(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    os_unfair_lock_lock(&g_mac_lock);
+    int32_t len = g_mac_dialog_cache_len;
+    if (len > 0 && g_mac_dialog_cache && out_utf8 && len <= out_cap) {
+        memcpy(out_utf8, g_mac_dialog_cache, (size_t)len);
+        free(g_mac_dialog_cache);
+        g_mac_dialog_cache = NULL;
+        g_mac_dialog_cache_len = 0;
+    }
+    os_unfair_lock_unlock(&g_mac_lock);
+    return len;
+}
+
+static int32_t mac_run_dialog_alert_main(
+    uint32_t level,
+    uint32_t buttons,
+    NSString* titleStr,
+    NSString* messageStr) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        NSWindow* prevKey = [NSApp keyWindow];
+        if (!prevKey) prevKey = [NSApp mainWindow];
+
+        NSAlert* alert = [[[NSAlert alloc] init] autorelease];
+        if (level == JOYEER_UI_ALERT_WARNING) {
+            [alert setAlertStyle:NSAlertStyleWarning];
+        } else if (level == JOYEER_UI_ALERT_ERROR) {
+            [alert setAlertStyle:NSAlertStyleCritical];
+        } else {
+            [alert setAlertStyle:NSAlertStyleInformational];
+        }
+        [alert setMessageText:(titleStr ? titleStr : @"")];
+        [alert setInformativeText:(messageStr ? messageStr : @"")];
+
+        if (buttons == JOYEER_UI_ALERT_BUTTONS_OK_CANCEL) {
+            [alert addButtonWithTitle:@"OK"];
+            [alert addButtonWithTitle:@"Cancel"];
+        } else if (buttons == JOYEER_UI_ALERT_BUTTONS_YES_NO) {
+            [alert addButtonWithTitle:@"Yes"];
+            [alert addButtonWithTitle:@"No"];
+        } else {
+            [alert addButtonWithTitle:@"OK"];
+        }
+
+        [NSApp activateIgnoringOtherApps:YES];
+        NSModalResponse resp = [alert runModal];
+        if (prevKey) {
+            [prevKey makeKeyAndOrderFront:nil];
+        }
+
+        if (buttons == JOYEER_UI_ALERT_BUTTONS_OK_CANCEL) {
+            return (resp == NSAlertFirstButtonReturn)
+                ? JOYEER_UI_ALERT_RESPONSE_OK
+                : JOYEER_UI_ALERT_RESPONSE_CANCEL;
+        }
+        if (buttons == JOYEER_UI_ALERT_BUTTONS_YES_NO) {
+            return (resp == NSAlertFirstButtonReturn)
+                ? JOYEER_UI_ALERT_RESPONSE_YES
+                : JOYEER_UI_ALERT_RESPONSE_NO;
+        }
+        return JOYEER_UI_ALERT_RESPONSE_OK;
+    }
+}
+
+int32_t joyeer_ui_dialog_alert(
+    uint32_t level,
+    uint32_t buttons,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* message_utf8, int64_t message_len) {
+    if (level > JOYEER_UI_ALERT_ERROR || buttons > JOYEER_UI_ALERT_BUTTONS_YES_NO) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (message_len < 0 || (message_len > 0 && !message_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    @autoreleasepool {
+        NSString* titleStr = mac_nsstring_from_utf8(title_utf8, title_len);
+        NSString* messageStr = mac_nsstring_from_utf8(message_utf8, message_len);
+        if ([NSThread isMainThread]) {
+            return mac_run_dialog_alert_main(level, buttons, titleStr, messageStr);
+        }
+        __block int32_t result = JOYEER_UI_ERR_PLATFORM;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            result = mac_run_dialog_alert_main(level, buttons, titleStr, messageStr);
+        });
+        return result;
     }
 }
 

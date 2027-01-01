@@ -260,55 +260,48 @@ func viewStarterPromptCard(
     }
 }
 
-func viewEmptySessionWelcome(state: AppState): Element<AppAction> {
+func viewStartChatLanding(state: AppState): Element<AppAction> {
     let hasBinaryContext = state.attachActiveContext && state.workspace.targetPath.count > 0
     let groupName = activeSessionGroupName(state: state)
-    let groupPath = activeSessionGroupPath(state: state)
+
     return VStack(
         gap: 20.0,
         styles: [
-            .PaddingEdges(Edges(top: 56.0, right: 8.0, bottom: 16.0, left: 8.0)),
-        ]) {
-        VStack(gap: 8.0) {
-            HStack(gap: 10.0, styles: [.Align(.Center)]) {
-                View(styles: [
-                    .Width(.Px(32.0)),
-                    .Height(.Px(32.0)),
-                    .CornerRadius(9.0),
-                    .Background(colorRgba8(r: 217, g: 119, b: 87, a: 32)),
-                    .Justify(.Center),
-                    .Align(.Center),
-                ]) {
-                    Icon(name: if groupName.count > 0 { .Folder } else { .Sparkles }, size: 16.5, color: convAccentWarmSoft())
-                }
-                VStack(gap: 2.0) {
-                    Text(
-                        value: if groupName.count > 0 { groupName } else { "Moss Code" },
-                        styles: [.FontSize(18.0), .FontWeight(.Bold), .Color(convTextPrimary())])
-                    Text(
-                        value: activeProviderName(state: state) + " · " + activeModelDisplayLabel(state: state),
-                        styles: [.FontFamily(.Mono), .FontSize(11.5), .Color(convTextMuted())])
-                }
+            .FlexGrow(1.0),
+            .Width(.Percent(100.0)),
+            .Justify(.Center),
+            .Align(.Center),
+            .PaddingEdges(Edges(top: 24.0, right: 24.0, bottom: 64.0, left: 24.0)),
+        ],
+        key: "start-chat-landing") {
+        // Centered brand emblem + title (GitHub Copilot Desktop / Claude Code start-chat flow)
+        VStack(gap: 10.0, styles: [.Align(.Center)]) {
+            View(styles: [
+                .Width(.Px(48.0)),
+                .Height(.Px(48.0)),
+                .CornerRadius(14.0),
+                .Background(colorRgba8(r: 217, g: 119, b: 87, a: 28)),
+                .Border(width: 1.0, color: colorRgba8(r: 217, g: 119, b: 87, a: 64)),
+                .Justify(.Center),
+                .Align(.Center),
+            ]) {
+                Icon(
+                    name: if groupName.count > 0 { .Folder } else { .Sparkles },
+                    size: 23.0,
+                    color: convAccentWarmSoft())
             }
-            if groupPath.count > 0 {
-                Text(
-                    value: groupPath,
-                    styles: [.FontFamily(.Mono), .FontSize(11.2), .Color(convTextMuted())])
-            }
-            Paragraph(
-                value: if hasBinaryContext {
-                    "Binary context attached (" + activeContextSummary(ws: state.workspace) + "). Ask anything or use a quick action below."
-                } else if groupName.count > 0 {
-                    "Project session in " + groupName + " — ask anything, or open a binary in the right pane and attach context when needed."
-                } else {
-                    "Standalone chat — start chatting directly with your selected model, or add a Project / Folder group in the sidebar."
-                },
-                styles: [.FontSize(13.2), .LineHeight(1.55), .Color(convTextSecondary())],
-                selectable: false)
+            Text(
+                value: if groupName.count > 0 { groupName } else { "Moss Code" },
+                styles: [.FontSize(22.0), .FontWeight(.Bold), .Color(convTextPrimary())])
         }
 
+        // Centered composer box + context/model footer row
+        viewComposerInputAndFooter(state: state, maxWidth: 760.0, preferBelow: true)
+
         if hasBinaryContext {
-            HStack(gap: 10.0) {
+            HStack(
+                gap: 10.0,
+                styles: [.Width(.Percent(100.0)), .MaxWidth(.Px(760.0))]) {
                 viewStarterPromptCard(
                     icon: .FileCode,
                     title: "Decompile Method",
@@ -329,10 +322,14 @@ func viewEmptySessionWelcome(state: AppState): Element<AppAction> {
                     key: "starter-rename")
             }
         }
+
+        if state.mcp.running {
+            viewBackgroundTasksTray(state: state)
+        }
     }
 }
 
-func viewConversationHeader(state: AppState, tb: TitlebarInsets, session: ChatSession): Element<AppAction> {
+func viewConversationHeader(state: AppState, tb: TitlebarInsets, title: String): Element<AppAction> {
     let tbHeight: Float = if tb.height > 0.0 { tb.height } else { 40.0 }
     let toggleLeftPad: Float = if tb.left > 0.0 { tb.left } else { 12.0 }
     let headerLeftPad: Float = if state.sidebarVisible { 16.0 } else { toggleLeftPad }
@@ -379,7 +376,7 @@ func viewConversationHeader(state: AppState, tb: TitlebarInsets, session: ChatSe
             Icon(name: .MessageSquare, size: 13.0, color: convTextMuted())
         }
         Text(
-            value: truncateSingleLineTitle(text: session.title, maxBytes: 38),
+            value: truncateSingleLineTitle(text: title, maxBytes: 38),
             styles: [
                 .FontSize(13.5),
                 .FontWeight(.SemiBold),
@@ -421,37 +418,44 @@ func viewConversationHeader(state: AppState, tb: TitlebarInsets, session: ChatSe
 
 func viewConversationPane(state: AppState, tb: TitlebarInsets): Element<AppAction> {
     let sIdx = activeSessionIndex(state: state)
-    let session = state.sessions[sIdx]
+    let isStartChat = sIdx < 0 || sIdx >= state.sessions.count
+    let grpName = activeSessionGroupName(state: state)
+    let headerTitle = if isStartChat {
+        if grpName.count > 0 { "New Session" } else { "New Chat" }
+    } else {
+        state.sessions[sIdx].title
+    }
 
     return VStack(
         gap: 0.0,
         styles: [.FlexGrow(1.0), .MinWidth(.Px(280.0)), .Height(.Percent(100.0))],
         key: "conversation-pane") {
-        viewConversationHeader(state: state, tb: tb, session: session)
+        viewConversationHeader(state: state, tb: tb, title: headerTitle)
         Divider(color: convBorderSubtle())
 
-        // Scrollable centered conversation feed
-        ScrollView(
-            styles: [
-                .FlexGrow(1.0),
-                .Align(.Center),
-                .PaddingEdges(Edges(top: 18.0, right: 22.0, bottom: 18.0, left: 22.0)),
-            ],
-            key: "chat-feed-\(session.id)") {
-            VStack(
-                gap: 18.0,
-                styles: [.Width(.Percent(100.0)), .MaxWidth(.Px(820.0))]) {
-                if session.messages.count == 0 {
-                    viewEmptySessionWelcome(state: state)
-                } else {
+        if isStartChat {
+            viewStartChatLanding(state: state)
+        } else {
+            let session = state.sessions[sIdx]
+            // Scrollable centered conversation feed
+            ScrollView(
+                styles: [
+                    .FlexGrow(1.0),
+                    .Align(.Center),
+                    .PaddingEdges(Edges(top: 18.0, right: 22.0, bottom: 18.0, left: 22.0)),
+                ],
+                key: "chat-feed-\(session.id)") {
+                VStack(
+                    gap: 18.0,
+                    styles: [.Width(.Percent(100.0)), .MaxWidth(.Px(820.0))]) {
                     for msg in session.messages {
                         viewMessage(msg: msg)
                     }
                 }
             }
-        }
 
-        // Background tasks tray + Claude Code / Copilot composer dock
-        viewComposerDock(state: state)
+            // Background tasks tray + Claude Code / Copilot composer dock
+            viewComposerDock(state: state)
+        }
     }
 }

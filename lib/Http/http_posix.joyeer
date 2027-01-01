@@ -1,12 +1,114 @@
-// POSIX placeholder backend for Http.
+import Foundation
+
+// POSIX HTTP/HTTPS streaming backend (macOS NSURLSession / Linux libcurl via libJoyeerHttp.a).
+
+@platform(posix)
+@c_extern(symbol: "joyeer_http_close")
+private func posixHttpClose(handle: Int): Void
+
+@platform(posix)
+@c_extern(symbol: "joyeer_http_open",
+    pointer: "body", pointer: "outStatus", pointer: "outErr", pointer: "outErrLen")
+private func posixHttpOpen(
+    method: String,
+    useTls: Int32,
+    host: String,
+    port: Int32,
+    path: String,
+    headers: String,
+    body: [UInt8],
+    bodyLen: Int,
+    timeoutMs: Int32,
+    userAgent: String,
+    outStatus: inout [UInt8],
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int
+
+@platform(posix)
+@c_extern(symbol: "joyeer_http_read",
+    pointer: "outBuf", pointer: "outErr", pointer: "outErrLen")
+private func posixHttpRead(
+    handle: Int,
+    outBuf: inout [UInt8],
+    maxBytes: Int32,
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int32
+
+@platform(posix)
+@c_extern(symbol: "joyeer_native_bytes_assign", pointer: "bytes")
+func posixAssignBytesPrefix(output: initializing [UInt8], bytes: [UInt8], count: Int): Void
+
+@platform(posix)
+@c_extern(symbol: "joyeer_native_string_assign", pointer: "bytes")
+func posixAssignStringPrefix(output: initializing String, bytes: [UInt8], count: Int): Void
+
+@platform(posix)
+func posixReadU32LE(buf: [UInt8]): Int {
+    let b0 = byteToInt(value: buf[0])
+    let b1 = byteToInt(value: buf[1])
+    let b2 = byteToInt(value: buf[2])
+    let b3 = byteToInt(value: buf[3])
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+@platform(posix)
+func posixMakeZeroBuffer(size: Int): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < size {
+        &out.append(element: 0)
+        i += 1
+    }
+    return out
+}
+
+@platform(posix)
+func posixDecodeError(errBuf: [UInt8], errLenBuf: [UInt8], fallback: String): String {
+    let n = posixReadU32LE(buf: errLenBuf)
+    if n <= 0 {
+        return fallback
+    }
+    let clamped = if n <= errBuf.count { n } else { errBuf.count }
+    var text: String
+    posixAssignStringPrefix(output: &text, bytes: errBuf, count: clamped)
+    return text
+}
 
 @platform(posix)
 func nativeCloseHttpHandle(handle: Int) {
+    posixHttpClose(handle: handle)
 }
 
 @platform(posix)
 func nativeReadHttpChunk(requestRaw: Int, maxBytes: Int): Result<[UInt8], String> {
-    return .Err("HTTP client backend is not yet implemented on POSIX")
+    let cap = if maxBytes > 0 { maxBytes } else { 16384 }
+    var readBuf = posixMakeZeroBuffer(size: cap)
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let got = posixHttpRead(
+        handle: requestRaw,
+        outBuf: &readBuf,
+        maxBytes: cap as Int32,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if got < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "HTTP read failed"))
+    }
+    if got == 0 {
+        return .Ok([])
+    }
+    let gotInt = got as Int
+    if gotInt == cap {
+        return .Ok(readBuf)
+    }
+    var trimmed: [UInt8]
+    posixAssignBytesPrefix(output: &trimmed, bytes: readBuf, count: gotInt)
+    return .Ok(trimmed)
 }
 
 @platform(posix)
@@ -21,5 +123,37 @@ func nativeOpenHttpStream(
     timeoutMs: Int,
     userAgent: String
 ): Result<HttpLineStream, String> {
-    return .Err("HTTP client backend is not yet implemented on POSIX")
+    let sendBuf: [UInt8] = if body.count > 0 { body } else { [0] }
+    var statusBuf: [UInt8] = [0, 0, 0, 0]
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let raw = posixHttpOpen(
+        method: method,
+        useTls: if useTls { 1 } else { 0 },
+        host: host,
+        port: port as Int32,
+        path: path,
+        headers: headers,
+        body: sendBuf,
+        bodyLen: body.count,
+        timeoutMs: timeoutMs as Int32,
+        userAgent: userAgent,
+        outStatus: &statusBuf,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if raw == 0 {
+        return .Err(posixDecodeError(
+            errBuf: errBuf,
+            errLenBuf: errLenBuf,
+            fallback: "HTTP request failed (\(host):\(port)\(path))"))
+    }
+    let statusCode = posixReadU32LE(buf: statusBuf)
+    return .Ok(HttpLineStream(
+        session: HttpHandle(raw: 0),
+        connect: HttpHandle(raw: 0),
+        request: HttpHandle(raw: raw),
+        statusCode: statusCode,
+        pending: "",
+        eof: false))
 }

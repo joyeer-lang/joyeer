@@ -202,6 +202,136 @@ func update(
             }
             &state.ddConfiguredProviders = kept
         },
+        .PickSystemFolder => {
+            match UI.pickFolder(options: FileDialogOptions(title: "Choose a Local Folder")) {
+                .Ok(.Some(path)) => {
+                    &state.sysDialogKind = "Folder Selected"
+                    &state.sysDialogStatus = "Selected 1 folder:"
+                    &state.sysDialogPaths = [path]
+                },
+                .Ok(.None) => {
+                    &state.sysDialogKind = "Cancelled"
+                    &state.sysDialogStatus = "Folder picker cancelled by user."
+                    &state.sysDialogPaths = []
+                },
+                .Err(_) => {
+                    &state.sysDialogKind = "Error"
+                    &state.sysDialogStatus = "Native folder picker is unavailable or failed."
+                    &state.sysDialogPaths = []
+                },
+            }
+        },
+        .PickSystemFile => {
+            match UI.pickFile(options: FileDialogOptions(
+                title: "Choose a File",
+                filters: [
+                    FileFilter(name: "Joyeer & JVM Files", extensions: ["joyeer", "jar", "apk", "class", "md", "toml"]),
+                ])) {
+                .Ok(.Some(path)) => {
+                    &state.sysDialogKind = "File Selected"
+                    &state.sysDialogStatus = "Selected 1 file:"
+                    &state.sysDialogPaths = [path]
+                },
+                .Ok(.None) => {
+                    &state.sysDialogKind = "Cancelled"
+                    &state.sysDialogStatus = "File picker cancelled by user."
+                    &state.sysDialogPaths = []
+                },
+                .Err(_) => {
+                    &state.sysDialogKind = "Error"
+                    &state.sysDialogStatus = "Native file picker is unavailable or failed."
+                    &state.sysDialogPaths = []
+                },
+            }
+        },
+        .PickSystemFiles => {
+            match UI.pickFiles(options: FileDialogOptions(title: "Choose One or More Files")) {
+                .Ok(paths) => {
+                    if paths.count > 0 {
+                        &state.sysDialogKind = "\(paths.count) Files Selected"
+                        &state.sysDialogStatus = "Selected \(paths.count) file(s):"
+                        &state.sysDialogPaths = paths
+                    } else {
+                        &state.sysDialogKind = "Cancelled"
+                        &state.sysDialogStatus = "Multi-file picker cancelled by user."
+                        &state.sysDialogPaths = []
+                    }
+                },
+                .Err(_) => {
+                    &state.sysDialogKind = "Error"
+                    &state.sysDialogStatus = "Native multi-file picker is unavailable or failed."
+                    &state.sysDialogPaths = []
+                },
+            }
+        },
+        .SaveSystemFile => {
+            match UI.saveFile(options: FileDialogOptions(
+                title: "Save File As",
+                defaultName: "untitled.joyeer",
+                filters: [
+                    FileFilter(name: "Joyeer Source", extensions: ["joyeer"]),
+                    FileFilter(name: "Text Files", extensions: ["txt", "md"]),
+                ])) {
+                .Ok(.Some(path)) => {
+                    &state.sysDialogKind = "Save Path Chosen"
+                    &state.sysDialogStatus = "Save destination chosen (no file written by gallery):"
+                    &state.sysDialogPaths = [path]
+                },
+                .Ok(.None) => {
+                    &state.sysDialogKind = "Cancelled"
+                    &state.sysDialogStatus = "Save dialog cancelled by user."
+                    &state.sysDialogPaths = []
+                },
+                .Err(_) => {
+                    &state.sysDialogKind = "Error"
+                    &state.sysDialogStatus = "Native save dialog is unavailable or failed."
+                    &state.sysDialogPaths = []
+                },
+            }
+        },
+        .ClearSystemDialogResult => {
+            &state.sysDialogKind = "Idle"
+            &state.sysDialogStatus = "Click any picker button above to open a native OS file or folder dialog."
+            &state.sysDialogPaths = []
+        },
+        .CopySystemDialogPath(p) => {
+            let _c = UI.clipboardWrite(text: p)
+            &state.sysDialogStatus = "Copied path to system clipboard."
+        },
+        .ShowSystemAlert(level: lvl, buttons: btns) => {
+            let title = match lvl {
+                .Info => if btns == .YesNo { "Confirm Native Action" } else { "Joyeer System Info" },
+                .Warning => "Unsaved Workspace Warning",
+                .Error => "Native Error Dialog",
+            }
+            let msg = match lvl {
+                .Info => if btns == .YesNo {
+                    "Would you like to proceed with this native OS confirmation?"
+                } else {
+                    "This dialog is rendered directly by the host OS (AppKit NSAlert / Win32 MessageBoxW)."
+                },
+                .Warning => "Proceeding will replace the current workspace selection. Continue?",
+                .Error => "Simulated native critical error dialog triggered from Joyeer UI Gallery.",
+            }
+            match UI.showMessageDialog(options: MessageDialogOptions(
+                title: title,
+                message: msg,
+                level: lvl,
+                buttons: btns)) {
+                .Ok(resp) => {
+                    let respText = match resp {
+                        .Ok => "OK",
+                        .Cancel => "Cancel",
+                        .Yes => "Yes",
+                        .No => "No",
+                    }
+                    &state.sysAlertStatus = "Last native alert response: \(respText)"
+                },
+                .Err(_) => {
+                    &state.sysAlertStatus = "Native OS alert dialog is unavailable or failed."
+                },
+            }
+        },
     }
     return commandNone()
 }
@@ -248,6 +378,7 @@ func pageTitle(page: GalleryPage): String {
         .FontIcons => "FontIcon — Lucide Icons",
         .Surfaces => "Surfaces & Shadows",
         .Dialogs => "Dialogs & Split Settings",
+        .SystemDialogs => "System Dialogs",
         .Dropdowns => "Dropdowns & Popovers",
         .Flexbox => "Flexbox Layout",
         .ScrollLists => "ScrollView & Todo",
@@ -306,6 +437,7 @@ func viewSidebar(state: GalleryState, tc: ThemeColors, tb: TitlebarInsets): Elem
                 navItem(label: "Surfaces & Shadows", page: .Surfaces, active: state.page, tc: tc)
                 navSectionHeader(title: "OVERLAYS & DIALOGS", tc: tc)
                 navItem(label: "Dialogs & Modals", page: .Dialogs, active: state.page, tc: tc)
+                navItem(label: "System Dialogs", page: .SystemDialogs, active: state.page, tc: tc)
                 navItem(label: "Dropdowns & Popovers", page: .Dropdowns, active: state.page, tc: tc)
                 navSectionHeader(title: "FONT ICON", tc: tc)
                 navItem(label: "Lucide Icons (\(state.lucideIcons.count))", page: .FontIcons, active: state.page, tc: tc)
@@ -336,6 +468,7 @@ func viewActivePage(state: GalleryState, tc: ThemeColors): Element<GalleryAction
         .FontIcons => viewFontIconsPage(state: state, tc: tc),
         .Surfaces => viewSurfacesPage(state: state, tc: tc),
         .Dialogs => viewDialogsPage(state: state, tc: tc),
+        .SystemDialogs => viewSystemDialogsPage(state: state, tc: tc),
         .Dropdowns => viewDropdownsPage(state: state, tc: tc),
         .Flexbox => viewFlexboxPage(state: state, tc: tc),
         .ScrollLists => viewScrollListsPage(state: state, tc: tc),
@@ -598,6 +731,38 @@ func testAsyncFilesLayoutWithLongLines(): Bool {
     return true
 }
 
+func testSystemDialogsPage(): Bool {
+    var state = initialGalleryState()
+    state.page = .SystemDialogs
+    state.sysDialogKind = "Folder Selected"
+    state.sysDialogStatus = "Selected 1 folder:"
+    state.sysDialogPaths = ["/Users/demo/project"]
+
+    var tree = newRetainedTree()
+    var actions: [GalleryAction] = []
+    reconcile(tree: &tree, root: view(state: state), actions: &actions)
+    layoutRetainedTreeHeadless(tree: &tree, availableWidth: 1120.0, availableHeight: 740.0)
+
+    var foundFolderBtn = false
+    var foundFileBtn = false
+    var foundSaveBtn = false
+    var foundAlertBtn = false
+    var i = 0
+    while i < tree.nodes.count {
+        let id = tree.nodes[i].identity
+        if galleryContainsIgnoreCase(haystack: id, needle: "k:btn-sys-pick-folder") { foundFolderBtn = true }
+        if galleryContainsIgnoreCase(haystack: id, needle: "k:btn-sys-pick-file") { foundFileBtn = true }
+        if galleryContainsIgnoreCase(haystack: id, needle: "k:btn-sys-save-file") { foundSaveBtn = true }
+        if galleryContainsIgnoreCase(haystack: id, needle: "k:btn-sys-alert-info") { foundAlertBtn = true }
+        i += 1
+    }
+    if !foundFolderBtn || !foundFileBtn || !foundSaveBtn || !foundAlertBtn {
+        print(value: "FAIL: System Dialogs page buttons missing from retained tree")
+        return false
+    }
+    return true
+}
+
 func runSmokeTest(): Int {
     var window: Window
     match openWindow(options: WindowOptions(
@@ -619,9 +784,10 @@ func runSmokeTest(): Int {
     let dialogPassed = testSplitDialogModal(tasks: &tasks)
     let dropdownPassed = testDropdownButton(tasks: &tasks)
     let asyncLayoutPassed = testAsyncFilesLayoutWithLongLines()
+    let sysDialogsPassed = testSystemDialogsPage()
     consume tasks.shutdown()
     consume window.close()
-    if !sidebarPassed || !dialogPassed || !dropdownPassed || !asyncLayoutPassed { return 1 }
+    if !sidebarPassed || !dialogPassed || !dropdownPassed || !asyncLayoutPassed || !sysDialogsPassed { return 1 }
 
     let catalog = allLucideIconEntries()
     if catalog.count != 2557 {
@@ -659,6 +825,7 @@ func runSmokeTest(): Int {
             .Emit(.SelectDialogTab(.Appearance)),
             .Emit(.ToggleDialogPreventSleep),
             .Emit(.CloseDialog),
+            .Emit(.SelectPage(.SystemDialogs)),
             .Emit(.SelectPage(.Dropdowns)),
             .Emit(.ToggleActionDropdown),
             .Emit(.PickActionDropdownItem("New Session")),

@@ -151,6 +151,31 @@ int32_t joyeer_ui_window_ime_text(
 int32_t joyeer_ui_clipboard_read(uint8_t* out_utf8, int32_t out_cap);
 int32_t joyeer_ui_clipboard_write(const uint8_t* text_utf8, int64_t text_len);
 
+// Open an HTTP/HTTPS URL in the system default browser.
+int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len);
+
+// Show a native OS file/folder/save dialog (kind: 0=OpenFile, 1=OpenFiles,
+// 2=OpenFolder, 3=SaveFile). `filters_utf8` uses "<name>\t<ext1>,<ext2>\n...".
+// Returns >0 total UTF-8 byte length of NUL-separated selected path(s),
+// 0 on cancel, or <0 on error. Results exceeding `out_cap` are cached for
+// joyeer_ui_dialog_read_result().
+int32_t joyeer_ui_dialog_file(
+    uint32_t kind,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* default_path_utf8, int64_t default_path_len,
+    const uint8_t* default_name_utf8, int64_t default_name_len,
+    const uint8_t* filters_utf8, int64_t filters_len,
+    uint8_t* out_utf8, int32_t out_cap);
+int32_t joyeer_ui_dialog_read_result(uint8_t* out_utf8, int32_t out_cap);
+
+// Show a native OS alert / confirmation dialog (level: 0=Info, 1=Warning, 2=Error;
+// buttons: 0=Ok, 1=OkCancel, 2=YesNo). Returns response (0=Ok, 1=Cancel, 2=Yes, 3=No).
+int32_t joyeer_ui_dialog_alert(
+    uint32_t level,
+    uint32_t buttons,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* message_utf8, int64_t message_len);
+
 // Switch the active pointer cursor (0 = Default, 1 = Pointer, 2 = IBeam, 3 = ColResize).
 int32_t joyeer_ui_window_set_cursor(int64_t window, uint32_t cursor_kind);
 

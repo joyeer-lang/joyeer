@@ -1,4 +1,68 @@
-// POSIX placeholder backend for WebSocket in Http.
+import Foundation
+
+// POSIX WebSocket backend (macOS NSURLSessionWebSocketTask / Linux libcurl via libJoyeerHttp.a).
+
+@platform(posix)
+@c_extern(symbol: "joyeer_ws_open", pointer: "outErr", pointer: "outErrLen")
+private func posixWsOpen(
+    useTls: Int32,
+    host: String,
+    port: Int32,
+    path: String,
+    headers: String,
+    timeoutMs: Int32,
+    userAgent: String,
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int
+
+@platform(posix)
+@c_extern(symbol: "joyeer_ws_send", pointer: "data", pointer: "outErr", pointer: "outErrLen")
+private func posixWsSend(
+    handle: Int,
+    isBinary: Int32,
+    data: [UInt8],
+    dataLen: Int,
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int32
+
+@platform(posix)
+@c_extern(symbol: "joyeer_ws_recv",
+    pointer: "outBuf", pointer: "outKind", pointer: "outErr", pointer: "outErrLen")
+private func posixWsRecv(
+    handle: Int,
+    outBuf: inout [UInt8],
+    maxBytes: Int32,
+    outKind: inout [UInt8],
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int32
+
+@platform(posix)
+@c_extern(symbol: "joyeer_ws_shutdown", pointer: "outErr", pointer: "outErrLen")
+private func posixWsShutdown(
+    handle: Int,
+    status: UInt16,
+    reason: String,
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int32
+
+@platform(posix)
+@c_extern(symbol: "joyeer_ws_close", pointer: "outErr", pointer: "outErrLen")
+private func posixWsClose(
+    handle: Int,
+    status: UInt16,
+    reason: String,
+    outErr: inout [UInt8],
+    outErrCap: Int32,
+    outErrLen: inout [UInt8]
+): Int32
 
 @platform(posix)
 func nativeOpenWebSocket(
@@ -10,30 +74,141 @@ func nativeOpenWebSocket(
     timeoutMs: Int,
     userAgent: String
 ): Result<WebSocket, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let raw = posixWsOpen(
+        useTls: if useTls { 1 } else { 0 },
+        host: host,
+        port: port as Int32,
+        path: path,
+        headers: headers,
+        timeoutMs: timeoutMs as Int32,
+        userAgent: userAgent,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if raw == 0 {
+        return .Err(posixDecodeError(
+            errBuf: errBuf,
+            errLenBuf: errLenBuf,
+            fallback: "WebSocket connect failed (\(host):\(port)\(path))"))
+    }
+    return .Ok(WebSocket(
+        session: HttpHandle(raw: 0),
+        connect: HttpHandle(raw: 0),
+        socket: HttpHandle(raw: raw)))
 }
 
 @platform(posix)
 func nativeWsSendText(socketRaw: Int, text: String): Result<Void, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    let payload = text.utf8()
+    let sendBuf: [UInt8] = if payload.count > 0 { payload } else { [0] }
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let rc = posixWsSend(
+        handle: socketRaw,
+        isBinary: 0,
+        data: sendBuf,
+        dataLen: payload.count,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if rc < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "WebSocket sendText failed"))
+    }
+    return .Ok(())
 }
 
 @platform(posix)
 func nativeWsSendBinary(socketRaw: Int, bytes: [UInt8]): Result<Void, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    let sendBuf: [UInt8] = if bytes.count > 0 { bytes } else { [0] }
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let rc = posixWsSend(
+        handle: socketRaw,
+        isBinary: 1,
+        data: sendBuf,
+        dataLen: bytes.count,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if rc < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "WebSocket sendBinary failed"))
+    }
+    return .Ok(())
 }
 
 @platform(posix)
 func nativeWsReceive(socketRaw: Int, maxBytes: Int): Result<WebSocketMessage, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    var readBuf = posixMakeZeroBuffer(size: maxBytes)
+    var kindBuf: [UInt8] = [0, 0, 0, 0]
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let got = posixWsRecv(
+        handle: socketRaw,
+        outBuf: &readBuf,
+        maxBytes: maxBytes as Int32,
+        outKind: &kindBuf,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if got < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "WebSocket receive failed"))
+    }
+    let kind = posixReadU32LE(buf: kindBuf)
+    if kind == 2 {
+        return .Ok(.Closed)
+    }
+    let gotInt = got as Int
+    if kind == 1 {
+        if gotInt == 0 {
+            return .Ok(.Binary([]))
+        }
+        if gotInt == maxBytes {
+            return .Ok(.Binary(readBuf))
+        }
+        var trimmed: [UInt8]
+        posixAssignBytesPrefix(output: &trimmed, bytes: readBuf, count: gotInt)
+        return .Ok(.Binary(trimmed))
+    }
+    if gotInt == 0 {
+        return .Ok(.Text(""))
+    }
+    var text: String
+    posixAssignStringPrefix(output: &text, bytes: readBuf, count: gotInt)
+    return .Ok(.Text(text))
 }
 
 @platform(posix)
 func nativeWsShutdown(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let rc = posixWsShutdown(
+        handle: socketRaw,
+        status: status,
+        reason: reason,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if rc < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "WebSocket shutdown failed"))
+    }
+    return .Ok(())
 }
 
 @platform(posix)
 func nativeWsClose(socketRaw: Int, status: UInt16, reason: String): Result<Void, String> {
-    return .Err("WebSocket client backend is not yet implemented on POSIX")
+    var errBuf = posixMakeZeroBuffer(size: 512)
+    var errLenBuf: [UInt8] = [0, 0, 0, 0]
+    let rc = posixWsClose(
+        handle: socketRaw,
+        status: status,
+        reason: reason,
+        outErr: &errBuf,
+        outErrCap: 512,
+        outErrLen: &errLenBuf)
+    if rc < 0 {
+        return .Err(posixDecodeError(errBuf: errBuf, errLenBuf: errLenBuf, fallback: "WebSocket close failed"))
+    }
+    return .Ok(())
 }

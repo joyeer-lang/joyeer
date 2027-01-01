@@ -58,7 +58,8 @@ elseif(APPLE)
         "-framework QuartzCore"
         "-framework CoreText"
         "-framework CoreGraphics"
-        "-framework CoreFoundation")
+        "-framework CoreFoundation"
+        "-framework UniformTypeIdentifiers")
 endif()
 target_include_directories(JoyeerUI PRIVATE
     "${JOYEER_RUNTIME_INCLUDE_DIR}"

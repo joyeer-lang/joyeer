@@ -52,19 +52,55 @@ func applySessionWorkspaceContext(state: inout AppState, sess: borrowing ChatSes
     }
 }
 
-func createSessionInGroup(state: inout AppState, groupId: Int): Void {
+// Navigates to the centered Start Chat landing page for `groupId` (0 = standalone Chat)
+// without materializing an empty session in the sidebar until the user sends a prompt.
+func openStartChatInGroup(state: inout AppState, groupId: Int): Void {
+    let validGroupIdx = findSessionGroupIndex(groups: state.sessionGroups, id: groupId)
+    let resolvedGroupId = if validGroupIdx >= 0 { groupId } else { 0 }
+
+    var initTargetPath = ""
+    if validGroupIdx >= 0 {
+        &state.sessionGroups[validGroupIdx].collapsed = false
+        let gp = state.sessionGroups[validGroupIdx].folderPath
+        if isBinaryFileTarget(path: gp) {
+            initTargetPath = gp
+            if gp != state.workspace.targetPath {
+                &state.targetInput = gp
+                &state.workspace = openTargetWorkspace(path: gp)
+            }
+        } else if gp.count > 0 {
+            &state.targetInput = gp
+        }
+    } else {
+        &state.chatsGroupCollapsed = false
+        &state.attachActiveContext = false
+    }
+
+    &state.activeSessionId = 0
+    &state.draftGroupId = resolvedGroupId
+    &state.draftTargetPath = initTargetPath
+    &state.showSettings = false
+    &state.sidebarAddMenuOpen = false
+    &state.sessionFilterOpen = false
+    &state.composerFolderMenuOpen = false
+    &state.composerFolderSearch = ""
+    &state.draft = ""
+}
+
+// Materializes a real ChatSession in `state.sessions` once the user actually initiates a chat.
+func materializeSessionInGroup(state: inout AppState, groupId: Int, initialTitle: String): Int {
     let validGroupIdx = findSessionGroupIndex(groups: state.sessionGroups, id: groupId)
     let resolvedGroupId = if validGroupIdx >= 0 { groupId } else { 0 }
     let id = state.nextSessionId
     &state.nextSessionId += 1
     let modelLbl = activeModelName(state: state)
 
-    var initTargetPath = ""
+    var initTargetPath = state.draftTargetPath
     var initTargetLabel = ""
-    var title = "New Chat"
+    let defaultTitle = if resolvedGroupId > 0 { "New Session" } else { "New Chat" }
+    let title = if initialTitle.count > 0 { initialTitle } else { defaultTitle }
     if validGroupIdx >= 0 {
         &state.sessionGroups[validGroupIdx].collapsed = false
-        title = "New Session"
         let gp = state.sessionGroups[validGroupIdx].folderPath
         if isBinaryFileTarget(path: gp) {
             initTargetPath = gp
@@ -79,7 +115,6 @@ func createSessionInGroup(state: inout AppState, groupId: Int): Void {
         }
     } else {
         &state.chatsGroupCollapsed = false
-        &state.attachActiveContext = false
     }
 
     &state.sessions.append(element: ChatSession(
@@ -92,10 +127,9 @@ func createSessionInGroup(state: inout AppState, groupId: Int): Void {
         messages: [],
         tokenCount: 0))
     &state.activeSessionId = id
-    &state.showSettings = false
-    &state.sidebarAddMenuOpen = false
-    &state.sessionFilterOpen = false
-    &state.draft = ""
+    &state.draftGroupId = resolvedGroupId
+    &state.draftTargetPath = ""
+    return state.sessions.count - 1
 }
 
 func removeSessionById(sessions: borrowing [ChatSession], id: Int): [ChatSession] {
@@ -161,15 +195,6 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         }
     }
 
-    let activeIdx = findProviderIndex(providers: cfg.providers, id: cfg.activeProviderId)
-    let modelLabel = if activeIdx >= 0 {
-        cfg.providers[activeIdx].model
-    } else if cfg.providers.count > 0 {
-        cfg.providers[0].model
-    } else {
-        "moss-local-demo"
-    }
-
     return AppState(
         sidebarVisible: true,
         sidebarWidth: defaultSidebarWidth,
@@ -207,37 +232,29 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         sessionFilterKind: .All,
         sessionSearch: "",
         sidebarAddMenuOpen: false,
-        showAddGroupDialog: false,
-        addGroupPathInput: "",
-        addGroupNameInput: "",
-        addGroupError: "",
-        sessions: [
-            ChatSession(
-                id: 1,
-                groupId: initialGroupId,
-                title: if initialGroupId > 0 { "New Session" } else { "New Chat" },
-                targetLabel: activeContextSummary(ws: ws),
-                targetPath: if overrideTarget.count > 0 { overrideTarget } else { "" },
-                model: modelLabel,
-                messages: [],
-                tokenCount: 0),
-        ],
-        activeSessionId: 1,
+        sessions: [],
+        activeSessionId: 0,
+        draftGroupId: initialGroupId,
+        draftTargetPath: if overrideTarget.count > 0 { overrideTarget } else { "" },
         draft: "",
         isStreaming: false,
         activeStreamMessageId: -1,
         composerModelMenuOpen: false,
         composerAttachMenuOpen: false,
+        composerFolderMenuOpen: false,
+        composerFolderSearch: "",
         backgroundTasksExpanded: false,
         nextMessageId: 10,
-        nextSessionId: 2,
+        nextSessionId: 1,
         settingsNotice: "")
 }
 
 func updateActiveSessionLabels(state: inout AppState): Void {
     let sIdx = activeSessionIndex(state: state)
-    &state.sessions[sIdx].targetLabel = activeContextSummary(ws: state.workspace)
-    &state.sessions[sIdx].model = activeModelName(state: state)
+    if sIdx >= 0 && sIdx < state.sessions.count {
+        &state.sessions[sIdx].targetLabel = activeContextSummary(ws: state.workspace)
+        &state.sessions[sIdx].model = activeModelName(state: state)
+    }
 }
 
 func removeProviderById(providers: borrowing [ConfiguredProvider], id: Int): [ConfiguredProvider] {
@@ -886,6 +903,8 @@ func update(
             let sIdx = activeSessionIndex(state: state)
             if sIdx >= 0 && sIdx < state.sessions.count {
                 &state.sessions[sIdx].targetPath = path
+            } else {
+                &state.draftTargetPath = path
             }
             updateActiveSessionLabels(state: &state)
         },
@@ -932,36 +951,35 @@ func update(
             }
         },
         .NewSession => {
-            let sIdx = activeSessionIndex(state: state)
-            let curGroupId = if sIdx >= 0 && sIdx < state.sessions.count {
-                state.sessions[sIdx].groupId
-            } else {
-                0
-            }
-            createSessionInGroup(state: &state, groupId: curGroupId)
+            let curGid = activeGroupId(state: state)
+            openStartChatInGroup(state: &state, groupId: curGid)
         },
         .NewChatSession => {
-            createSessionInGroup(state: &state, groupId: 0)
+            openStartChatInGroup(state: &state, groupId: 0)
         },
         .NewGroupSession(gid) => {
-            createSessionInGroup(state: &state, groupId: gid)
+            openStartChatInGroup(state: &state, groupId: gid)
         },
         .DeleteSession(targetId) => {
-            if state.sessions.count <= 1 {
-                let sIdx = activeSessionIndex(state: state)
-                if sIdx >= 0 && sIdx < state.sessions.count {
-                    &state.sessions[sIdx].messages = []
-                    &state.sessions[sIdx].tokenCount = 0
-                    &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
+            var deletedGroupId = 0
+            var di = 0
+            while di < state.sessions.count {
+                if state.sessions[di].id == targetId {
+                    deletedGroupId = state.sessions[di].groupId
+                    break
                 }
-                return commandNone()
+                di += 1
             }
             let remaining = removeSessionById(sessions: state.sessions, id: targetId)
             &state.sessions = remaining
-            if state.activeSessionId == targetId && state.sessions.count > 0 {
-                &state.activeSessionId = state.sessions[0].id
-                let chosen = state.sessions[0]
-                applySessionWorkspaceContext(state: &state, sess: chosen)
+            if state.activeSessionId == targetId {
+                if state.sessions.count > 0 {
+                    &state.activeSessionId = state.sessions[0].id
+                    let chosen = state.sessions[0]
+                    applySessionWorkspaceContext(state: &state, sess: chosen)
+                } else {
+                    openStartChatInGroup(state: &state, groupId: deletedGroupId)
+                }
             }
         },
         .ToggleChatsGroup => {
@@ -1000,76 +1018,32 @@ func update(
         .CloseSidebarAddMenu => {
             &state.sidebarAddMenuOpen = false
         },
-        .OpenAddGroupDialog => {
+        .PickLocalFolder => {
             &state.sidebarAddMenuOpen = false
             &state.sessionFilterOpen = false
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
             &state.showSettings = false
-            &state.showAddGroupDialog = true
-            &state.addGroupPathInput = ""
-            &state.addGroupNameInput = ""
-            &state.addGroupError = ""
-        },
-        .CloseAddGroupDialog => {
-            &state.showAddGroupDialog = false
-            &state.addGroupError = ""
-        },
-        .AddGroupPathChanged(val) => {
-            &state.addGroupPathInput = val
-            &state.addGroupError = ""
-        },
-        .AddGroupNameChanged(val) => {
-            &state.addGroupNameInput = val
-            &state.addGroupError = ""
-        },
-        .FillAddGroupCurrentDir => {
-            match currentDirectory() {
-                .Ok(dir) => {
-                    &state.addGroupPathInput = dir
-                    if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
-                        &state.addGroupNameInput = projectGroupNameFromPath(path: dir)
-                    }
-                    &state.addGroupError = ""
+            match UI.pickFolder(options: FileDialogOptions(title: "Add local folder")) {
+                .Ok(.Some(folderPath)) => {
+                    return commandEmit(action: .AddLocalFolderPath(folderPath))
                 },
-                .Err(_) => {
-                    &state.addGroupError = "Unable to query current working directory."
-                },
+                _ => {},
             }
         },
-        .FillAddGroupSamplePath => {
-            let sample = defaultSampleTargetPath()
-            if sample.count > 0 {
-                &state.addGroupPathInput = sample
-                if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
-                    &state.addGroupNameInput = projectGroupNameFromPath(path: sample)
-                }
-                &state.addGroupError = ""
-            }
-        },
-        .ConfirmAddGroup => {
-            let trimmedPath = trimAsciiSpaces(text: state.addGroupPathInput)
-            let trimmedName = trimAsciiSpaces(text: state.addGroupNameInput)
-            if trimmedPath.count == 0 && trimmedName.count == 0 {
-                &state.addGroupError = "Enter a folder/binary path or a project name."
+        .AddLocalFolderPath(rawPath) => {
+            let trimmedPath = trimAsciiSpaces(text: rawPath)
+            if trimmedPath.count == 0 {
                 return commandNone()
             }
-            let existingIdx = if trimmedPath.count > 0 {
-                findSessionGroupByPath(groups: state.sessionGroups, path: trimmedPath)
-            } else {
-                -1
-            }
+            let existingIdx = findSessionGroupByPath(groups: state.sessionGroups, path: trimmedPath)
             if existingIdx >= 0 {
                 let existingId = state.sessionGroups[existingIdx].id
                 &state.sessionGroups[existingIdx].collapsed = false
-                &state.showAddGroupDialog = false
-                &state.addGroupError = ""
-                createSessionInGroup(state: &state, groupId: existingId)
+                openStartChatInGroup(state: &state, groupId: existingId)
                 return commandNone()
             }
-            let resolvedName = if trimmedName.count > 0 {
-                trimmedName
-            } else {
-                projectGroupNameFromPath(path: trimmedPath)
-            }
+            let resolvedName = projectGroupNameFromPath(path: trimmedPath)
             let newGid = state.nextGroupId
             &state.nextGroupId += 1
             &state.sessionGroups.append(element: SessionGroup(
@@ -1077,11 +1051,7 @@ func update(
                 name: resolvedName,
                 folderPath: trimmedPath,
                 collapsed: false))
-            &state.showAddGroupDialog = false
-            &state.addGroupPathInput = ""
-            &state.addGroupNameInput = ""
-            &state.addGroupError = ""
-            createSessionInGroup(state: &state, groupId: newGid)
+            openStartChatInGroup(state: &state, groupId: newGid)
             persistConfigIfAutoEnabled(state: state)
         },
         .RemoveSessionGroup(targetGid) => {
@@ -1093,12 +1063,17 @@ func update(
                 }
                 si += 1
             }
+            if state.draftGroupId == targetGid {
+                &state.draftGroupId = 0
+            }
             &state.sessionGroups = removeSessionGroupById(groups: state.sessionGroups, id: targetGid)
             persistConfigIfAutoEnabled(state: state)
         },
         .DraftChanged(next) => { &state.draft = next },
         .ToggleComposerModelMenu => {
             &state.composerAttachMenuOpen = false
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
             &state.composerModelMenuOpen = !state.composerModelMenuOpen
             if state.composerModelMenuOpen {
                 return buildAutoDiscoverOllamaCommand(state: state)
@@ -1118,10 +1093,50 @@ func update(
         },
         .ToggleComposerAttachMenu => {
             &state.composerModelMenuOpen = false
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
             &state.composerAttachMenuOpen = !state.composerAttachMenuOpen
         },
         .CloseComposerAttachMenu => {
             &state.composerAttachMenuOpen = false
+        },
+        .ToggleComposerFolderMenu => {
+            &state.composerModelMenuOpen = false
+            &state.composerAttachMenuOpen = false
+            &state.composerFolderMenuOpen = !state.composerFolderMenuOpen
+            if !state.composerFolderMenuOpen {
+                &state.composerFolderSearch = ""
+            }
+        },
+        .CloseComposerFolderMenu => {
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
+        },
+        .ComposerFolderSearchChanged(q) => {
+            &state.composerFolderSearch = q
+        },
+        .SelectComposerFolder(gid) => {
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
+            let validGroupIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+            let resolvedGroupId = if validGroupIdx >= 0 { gid } else { 0 }
+            let sIdx = activeSessionIndex(state: state)
+            if sIdx >= 0 && sIdx < state.sessions.count {
+                &state.sessions[sIdx].groupId = resolvedGroupId
+                &state.draftGroupId = resolvedGroupId
+                if validGroupIdx >= 0 {
+                    &state.sessionGroups[validGroupIdx].collapsed = false
+                    let chosen = state.sessions[sIdx]
+                    applySessionWorkspaceContext(state: &state, sess: chosen)
+                } else {
+                    &state.chatsGroupCollapsed = false
+                }
+            } else {
+                // Keep any typed draft while switching the Start Chat target folder.
+                let preservedDraft = state.draft
+                openStartChatInGroup(state: &state, groupId: resolvedGroupId)
+                &state.draft = preservedDraft
+            }
         },
         .OpenInspectorFiles => {
             &state.composerAttachMenuOpen = false
@@ -1133,6 +1148,7 @@ func update(
         },
         .ToggleThinkingStep(messageId: targetMsg, stepId: targetStep) => {
             let sIdx = activeSessionIndex(state: state)
+            if sIdx < 0 || sIdx >= state.sessions.count { return commandNone() }
             var mi = 0
             while mi < state.sessions[sIdx].messages.count {
                 if state.sessions[sIdx].messages[mi].id == targetMsg {
@@ -1143,6 +1159,7 @@ func update(
         },
         .ToggleActivityGroup(messageId: targetMsg, groupKey: gk) => {
             let sIdx = activeSessionIndex(state: state)
+            if sIdx < 0 || sIdx >= state.sessions.count { return commandNone() }
             var mi = 0
             while mi < state.sessions[sIdx].messages.count {
                 if state.sessions[sIdx].messages[mi].id == targetMsg {
@@ -1160,12 +1177,14 @@ func update(
             if state.isStreaming {
                 let stopMid = state.activeStreamMessageId
                 let sIdx = activeSessionIndex(state: state)
-                var mi = 0
-                while mi < state.sessions[sIdx].messages.count {
-                    if state.sessions[sIdx].messages[mi].id == stopMid {
-                        stopMessageTurn(msg: &state.sessions[sIdx].messages[mi])
+                if sIdx >= 0 && sIdx < state.sessions.count {
+                    var mi = 0
+                    while mi < state.sessions[sIdx].messages.count {
+                        if state.sessions[sIdx].messages[mi].id == stopMid {
+                            stopMessageTurn(msg: &state.sessions[sIdx].messages[mi])
+                        }
+                        mi += 1
                     }
-                    mi += 1
                 }
                 &state.isStreaming = false
                 &state.activeStreamMessageId = -1
@@ -1189,18 +1208,37 @@ func update(
             &state.draft = ""
             &state.composerModelMenuOpen = false
             &state.composerAttachMenuOpen = false
-            let sIdx = activeSessionIndex(state: state)
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
+            var sIdx = activeSessionIndex(state: state)
 
             // Handle Claude Code-style slash commands locally.
-            if rawPrompt == "/clear" {
-                &state.sessions[sIdx].messages = []
-                &state.sessions[sIdx].tokenCount = 0
-                &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
-                return commandNone()
-            }
             if rawPrompt == "/models" || rawPrompt == "/model" {
                 return commandEmit(action: .OpenSettingsTab(.ModelProviders))
             }
+            if rawPrompt == "/clear" {
+                if sIdx >= 0 && sIdx < state.sessions.count {
+                    &state.sessions[sIdx].messages = []
+                    &state.sessions[sIdx].tokenCount = 0
+                    &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
+                }
+                return commandNone()
+            }
+
+            // Lazy session creation: materialize the session only when the user actually sends a message.
+            if sIdx < 0 || sIdx >= state.sessions.count {
+                let initTitle = if rawPrompt == "/help" {
+                    "Help"
+                } else {
+                    truncateSingleLineTitle(text: rawPrompt, maxBytes: 36)
+                }
+                let targetGid = state.draftGroupId
+                sIdx = materializeSessionInGroup(
+                    state: &state,
+                    groupId: targetGid,
+                    initialTitle: initTitle)
+            }
+
             if rawPrompt == "/help" {
                 let helpId = state.nextMessageId
                 &state.nextMessageId += 1
@@ -1345,6 +1383,7 @@ func update(
         },
         .ToggleTaskStep(messageId: targetMsg, stepId: targetStep) => {
             let sIdx = activeSessionIndex(state: state)
+            if sIdx < 0 || sIdx >= state.sessions.count { return commandNone() }
             var mi = 0
             while mi < state.sessions[sIdx].messages.count {
                 if state.sessions[sIdx].messages[mi].id == targetMsg {
@@ -2028,9 +2067,6 @@ func view(state: AppState): Element<AppAction> {
         if state.showSettings {
             viewSettingsDialog(state: state)
         }
-        if state.showAddGroupDialog {
-            viewAddGroupDialog(state: state)
-        }
     }
 }
 
@@ -2700,6 +2736,8 @@ func testConversationTimelineAndBackgroundTasks(): Bool {
     // 2. Verify chronological Thinking -> Prose -> Grouped Tools -> Thinking -> Prose timeline.
     var state = initialAppState(overrideTarget: defaultSampleTargetPath())
     state.autoDiscoverProviders = false
+    let initGid = state.draftGroupId
+    let _tsIdx = materializeSessionInGroup(state: &state, groupId: initGid, initialTitle: "Analyze m0")
     let sid = state.sessions[0].id
     let mid = 9001
     &state.sessions[0].messages.append(element: newUserMessage(id: 9000, content: "Analyze m0"))
@@ -3118,13 +3156,13 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
         return false
     }
 
-    // 2. Clean state starts with ordinary Chat (groupId == 0) + ability to add Project/Folder groups.
+    // 2. Clean state starts on the Start Chat landing page with zero materialized sessions.
     var state = initialAppState(overrideTarget: "")
     state.autoDiscoverProviders = false
     state.sessionGroups = []
     state.nextGroupId = 1
-    if state.sessions.count != 1 || state.sessions[0].groupId != 0 {
-        print(value: "FAIL: clean initial state should start with an ordinary Chat (groupId == 0)")
+    if state.sessions.count != 0 || state.activeSessionId != 0 || state.draftGroupId != 0 {
+        print(value: "FAIL: clean initial state should start on Start Chat page with 0 materialized sessions")
         return false
     }
 
@@ -3144,53 +3182,110 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
     }
     var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
 
-    // Open Add Project dialog -> verify modal renders -> confirm new folder group.
-    let _o1 = update(state: &state, action: .OpenAddGroupDialog, tasks: &tasks)
-    var modalTree = newRetainedTree()
-    var modalActions: [AppAction] = []
-    reconcile(tree: &modalTree, root: view(state: state), actions: &modalActions)
-    layoutRetainedTreeHeadless(tree: &modalTree, availableWidth: 1400.0, availableHeight: 860.0)
-    if modalTree.topmostModalNode < 0 || !hasNodeIdentitySuffix(tree: modalTree, suffix: "/k:add-group-dialog") {
+    // Verify centered Start Chat landing page and empty-state "Add local folder..." render on clean start.
+    var emptyTree = newRetainedTree()
+    var emptyActions: [AppAction] = []
+    reconcile(tree: &emptyTree, root: view(state: state), actions: &emptyActions)
+    layoutRetainedTreeHeadless(tree: &emptyTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if !hasNodeIdentitySuffix(tree: emptyTree, suffix: "/k:start-chat-landing") ||
+        !hasNodeIdentitySuffix(tree: emptyTree, suffix: "/k:sidebar-new-chat-btn") ||
+        !hasNodeIdentitySuffix(tree: emptyTree, suffix: "/k:sidebar-empty-add-group") {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: OpenAddGroupDialog did not register topmostModalNode")
+        print(value: "FAIL: Start Chat landing page, + New button, or sidebar-empty-add-group missing on clean start")
         return false
     }
 
-    // Reject empty submission with validation error.
-    let _bad = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
-    if state.addGroupError.count == 0 || !state.showAddGroupDialog {
+    // Clicking NewChatSession repeatedly must NOT create empty sessions in the sidebar.
+    let _nc0 = update(state: &state, action: .NewChatSession, tasks: &tasks)
+    let _nc1 = update(state: &state, action: .NewChatSession, tasks: &tasks)
+    if state.sessions.count != 0 || state.activeSessionId != 0 {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: empty ConfirmAddGroup should report validation error")
+        print(value: "FAIL: repeated NewChatSession should not materialize empty sessions")
         return false
     }
 
-    let _p = update(state: &state, action: .AddGroupPathChanged("C:\\Source\\joyeer-lang"), tasks: &tasks)
-    let _ok = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
-    if state.showAddGroupDialog || state.sessionGroups.count != 1 ||
-        state.sessionGroups[0].name != "joyeer-lang" || state.sessions.count != 2 {
+    // Empty path from cancelled/blank folder pick is a no-op.
+    let _bad = update(state: &state, action: .AddLocalFolderPath("   "), tasks: &tasks)
+    if state.sessionGroups.count != 0 || state.sessions.count != 0 {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: ConfirmAddGroup did not create joyeer-lang group and session")
+        print(value: "FAIL: blank AddLocalFolderPath should be a no-op")
+        return false
+    }
+
+    // Adding a local folder creates the group and focuses Start Chat for that group WITHOUT adding an empty session.
+    let _ok = update(state: &state, action: .AddLocalFolderPath("C:\\Source\\joyeer-lang"), tasks: &tasks)
+    if state.sessionGroups.count != 1 ||
+        state.sessionGroups[0].name != "joyeer-lang" ||
+        state.sessions.count != 0 ||
+        state.activeSessionId != 0 ||
+        state.draftGroupId != state.sessionGroups[0].id {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: AddLocalFolderPath should create joyeer-lang group and open Start Chat without empty session")
         return false
     }
     let grpId = state.sessionGroups[0].id
-    let projSessId = state.activeSessionId
-    if state.sessions[1].groupId != grpId {
+
+    // Verify composer folder picker popover opens, filters, and switches between Chat and folder while preserving draft.
+    state.draft = "keep this draft"
+    let _fpOpen = update(state: &state, action: .ToggleComposerFolderMenu, tasks: &tasks)
+    var fpPopTree = newRetainedTree()
+    var fpPopActions: [AppAction] = []
+    reconcile(tree: &fpPopTree, root: view(state: state), actions: &fpPopActions)
+    layoutRetainedTreeHeadless(tree: &fpPopTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if fpPopTree.topmostPopoverNode < 0 ||
+        !hasNodeIdentitySuffix(tree: fpPopTree, suffix: "/k:cmp-folder-chat") ||
+        !hasNodeIdentitySuffix(tree: fpPopTree, suffix: "/k:cmp-folder-\(grpId)") ||
+        !hasNodeIdentitySuffix(tree: fpPopTree, suffix: "/k:cmp-folder-add-local") {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: newly created project session does not reference groupId")
+        print(value: "FAIL: composer folder picker popover missing Chat, folder, or Add local folder items")
+        return false
+    }
+    let _selChat = update(state: &state, action: .SelectComposerFolder(0), tasks: &tasks)
+    if state.composerFolderMenuOpen || state.draftGroupId != 0 || state.draft != "keep this draft" {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: SelectComposerFolder(0) did not switch to Chat while preserving draft")
+        return false
+    }
+    let _selGrp = update(state: &state, action: .SelectComposerFolder(grpId), tasks: &tasks)
+    if state.draftGroupId != grpId || state.draft != "keep this draft" {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: SelectComposerFolder(grpId) did not switch back to folder while preserving draft")
         return false
     }
 
-    // Create another ordinary chat and verify sidebar tree renders both Chats and joyeer-lang groups.
-    let _nc = update(state: &state, action: .NewChatSession, tasks: &tasks)
-    let chatSessId = state.activeSessionId
-    if state.sessions.count != 3 || state.sessions[2].groupId != 0 {
+    // Materialize a project session only when the user actually sends a message (using /help to stay offline/sync).
+    state.draft = "/help"
+    let _sendProj = update(state: &state, action: .SubmitPrompt, tasks: &tasks)
+    if state.sessions.count != 1 || state.activeSessionId <= 0 || state.sessions[0].groupId != grpId {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: NewChatSession did not create ordinary chat in Chats group")
+        print(value: "FAIL: SubmitPrompt from project Start Chat did not materialize project session")
+        return false
+    }
+    let projSessId = state.activeSessionId
+
+    // Clicking NewChatSession opens standalone Start Chat without creating an empty row; sending a message materializes it.
+    let _nc = update(state: &state, action: .NewChatSession, tasks: &tasks)
+    if state.sessions.count != 1 || state.activeSessionId != 0 || state.draftGroupId != 0 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: NewChatSession should open standalone Start Chat without adding an empty session")
+        return false
+    }
+    state.draft = "/help"
+    let _sendChat = update(state: &state, action: .SubmitPrompt, tasks: &tasks)
+    let chatSessId = state.activeSessionId
+    if state.sessions.count != 2 || state.sessions[1].groupId != 0 {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: SubmitPrompt from standalone Start Chat did not materialize ordinary chat in Chats group")
         return false
     }
 
@@ -3201,7 +3296,8 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
     if !hasNodeIdentitySuffix(tree: tree, suffix: "/k:group-header-chats") ||
         !hasNodeIdentitySuffix(tree: tree, suffix: "/k:group-header-\(grpId)") ||
         !hasNodeIdentitySuffix(tree: tree, suffix: "/k:sess-\(projSessId)") ||
-        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:sess-\(chatSessId)") {
+        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:sess-\(chatSessId)") ||
+        !hasNodeIdentitySuffix(tree: tree, suffix: "/k:chat-feed-\(chatSessId)") {
         consume tasks.shutdown()
         consume win.close()
         print(value: "FAIL: Copilot-style grouped sidebar missing Chats or project group/session nodes")
@@ -3251,7 +3347,7 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
 
     // Removing a project group re-homes its sessions back to Chats (groupId == 0) instead of dropping them.
     let _rmGrp = update(state: &state, action: .RemoveSessionGroup(grpId), tasks: &tasks)
-    if state.sessionGroups.count != 0 || state.sessions.count != 3 {
+    if state.sessionGroups.count != 0 || state.sessions.count != 2 {
         consume tasks.shutdown()
         consume win.close()
         print(value: "FAIL: RemoveSessionGroup dropped sessions or failed to remove group")
@@ -3270,12 +3366,19 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
         return false
     }
 
-    // Deleting active session falls back to a remaining session cleanly.
+    // Deleting active session falls back to remaining session; deleting the last session returns to Start Chat.
     let _del = update(state: &state, action: .DeleteSession(chatSessId), tasks: &tasks)
+    if state.sessions.count != 1 || state.activeSessionId != projSessId {
+        consume tasks.shutdown()
+        consume win.close()
+        print(value: "FAIL: DeleteSession did not remove session and switch active session")
+        return false
+    }
+    let _delLast = update(state: &state, action: .DeleteSession(projSessId), tasks: &tasks)
     consume tasks.shutdown()
     consume win.close()
-    if state.sessions.count != 2 || state.activeSessionId == chatSessId {
-        print(value: "FAIL: DeleteSession did not remove session and switch active session")
+    if state.sessions.count != 0 || state.activeSessionId != 0 {
+        print(value: "FAIL: deleting last session did not return cleanly to Start Chat landing page")
         return false
     }
     return true

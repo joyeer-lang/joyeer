@@ -115,6 +115,184 @@ public func openUrl(url: String): Result<Void, WindowError> {
     }
 }
 
+public struct FileFilter {
+    public let name: String
+    public let extensions: [String]
+}
+
+public struct FileDialogOptions {
+    public let title: String = ""
+    public let defaultPath: String = ""
+    public let defaultName: String = ""
+    public let filters: [FileFilter] = []
+}
+
+public enum MessageDialogLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+extension MessageDialogLevel: Equatable {}
+
+public enum MessageDialogButtons {
+    Ok,
+    OkCancel,
+    YesNo,
+}
+
+extension MessageDialogButtons: Equatable {}
+
+public enum MessageDialogResponse {
+    Ok,
+    Cancel,
+    Yes,
+    No,
+}
+
+extension MessageDialogResponse: Equatable {}
+
+public struct MessageDialogOptions {
+    public let title: String
+    public let message: String
+    public let level: MessageDialogLevel = .Info
+    public let buttons: MessageDialogButtons = .Ok
+}
+
+private func sanitizeFilterToken(text: String, stripLeadingDot: Bool): String {
+    var buf: [UInt8] = []
+    var start = 0
+    var end = text.count
+    if stripLeadingDot {
+        while start < end && (text[start] == 46 || text[start] == 32) {
+            start += 1
+        }
+        while end > start && text[end - 1] == 32 {
+            end -= 1
+        }
+    }
+    var i = start
+    while i < end {
+        let b = text[i]
+        // Drop control/delimiter bytes (\t, \n, \r) that would break the flat wire format.
+        if b != 9 && b != 10 && b != 13 {
+            &buf.append(element: b)
+        }
+        i += 1
+    }
+    return UI.PlatformHAL.utf8StringFromBytes(bytes: buf, count: buf.count)
+}
+
+public func encodeFileFilters(filters: [FileFilter]): String {
+    var encoded = ""
+    var i = 0
+    while i < filters.count {
+        let f = filters[i]
+        let cleanName = sanitizeFilterToken(text: f.name, stripLeadingDot: false)
+        var extList = ""
+        var j = 0
+        while j < f.extensions.count {
+            let cleanExt = sanitizeFilterToken(text: f.extensions[j], stripLeadingDot: true)
+            if cleanExt.count > 0 {
+                if extList.count > 0 {
+                    extList = extList + ","
+                }
+                extList = extList + cleanExt
+            }
+            j += 1
+        }
+        if extList.count > 0 {
+            let label = if cleanName.count > 0 { cleanName } else { extList }
+            if encoded.count > 0 {
+                encoded = encoded + "\n"
+            }
+            encoded = encoded + label + "\t" + extList
+        }
+        i += 1
+    }
+    return encoded
+}
+
+public func pickFolder(options: FileDialogOptions = FileDialogOptions()): Result<String?, WindowError> {
+    return match UI.PlatformHAL.dialogPickPaths(
+        kind: UI.PlatformHAL.dialogKindOpenFolder,
+        title: options.title,
+        defaultPath: options.defaultPath,
+        defaultName: "",
+        filters: "") {
+        .Ok(paths) => if paths.count > 0 { .Ok(.Some(paths[0])) } else { .Ok(nil) },
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
+public func pickFile(options: FileDialogOptions = FileDialogOptions()): Result<String?, WindowError> {
+    return match UI.PlatformHAL.dialogPickPaths(
+        kind: UI.PlatformHAL.dialogKindOpenFile,
+        title: options.title,
+        defaultPath: options.defaultPath,
+        defaultName: options.defaultName,
+        filters: encodeFileFilters(filters: options.filters)) {
+        .Ok(paths) => if paths.count > 0 { .Ok(.Some(paths[0])) } else { .Ok(nil) },
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
+public func pickFiles(options: FileDialogOptions = FileDialogOptions()): Result<[String], WindowError> {
+    return match UI.PlatformHAL.dialogPickPaths(
+        kind: UI.PlatformHAL.dialogKindOpenFiles,
+        title: options.title,
+        defaultPath: options.defaultPath,
+        defaultName: options.defaultName,
+        filters: encodeFileFilters(filters: options.filters)) {
+        .Ok(paths) => .Ok(paths),
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
+public func saveFile(options: FileDialogOptions = FileDialogOptions()): Result<String?, WindowError> {
+    return match UI.PlatformHAL.dialogPickPaths(
+        kind: UI.PlatformHAL.dialogKindSaveFile,
+        title: options.title,
+        defaultPath: options.defaultPath,
+        defaultName: options.defaultName,
+        filters: encodeFileFilters(filters: options.filters)) {
+        .Ok(paths) => if paths.count > 0 { .Ok(.Some(paths[0])) } else { .Ok(nil) },
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
+public func showMessageDialog(options: MessageDialogOptions): Result<MessageDialogResponse, WindowError> {
+    let levelCode = match options.level {
+        .Info => UI.PlatformHAL.alertLevelInfo,
+        .Warning => UI.PlatformHAL.alertLevelWarning,
+        .Error => UI.PlatformHAL.alertLevelError,
+    }
+    let buttonsCode = match options.buttons {
+        .Ok => UI.PlatformHAL.alertButtonsOk,
+        .OkCancel => UI.PlatformHAL.alertButtonsOkCancel,
+        .YesNo => UI.PlatformHAL.alertButtonsYesNo,
+    }
+    return match UI.PlatformHAL.dialogAlert(
+        level: levelCode,
+        buttons: buttonsCode,
+        title: options.title,
+        message: options.message) {
+        .Ok(code) => {
+            if code == UI.PlatformHAL.alertResponseCancel {
+                return .Ok(.Cancel)
+            }
+            if code == UI.PlatformHAL.alertResponseYes {
+                return .Ok(.Yes)
+            }
+            if code == UI.PlatformHAL.alertResponseNo {
+                return .Ok(.No)
+            }
+            return .Ok(.Ok)
+        },
+        .Err(err) => .Err(mapHalError(error: err)),
+    }
+}
+
 public enum MouseButton {
     Left,
     Right,

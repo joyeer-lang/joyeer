@@ -1,4 +1,7 @@
 add_subdirectory(Runtime)
+if(NOT WIN32)
+    add_subdirectory(Http)
+endif()
 if(JOYEER_BUILD_COMPRESSION)
     add_subdirectory(Compression)
 endif()
