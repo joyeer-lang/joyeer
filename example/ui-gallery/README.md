@@ -20,6 +20,9 @@ selected page, theme, or input.
   (rounded `Quad`s, borders, analytical drop `Shadow`s, live theme presets).
 - **FontIcon**: searchable scrollable grid of all 2,557 bundled Lucide 1.96.0
   `.ttf` icons with live size controls and a pinned `GlyphIcon` inspector.
+- **Overlays & Dialogs**: in-window `SplitDialog`/`Dialog`/`ToggleSwitch`,
+  native OS **System Dialogs** (`UI.pickFolder`, `UI.pickFile`, `UI.pickFiles`,
+  `UI.saveFile`, `UI.showMessageDialog`), and anchored `DropdownButton` popovers.
 - **Layout & Lists**: interactive `Flexbox Layout` playground (`Row`/`Column`,
   `Justify`, `Gap`, `FlexGrow`) and `ScrollView & Todo` (keyed scrolling,
   `@collect` inline `for`/`if`/`match`).

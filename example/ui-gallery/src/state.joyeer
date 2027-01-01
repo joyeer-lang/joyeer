@@ -9,6 +9,7 @@ enum GalleryPage {
     FontIcons,
     Surfaces,
     Dialogs,
+    SystemDialogs,
     Dropdowns,
     Flexbox,
     ScrollLists,
@@ -122,6 +123,11 @@ struct GalleryState {
     var ddProviderOpen: Bool
     var ddProviderSearch: String
     var ddConfiguredProviders: [String]
+    // System Dialogs page
+    var sysDialogKind: String
+    var sysDialogStatus: String
+    var sysDialogPaths: [String]
+    var sysAlertStatus: String
 }
 
 enum GalleryAction {
@@ -193,6 +199,14 @@ enum GalleryAction {
     ProviderDropdownSearchChanged(String),
     AddGalleryProvider(String),
     RemoveGalleryProvider(Int),
+    // System Dialogs
+    PickSystemFolder,
+    PickSystemFile,
+    PickSystemFiles,
+    SaveSystemFile,
+    ClearSystemDialogResult,
+    CopySystemDialogPath(String),
+    ShowSystemAlert(level: MessageDialogLevel, buttons: MessageDialogButtons),
 }
 
 func makeDraftChanged(value: String): GalleryAction {
@@ -332,7 +346,11 @@ func initialGalleryState(): GalleryState {
         ddConfiguredProviders: [
             "Ollama (Local) · http://127.0.0.1:11434",
             "GitHub Copilot · @joyeer on github.com",
-        ])
+        ],
+        sysDialogKind: "Idle",
+        sysDialogStatus: "Click any picker button above to open a native OS file or folder dialog.",
+        sysDialogPaths: [],
+        sysAlertStatus: "No native OS alert shown yet.")
 }
 
 // Reusable WinUI-Gallery-style page header.

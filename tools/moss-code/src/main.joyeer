@@ -207,10 +207,6 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         sessionFilterKind: .All,
         sessionSearch: "",
         sidebarAddMenuOpen: false,
-        showAddGroupDialog: false,
-        addGroupPathInput: "",
-        addGroupNameInput: "",
-        addGroupError: "",
         sessions: [
             ChatSession(
                 id: 1,
@@ -1000,76 +996,30 @@ func update(
         .CloseSidebarAddMenu => {
             &state.sidebarAddMenuOpen = false
         },
-        .OpenAddGroupDialog => {
+        .PickLocalFolder => {
             &state.sidebarAddMenuOpen = false
             &state.sessionFilterOpen = false
             &state.showSettings = false
-            &state.showAddGroupDialog = true
-            &state.addGroupPathInput = ""
-            &state.addGroupNameInput = ""
-            &state.addGroupError = ""
-        },
-        .CloseAddGroupDialog => {
-            &state.showAddGroupDialog = false
-            &state.addGroupError = ""
-        },
-        .AddGroupPathChanged(val) => {
-            &state.addGroupPathInput = val
-            &state.addGroupError = ""
-        },
-        .AddGroupNameChanged(val) => {
-            &state.addGroupNameInput = val
-            &state.addGroupError = ""
-        },
-        .FillAddGroupCurrentDir => {
-            match currentDirectory() {
-                .Ok(dir) => {
-                    &state.addGroupPathInput = dir
-                    if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
-                        &state.addGroupNameInput = projectGroupNameFromPath(path: dir)
-                    }
-                    &state.addGroupError = ""
+            match UI.pickFolder(options: FileDialogOptions(title: "Add local folder")) {
+                .Ok(.Some(folderPath)) => {
+                    return commandEmit(action: .AddLocalFolderPath(folderPath))
                 },
-                .Err(_) => {
-                    &state.addGroupError = "Unable to query current working directory."
-                },
+                _ => {},
             }
         },
-        .FillAddGroupSamplePath => {
-            let sample = defaultSampleTargetPath()
-            if sample.count > 0 {
-                &state.addGroupPathInput = sample
-                if trimAsciiSpaces(text: state.addGroupNameInput).count == 0 {
-                    &state.addGroupNameInput = projectGroupNameFromPath(path: sample)
-                }
-                &state.addGroupError = ""
-            }
-        },
-        .ConfirmAddGroup => {
-            let trimmedPath = trimAsciiSpaces(text: state.addGroupPathInput)
-            let trimmedName = trimAsciiSpaces(text: state.addGroupNameInput)
-            if trimmedPath.count == 0 && trimmedName.count == 0 {
-                &state.addGroupError = "Enter a folder/binary path or a project name."
+        .AddLocalFolderPath(rawPath) => {
+            let trimmedPath = trimAsciiSpaces(text: rawPath)
+            if trimmedPath.count == 0 {
                 return commandNone()
             }
-            let existingIdx = if trimmedPath.count > 0 {
-                findSessionGroupByPath(groups: state.sessionGroups, path: trimmedPath)
-            } else {
-                -1
-            }
+            let existingIdx = findSessionGroupByPath(groups: state.sessionGroups, path: trimmedPath)
             if existingIdx >= 0 {
                 let existingId = state.sessionGroups[existingIdx].id
                 &state.sessionGroups[existingIdx].collapsed = false
-                &state.showAddGroupDialog = false
-                &state.addGroupError = ""
                 createSessionInGroup(state: &state, groupId: existingId)
                 return commandNone()
             }
-            let resolvedName = if trimmedName.count > 0 {
-                trimmedName
-            } else {
-                projectGroupNameFromPath(path: trimmedPath)
-            }
+            let resolvedName = projectGroupNameFromPath(path: trimmedPath)
             let newGid = state.nextGroupId
             &state.nextGroupId += 1
             &state.sessionGroups.append(element: SessionGroup(
@@ -1077,10 +1027,6 @@ func update(
                 name: resolvedName,
                 folderPath: trimmedPath,
                 collapsed: false))
-            &state.showAddGroupDialog = false
-            &state.addGroupPathInput = ""
-            &state.addGroupNameInput = ""
-            &state.addGroupError = ""
             createSessionInGroup(state: &state, groupId: newGid)
             persistConfigIfAutoEnabled(state: state)
         },
@@ -2027,9 +1973,6 @@ func view(state: AppState): Element<AppAction> {
         }
         if state.showSettings {
             viewSettingsDialog(state: state)
-        }
-        if state.showAddGroupDialog {
-            viewAddGroupDialog(state: state)
         }
     }
 }
@@ -3144,35 +3087,33 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
     }
     var tasks: AppTasks<AppAction> = newAppTasks(wake: win.wakeHandle())
 
-    // Open Add Project dialog -> verify modal renders -> confirm new folder group.
-    let _o1 = update(state: &state, action: .OpenAddGroupDialog, tasks: &tasks)
-    var modalTree = newRetainedTree()
-    var modalActions: [AppAction] = []
-    reconcile(tree: &modalTree, root: view(state: state), actions: &modalActions)
-    layoutRetainedTreeHeadless(tree: &modalTree, availableWidth: 1400.0, availableHeight: 860.0)
-    if modalTree.topmostModalNode < 0 || !hasNodeIdentitySuffix(tree: modalTree, suffix: "/k:add-group-dialog") {
+    // Verify empty-state "Add local folder..." entry renders when no folder groups exist.
+    var emptyTree = newRetainedTree()
+    var emptyActions: [AppAction] = []
+    reconcile(tree: &emptyTree, root: view(state: state), actions: &emptyActions)
+    layoutRetainedTreeHeadless(tree: &emptyTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if !hasNodeIdentitySuffix(tree: emptyTree, suffix: "/k:sidebar-empty-add-group") {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: OpenAddGroupDialog did not register topmostModalNode")
+        print(value: "FAIL: sidebar-empty-add-group missing when no folder groups exist")
         return false
     }
 
-    // Reject empty submission with validation error.
-    let _bad = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
-    if state.addGroupError.count == 0 || !state.showAddGroupDialog {
+    // Empty path from cancelled/blank folder pick is a no-op.
+    let _bad = update(state: &state, action: .AddLocalFolderPath("   "), tasks: &tasks)
+    if state.sessionGroups.count != 0 || state.sessions.count != 1 {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: empty ConfirmAddGroup should report validation error")
+        print(value: "FAIL: blank AddLocalFolderPath should be a no-op")
         return false
     }
 
-    let _p = update(state: &state, action: .AddGroupPathChanged("C:\\Source\\joyeer-lang"), tasks: &tasks)
-    let _ok = update(state: &state, action: .ConfirmAddGroup, tasks: &tasks)
-    if state.showAddGroupDialog || state.sessionGroups.count != 1 ||
+    let _ok = update(state: &state, action: .AddLocalFolderPath("C:\\Source\\joyeer-lang"), tasks: &tasks)
+    if state.sessionGroups.count != 1 ||
         state.sessionGroups[0].name != "joyeer-lang" || state.sessions.count != 2 {
         consume tasks.shutdown()
         consume win.close()
-        print(value: "FAIL: ConfirmAddGroup did not create joyeer-lang group and session")
+        print(value: "FAIL: AddLocalFolderPath did not create joyeer-lang group and session")
         return false
     }
     let grpId = state.sessionGroups[0].id

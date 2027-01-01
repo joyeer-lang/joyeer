@@ -309,10 +309,6 @@ struct AppState {
     var sessionFilterKind: SessionFilterKind
     var sessionSearch: String
     var sidebarAddMenuOpen: Bool
-    var showAddGroupDialog: Bool
-    var addGroupPathInput: String
-    var addGroupNameInput: String
-    var addGroupError: String
     var sessions: [ChatSession]
     var activeSessionId: Int
     var draft: String
@@ -414,13 +410,8 @@ enum AppAction {
     ClearSessionFilter,
     ToggleSidebarAddMenu,
     CloseSidebarAddMenu,
-    OpenAddGroupDialog,
-    CloseAddGroupDialog,
-    AddGroupPathChanged(String),
-    AddGroupNameChanged(String),
-    FillAddGroupCurrentDir,
-    FillAddGroupSamplePath,
-    ConfirmAddGroup,
+    PickLocalFolder,
+    AddLocalFolderPath(String),
     RemoveSessionGroup(Int),
     DraftChanged(String),
     SubmitPrompt,
@@ -511,14 +502,6 @@ func makeEditProviderClientIdChanged(value: String): AppAction {
 
 func makeSessionSearchChanged(value: String): AppAction {
     return .SessionSearchChanged(value)
-}
-
-func makeAddGroupPathChanged(value: String): AppAction {
-    return .AddGroupPathChanged(value)
-}
-
-func makeAddGroupNameChanged(value: String): AppAction {
-    return .AddGroupNameChanged(value)
 }
 
 func providerDisplayName(provider: ProviderKind): String {

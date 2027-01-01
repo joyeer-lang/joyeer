@@ -3,7 +3,9 @@
 #include "ui_native.h"
 
 #include <math.h>
+#include <objbase.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windowsx.h>
@@ -11,8 +13,20 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+
+static const GUID JOYEER_CLSID_FileOpenDialog =
+    { 0xdc1c5a9c, 0xe88a, 0x4dde, { 0xa5, 0xa1, 0x60, 0xf8, 0x2a, 0x20, 0xae, 0xf7 } };
+static const GUID JOYEER_IID_IFileOpenDialog =
+    { 0xd57c7288, 0xd4ad, 0x4768, { 0xbe, 0x02, 0x9d, 0x96, 0x95, 0x32, 0xd9, 0x60 } };
+static const GUID JOYEER_CLSID_FileSaveDialog =
+    { 0xc0b4e2f3, 0xba21, 0x4773, { 0x8d, 0xba, 0x33, 0x5e, 0xc9, 0x46, 0xeb, 0x8b } };
+static const GUID JOYEER_IID_IFileSaveDialog =
+    { 0x84bccd23, 0x5fde, 0x4cdb, { 0xae, 0xa4, 0xaf, 0x64, 0xb8, 0x3d, 0x78, 0xab } };
+static const GUID JOYEER_IID_IShellItem =
+    { 0x43826d1e, 0xe718, 0x42ee, { 0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe } };
 
 static const GUID JOYEER_IID_IDXGIDevice =
     { 0x54ec77fa, 0x1377, 0x44e6, { 0x8c, 0x32, 0x88, 0xfd, 0x5f, 0x44, 0xc8, 0x4c } };
@@ -1372,6 +1386,363 @@ int32_t joyeer_ui_open_url(const uint8_t* url_utf8, int64_t url_len) {
     HINSTANCE res = ShellExecuteW(NULL, L"open", wide, NULL, NULL, SW_SHOWNORMAL);
     free(wide);
     return ((INT_PTR)res > 32) ? JOYEER_UI_OK : JOYEER_UI_ERR_PLATFORM;
+}
+
+static uint8_t* g_win32_dialog_cache = NULL;
+static int32_t g_win32_dialog_cache_len = 0;
+
+static void win32_dialog_clear_cache(void) {
+    AcquireSRWLockExclusive(&g_table_lock);
+    free(g_win32_dialog_cache);
+    g_win32_dialog_cache = NULL;
+    g_win32_dialog_cache_len = 0;
+    ReleaseSRWLockExclusive(&g_table_lock);
+}
+
+static wchar_t* win32_utf8_to_wide(const uint8_t* utf8, int64_t len) {
+    if (!utf8 || len <= 0) return NULL;
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, NULL, 0);
+    if (wlen <= 0) return NULL;
+    wchar_t* out = (wchar_t*)malloc((size_t)(wlen + 1) * sizeof(wchar_t));
+    if (!out) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, (const char*)utf8, (int)len, out, wlen);
+    out[wlen] = 0;
+    return out;
+}
+
+static HWND win32_active_owner_hwnd(void) {
+    HWND active = GetActiveWindow();
+    if (active && IsWindow(active)) return active;
+    AcquireSRWLockShared(&g_table_lock);
+    HWND found = NULL;
+    for (uint32_t i = 0; i < JOYEER_UI_MAX_WINDOWS; ++i) {
+        if (g_slots[i].occupied && g_slots[i].hwnd && IsWindowVisible(g_slots[i].hwnd)) {
+            found = g_slots[i].hwnd;
+            break;
+        }
+    }
+    ReleaseSRWLockShared(&g_table_lock);
+    return found;
+}
+
+static bool win32_append_wide_as_utf8(
+    uint8_t** buf, size_t* len, size_t* cap, const wchar_t* wide, bool add_nul_sep) {
+    if (!wide || !wide[0]) return true;
+    int ulen = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+    if (ulen <= 1) return true;
+    size_t add = (size_t)(ulen - 1);
+    size_t extra = add_nul_sep ? 1u : 0u;
+    if (*len + extra + add + 1u > *cap) {
+        size_t next_cap = (*cap == 0) ? 512u : (*cap * 2u);
+        while (next_cap < *len + extra + add + 1u) next_cap *= 2u;
+        uint8_t* grown = (uint8_t*)realloc(*buf, next_cap);
+        if (!grown) return false;
+        *buf = grown;
+        *cap = next_cap;
+    }
+    if (add_nul_sep) {
+        (*buf)[(*len)++] = 0;
+    }
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, (char*)(*buf + *len), (int)add + 1, NULL, NULL);
+    *len += add;
+    return true;
+}
+
+static void win32_apply_dialog_filters(IFileDialog* dlg, const uint8_t* filters_utf8, int64_t filters_len) {
+    if (!dlg || !filters_utf8 || filters_len <= 0) return;
+    // Parse "<name>\t<ext1>,<ext2>\n..." into COMDLG_FILTERSPEC array (up to 16 entries).
+    COMDLG_FILTERSPEC specs[16];
+    wchar_t* names[16];
+    wchar_t* patterns[16];
+    UINT count = 0;
+
+    int64_t pos = 0;
+    while (pos < filters_len && count < 16) {
+        int64_t line_start = pos;
+        while (pos < filters_len && filters_utf8[pos] != '\n') pos++;
+        int64_t line_end = pos;
+        if (pos < filters_len && filters_utf8[pos] == '\n') pos++;
+        if (line_end <= line_start) continue;
+
+        int64_t tab = -1;
+        for (int64_t k = line_start; k < line_end; ++k) {
+            if (filters_utf8[k] == '\t') { tab = k; break; }
+        }
+        const uint8_t* name_ptr = filters_utf8 + line_start;
+        int64_t name_len = (tab >= 0) ? (tab - line_start) : (line_end - line_start);
+        const uint8_t* exts_ptr = (tab >= 0) ? (filters_utf8 + tab + 1) : NULL;
+        int64_t exts_len = (tab >= 0) ? (line_end - tab - 1) : 0;
+        if (name_len <= 0 || exts_len <= 0) continue;
+
+        // Build "*.ext1;*.ext2" UTF-8 pattern string.
+        size_t pat_cap = (size_t)exts_len * 3u + 8u;
+        char* pat_utf8 = (char*)malloc(pat_cap);
+        if (!pat_utf8) continue;
+        size_t pat_len = 0;
+        int64_t ep = 0;
+        while (ep < exts_len) {
+            int64_t es = ep;
+            while (ep < exts_len && exts_ptr[ep] != ',') ep++;
+            int64_t ee = ep;
+            if (ep < exts_len && exts_ptr[ep] == ',') ep++;
+            while (es < ee && (exts_ptr[es] == ' ' || exts_ptr[es] == '.')) es++;
+            while (ee > es && exts_ptr[ee - 1] == ' ') ee--;
+            if (ee <= es) continue;
+            if (pat_len > 0) pat_utf8[pat_len++] = ';';
+            if (ee - es == 1 && exts_ptr[es] == '*') {
+                pat_utf8[pat_len++] = '*';
+                pat_utf8[pat_len++] = '.';
+                pat_utf8[pat_len++] = '*';
+            } else {
+                pat_utf8[pat_len++] = '*';
+                pat_utf8[pat_len++] = '.';
+                memcpy(pat_utf8 + pat_len, exts_ptr + es, (size_t)(ee - es));
+                pat_len += (size_t)(ee - es);
+            }
+        }
+        if (pat_len == 0) {
+            free(pat_utf8);
+            continue;
+        }
+        wchar_t* wname = win32_utf8_to_wide(name_ptr, name_len);
+        wchar_t* wpat = win32_utf8_to_wide((const uint8_t*)pat_utf8, (int64_t)pat_len);
+        free(pat_utf8);
+        if (!wname || !wpat) {
+            free(wname);
+            free(wpat);
+            continue;
+        }
+        names[count] = wname;
+        patterns[count] = wpat;
+        specs[count].pszName = wname;
+        specs[count].pszSpec = wpat;
+        count++;
+    }
+
+    if (count > 0) {
+        dlg->lpVtbl->SetFileTypes(dlg, count, specs);
+        dlg->lpVtbl->SetFileTypeIndex(dlg, 1);
+    }
+    for (UINT i = 0; i < count; ++i) {
+        free(names[i]);
+        free(patterns[i]);
+    }
+}
+
+int32_t joyeer_ui_dialog_file(
+    uint32_t kind,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* default_path_utf8, int64_t default_path_len,
+    const uint8_t* default_name_utf8, int64_t default_name_len,
+    const uint8_t* filters_utf8, int64_t filters_len,
+    uint8_t* out_utf8, int32_t out_cap) {
+    if (kind > JOYEER_UI_DIALOG_SAVE_FILE) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_path_len < 0 || (default_path_len > 0 && !default_path_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (default_name_len < 0 || (default_name_len > 0 && !default_name_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (filters_len < 0 || (filters_len > 0 && !filters_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    win32_dialog_clear_cache();
+
+    HRESULT co_hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool should_uninit = SUCCEEDED(co_hr);
+    if (FAILED(co_hr) && co_hr != RPC_E_CHANGED_MODE) {
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    IFileDialog* dlg = NULL;
+    IFileOpenDialog* open_dlg = NULL;
+    HRESULT hr = E_FAIL;
+    if (kind == JOYEER_UI_DIALOG_SAVE_FILE) {
+        IFileSaveDialog* save_dlg = NULL;
+        hr = CoCreateInstance(
+            &JOYEER_CLSID_FileSaveDialog, NULL, CLSCTX_INPROC_SERVER,
+            &JOYEER_IID_IFileSaveDialog, (void**)&save_dlg);
+        if (SUCCEEDED(hr) && save_dlg) {
+            dlg = (IFileDialog*)save_dlg;
+        }
+    } else {
+        hr = CoCreateInstance(
+            &JOYEER_CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+            &JOYEER_IID_IFileOpenDialog, (void**)&open_dlg);
+        if (SUCCEEDED(hr) && open_dlg) {
+            dlg = (IFileDialog*)open_dlg;
+        }
+    }
+
+    if (FAILED(hr) || !dlg) {
+        if (should_uninit) CoUninitialize();
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    DWORD opts = 0;
+    if (SUCCEEDED(dlg->lpVtbl->GetOptions(dlg, &opts))) {
+        opts |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+        if (kind == JOYEER_UI_DIALOG_OPEN_FOLDER) {
+            opts |= FOS_PICKFOLDERS;
+        } else if (kind == JOYEER_UI_DIALOG_OPEN_FILES) {
+            opts |= FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST;
+        } else if (kind == JOYEER_UI_DIALOG_OPEN_FILE) {
+            opts |= FOS_FILEMUSTEXIST;
+        } else if (kind == JOYEER_UI_DIALOG_SAVE_FILE) {
+            opts |= FOS_OVERWRITEPROMPT;
+        }
+        dlg->lpVtbl->SetOptions(dlg, opts);
+    }
+
+    wchar_t* wtitle = win32_utf8_to_wide(title_utf8, title_len);
+    if (wtitle) {
+        dlg->lpVtbl->SetTitle(dlg, wtitle);
+        free(wtitle);
+    }
+
+    wchar_t* wname = win32_utf8_to_wide(default_name_utf8, default_name_len);
+    if (wname) {
+        dlg->lpVtbl->SetFileName(dlg, wname);
+        free(wname);
+    }
+
+    wchar_t* wpath = win32_utf8_to_wide(default_path_utf8, default_path_len);
+    if (wpath) {
+        IShellItem* folder_item = NULL;
+        if (SUCCEEDED(SHCreateItemFromParsingName(wpath, NULL, &JOYEER_IID_IShellItem, (void**)&folder_item)) && folder_item) {
+            dlg->lpVtbl->SetFolder(dlg, folder_item);
+            folder_item->lpVtbl->Release(folder_item);
+        }
+        free(wpath);
+    }
+
+    if (kind != JOYEER_UI_DIALOG_OPEN_FOLDER) {
+        win32_apply_dialog_filters(dlg, filters_utf8, filters_len);
+    }
+
+    HWND owner = win32_active_owner_hwnd();
+    hr = dlg->lpVtbl->Show(dlg, owner);
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        dlg->lpVtbl->Release(dlg);
+        if (should_uninit) CoUninitialize();
+        return 0;
+    }
+    if (FAILED(hr)) {
+        dlg->lpVtbl->Release(dlg);
+        if (should_uninit) CoUninitialize();
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    uint8_t* packed = NULL;
+    size_t packed_len = 0;
+    size_t packed_cap = 0;
+    bool ok = true;
+
+    if (kind == JOYEER_UI_DIALOG_OPEN_FILES && open_dlg) {
+        IShellItemArray* items = NULL;
+        if (SUCCEEDED(open_dlg->lpVtbl->GetResults(open_dlg, &items)) && items) {
+            DWORD count = 0;
+            items->lpVtbl->GetCount(items, &count);
+            for (DWORD i = 0; i < count && ok; ++i) {
+                IShellItem* item = NULL;
+                if (SUCCEEDED(items->lpVtbl->GetItemAt(items, i, &item)) && item) {
+                    PWSTR path = NULL;
+                    if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                        ok = win32_append_wide_as_utf8(&packed, &packed_len, &packed_cap, path, packed_len > 0);
+                        CoTaskMemFree(path);
+                    }
+                    item->lpVtbl->Release(item);
+                }
+            }
+            items->lpVtbl->Release(items);
+        }
+    } else {
+        IShellItem* item = NULL;
+        if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+            PWSTR path = NULL;
+            if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                ok = win32_append_wide_as_utf8(&packed, &packed_len, &packed_cap, path, false);
+                CoTaskMemFree(path);
+            }
+            item->lpVtbl->Release(item);
+        }
+    }
+
+    dlg->lpVtbl->Release(dlg);
+    if (should_uninit) CoUninitialize();
+
+    if (!ok) {
+        free(packed);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+    if (packed_len == 0) {
+        free(packed);
+        return 0;
+    }
+    if (packed_len > (size_t)INT32_MAX) {
+        free(packed);
+        return JOYEER_UI_ERR_PLATFORM;
+    }
+
+    int32_t total_len = (int32_t)packed_len;
+    if (out_utf8 && total_len <= out_cap) {
+        memcpy(out_utf8, packed, packed_len);
+        free(packed);
+        return total_len;
+    }
+
+    AcquireSRWLockExclusive(&g_table_lock);
+    free(g_win32_dialog_cache);
+    g_win32_dialog_cache = packed;
+    g_win32_dialog_cache_len = total_len;
+    ReleaseSRWLockExclusive(&g_table_lock);
+    return total_len;
+}
+
+int32_t joyeer_ui_dialog_read_result(uint8_t* out_utf8, int32_t out_cap) {
+    if (out_cap < 0 || (out_cap > 0 && !out_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    AcquireSRWLockExclusive(&g_table_lock);
+    int32_t len = g_win32_dialog_cache_len;
+    if (len > 0 && g_win32_dialog_cache && out_utf8 && len <= out_cap) {
+        memcpy(out_utf8, g_win32_dialog_cache, (size_t)len);
+        free(g_win32_dialog_cache);
+        g_win32_dialog_cache = NULL;
+        g_win32_dialog_cache_len = 0;
+    }
+    ReleaseSRWLockExclusive(&g_table_lock);
+    return len;
+}
+
+int32_t joyeer_ui_dialog_alert(
+    uint32_t level,
+    uint32_t buttons,
+    const uint8_t* title_utf8, int64_t title_len,
+    const uint8_t* message_utf8, int64_t message_len) {
+    if (level > JOYEER_UI_ALERT_ERROR || buttons > JOYEER_UI_ALERT_BUTTONS_YES_NO) {
+        return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    }
+    if (title_len < 0 || (title_len > 0 && !title_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+    if (message_len < 0 || (message_len > 0 && !message_utf8)) return JOYEER_UI_ERR_INVALID_ARGUMENT;
+
+    wchar_t* wtitle = win32_utf8_to_wide(title_utf8, title_len);
+    wchar_t* wmsg = win32_utf8_to_wide(message_utf8, message_len);
+
+    UINT mb_flags = MB_APPLMODAL;
+    if (level == JOYEER_UI_ALERT_WARNING) mb_flags |= MB_ICONWARNING;
+    else if (level == JOYEER_UI_ALERT_ERROR) mb_flags |= MB_ICONERROR;
+    else mb_flags |= MB_ICONINFORMATION;
+
+    if (buttons == JOYEER_UI_ALERT_BUTTONS_OK_CANCEL) mb_flags |= MB_OKCANCEL;
+    else if (buttons == JOYEER_UI_ALERT_BUTTONS_YES_NO) mb_flags |= MB_YESNO;
+    else mb_flags |= MB_OK;
+
+    HWND owner = win32_active_owner_hwnd();
+    int res = MessageBoxW(owner, wmsg ? wmsg : L"", wtitle ? wtitle : L"", mb_flags);
+    free(wtitle);
+    free(wmsg);
+
+    if (res == IDYES) return JOYEER_UI_ALERT_RESPONSE_YES;
+    if (res == IDNO) return JOYEER_UI_ALERT_RESPONSE_NO;
+    if (res == IDCANCEL) return JOYEER_UI_ALERT_RESPONSE_CANCEL;
+    if (res == IDOK) return JOYEER_UI_ALERT_RESPONSE_OK;
+    return JOYEER_UI_ERR_PLATFORM;
 }
 
 int32_t joyeer_ui_atlas_create(

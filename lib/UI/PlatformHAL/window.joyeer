@@ -67,6 +67,26 @@ private func nativeClipboardWrite(text: String): Int32
 @c_extern(symbol: "joyeer_ui_open_url")
 private func nativeOpenUrl(url: String): Int32
 
+@c_extern(symbol: "joyeer_ui_dialog_file", pointer: "outUtf8")
+private func nativeDialogFile(
+    kind: UInt32,
+    title: String,
+    defaultPath: String,
+    defaultName: String,
+    filters: String,
+    outUtf8: inout [UInt8],
+    outCap: Int32): Int32
+
+@c_extern(symbol: "joyeer_ui_dialog_read_result", pointer: "outUtf8")
+private func nativeDialogReadResult(outUtf8: inout [UInt8], outCap: Int32): Int32
+
+@c_extern(symbol: "joyeer_ui_dialog_alert")
+private func nativeDialogAlert(
+    level: UInt32,
+    buttons: UInt32,
+    title: String,
+    message: String): Int32
+
 @c_extern(symbol: "joyeer_string_clone_abi", pointer: "bytes")
 private func cloneUtf8String(output: initializing String, bytes: [UInt8], count: Int): Void
 
@@ -146,6 +166,98 @@ public func openUrl(url: String): Result<Void, HalError> {
     let status = nativeOpenUrl(url: url)
     if status != 0 { return .Err(halErrorFromStatus(status: status)) }
     return .Ok(())
+}
+
+public let dialogKindOpenFile: UInt32 = 0
+public let dialogKindOpenFiles: UInt32 = 1
+public let dialogKindOpenFolder: UInt32 = 2
+public let dialogKindSaveFile: UInt32 = 3
+
+public let alertLevelInfo: UInt32 = 0
+public let alertLevelWarning: UInt32 = 1
+public let alertLevelError: UInt32 = 2
+
+public let alertButtonsOk: UInt32 = 0
+public let alertButtonsOkCancel: UInt32 = 1
+public let alertButtonsYesNo: UInt32 = 2
+
+public let alertResponseOk: Int32 = 0
+public let alertResponseCancel: Int32 = 1
+public let alertResponseYes: Int32 = 2
+public let alertResponseNo: Int32 = 3
+
+public func splitNulSeparatedPaths(bytes: [UInt8], length: Int): [String] {
+    var out: [String] = []
+    let limit = if length <= bytes.count { length } else { bytes.count }
+    var start = 0
+    var i = 0
+    while i <= limit {
+        let isDelim = (i == limit) || (bytes[i] == 0)
+        if isDelim {
+            if i > start {
+                var slice: [UInt8] = []
+                var j = start
+                while j < i {
+                    &slice.append(element: bytes[j])
+                    j += 1
+                }
+                &out.append(element: utf8StringFromBytes(bytes: slice, count: slice.count))
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    return out
+}
+
+public func dialogPickPaths(
+    kind: UInt32,
+    title: String,
+    defaultPath: String,
+    defaultName: String,
+    filters: String): Result<[String], HalError> {
+    let initialCap: Int32 = 4096
+    var buf = zeroBuffer(length: initialCap as Int)
+    let needed = nativeDialogFile(
+        kind: kind,
+        title: title,
+        defaultPath: defaultPath,
+        defaultName: defaultName,
+        filters: filters,
+        outUtf8: &buf,
+        outCap: initialCap)
+    if needed < 0 {
+        return .Err(halErrorFromStatus(status: needed))
+    }
+    if needed == 0 {
+        return .Ok([])
+    }
+    if needed <= initialCap {
+        return .Ok(splitNulSeparatedPaths(bytes: buf, length: needed as Int))
+    }
+    var big = zeroBuffer(length: needed as Int)
+    let actual = nativeDialogReadResult(outUtf8: &big, outCap: needed)
+    if actual < 0 {
+        return .Err(halErrorFromStatus(status: actual))
+    }
+    let n = if actual <= needed { actual as Int } else { needed as Int }
+    return .Ok(splitNulSeparatedPaths(bytes: big, length: n))
+}
+
+public func dialogAlert(
+    level: UInt32,
+    buttons: UInt32,
+    title: String,
+    message: String): Result<Int32, HalError> {
+    let resp = nativeDialogAlert(
+        level: level,
+        buttons: buttons,
+        title: title,
+        message: message)
+    if resp < 0 {
+        return .Err(halErrorFromStatus(status: resp))
+    }
+    return .Ok(resp)
 }
 
 public let windowFlagResizable: UInt32 = 1
