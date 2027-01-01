@@ -123,7 +123,8 @@ func serializeResponsesInput(messages: borrowing [LlmMessage]): [JsonValue] {
 func buildResponsesRequestBody(
     cfg: borrowing LlmRequestConfig,
     messages: borrowing [LlmMessage],
-    includeTools: Bool): String {
+    includeTools: Bool,
+    toolsJson: JsonValue = .Null): String {
     let inputItems = serializeResponsesInput(messages: messages)
     var fields: [JsonField] = [
         JsonField(key: "model", value: .StringVal(cfg.model)),
@@ -133,7 +134,17 @@ func buildResponsesRequestBody(
         JsonField(key: "include", value: .ArrayVal([.StringVal("reasoning.encrypted_content")])),
     ]
     if includeTools && cfg.capabilities.supportsTools {
-        &fields.append(element: JsonField(key: "tools", value: buildResponsesMossTools()))
+        match toolsJson {
+            .ArrayVal(arr) => {
+                if arr.count > 0 {
+                    &fields.append(element: JsonField(key: "tools", value: toolsJson))
+                }
+            },
+            .Null => {
+                &fields.append(element: JsonField(key: "tools", value: buildResponsesMossTools()))
+            },
+            _ => {},
+        }
     }
     if cfg.capabilities.maxOutputTokens > 0 {
         &fields.append(element: JsonField(
@@ -424,11 +435,13 @@ func streamResponsesTurn(
     includeTools: Bool,
     sessionId: Int,
     messageId: Int,
-    stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
+    stream: borrowing StreamSender<AppAction>,
+    toolsJson: JsonValue = .Null): LlmTurnOutcome {
     let bodyJson = buildResponsesRequestBody(
         cfg: cfg,
         messages: messages,
-        includeTools: includeTools)
+        includeTools: includeTools,
+        toolsJson: toolsJson)
     let openRes = openHttpStream(
         method: "POST",
         useTls: cfg.endpoint.useTls,

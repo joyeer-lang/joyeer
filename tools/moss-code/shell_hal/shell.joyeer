@@ -1,0 +1,645 @@
+import Foundation
+import System
+
+// Thread-safe captured shell execution HAL for Moss Code's Agent Harness.
+// Uses posix_spawn + pipe + poll on macOS/Linux (safe alongside spawn tasks,
+// no userland fork) and CreateProcessW + CreatePipe on Windows.
+
+public struct ShellExecResult {
+    public let exitCode: Int
+    public let output: String
+    public let timedOut: Bool
+    public let truncated: Bool
+    public let durationMs: Int
+}
+
+private func zeroBytes(count: Int): [UInt8] {
+    var buf: [UInt8] = []
+    var i = 0
+    while i < count {
+        &buf.append(element: 0)
+        i += 1
+    }
+    return buf
+}
+
+private func readU32LE(bytes: borrowing [UInt8], offset: Int): Int {
+    return byteToInt(value: bytes[offset]) |
+        (byteToInt(value: bytes[offset + 1]) << 8) |
+        (byteToInt(value: bytes[offset + 2]) << 16) |
+        (byteToInt(value: bytes[offset + 3]) << 24)
+}
+
+private func readU16LE(bytes: borrowing [UInt8], offset: Int): Int {
+    return byteToInt(value: bytes[offset]) |
+        (byteToInt(value: bytes[offset + 1]) << 8)
+}
+
+private func writeU32LE(bytes: inout [UInt8], offset: Int, value: Int): Void {
+    &bytes[offset] = (value & 255) as UInt8
+    &bytes[offset + 1] = ((value >> 8) & 255) as UInt8
+    &bytes[offset + 2] = ((value >> 16) & 255) as UInt8
+    &bytes[offset + 3] = ((value >> 24) & 255) as UInt8
+}
+
+private func writeU16LE(bytes: inout [UInt8], offset: Int, value: Int): Void {
+    &bytes[offset] = (value & 255) as UInt8
+    &bytes[offset + 1] = ((value >> 8) & 255) as UInt8
+}
+
+private func writeU64LE(bytes: inout [UInt8], offset: Int, value: Int): Void {
+    var shift = 0
+    var i = 0
+    while i < 8 {
+        &bytes[offset + i] = ((value >> shift) & 255) as UInt8
+        shift += 8
+        i += 1
+    }
+}
+
+private func readU64LE(bytes: borrowing [UInt8], offset: Int): Int {
+    var val = 0
+    var i = 7
+    while i >= 0 {
+        val = (val << 8) | byteToInt(value: bytes[offset + i])
+        i -= 1
+    }
+    return val
+}
+
+private func nowMs(): Int {
+    return match monotonicMilliseconds() {
+        .Ok(ms) => ms,
+        .Err(_) => 0,
+    }
+}
+
+private func hasNulByte(text: borrowing String): Bool {
+    var i = 0
+    while i < text.count {
+        if text[i] == 0 { return true }
+        i += 1
+    }
+    return false
+}
+
+// =========================================================================
+// POSIX (macOS & Linux) implementation over posix_spawn + pipe + poll
+// =========================================================================
+
+@platform(posix)
+@c_extern(symbol: "joyeer_intrinsic_address_of", pointer: "bytes")
+private func posixAddressOf(bytes: inout [UInt8]): Int
+
+@platform(posix)
+@c_extern(symbol: "joyeer_intrinsic_store_u64")
+private func posixStore64(address: Int, value: UInt64): Void
+
+@platform(posix)
+@c_extern(symbol: "joyeer_intrinsic_load_u64")
+private func posixLoad64(address: Int): UInt64
+
+@platform(posix)
+@c_extern(symbol: "joyeer_intrinsic_load_u32")
+private func posixLoad32(address: Int): UInt32
+
+@platform(linux)
+@c_extern(symbol: "joyeer_intrinsic_static_slot")
+private func linuxStaticSlot(index: Int): Int
+
+@platform(darwin)
+@c_extern(symbol: "_NSGetEnviron")
+private func darwinEnvironLocation(): Int
+
+@platform(darwin)
+@c_extern(symbol: "__error")
+private func darwinErrnoLocation(): Int
+
+@platform(darwin)
+private func posixEnvBlock(): Int {
+    return posixLoad64(address: darwinEnvironLocation()) as Int
+}
+
+@platform(linux)
+private func posixEnvBlock(): Int {
+    return posixLoad64(address: linuxStaticSlot(index: 16)) as Int
+}
+
+@platform(darwin)
+private func posixErrno(): Int {
+    return posixLoad32(address: darwinErrnoLocation()) as Int
+}
+
+@platform(linux)
+@c_extern(symbol: "__errno_location")
+private func linuxErrnoLocation(): Int
+
+@platform(linux)
+private func posixErrno(): Int {
+    return posixLoad32(address: linuxErrnoLocation()) as Int
+}
+
+@platform(posix)
+@c_extern(symbol: "pipe", pointer: "fds")
+private func posixPipe(fds: inout [UInt8]): Int32
+
+@platform(posix)
+@c_extern(symbol: "poll", pointer: "fds")
+private func posixPoll(fds: inout [UInt8], nfds: UInt32, timeoutMs: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "read", pointer: "buffer")
+private func posixRead(fd: Int32, buffer: inout [UInt8], count: Int): Int
+
+@platform(posix)
+@c_extern(symbol: "close")
+private func posixClose(fd: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "kill")
+private func posixKill(pid: Int32, sig: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "waitpid", pointer: "status")
+private func posixWaitPid(pid: Int32, status: inout [UInt8], options: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn_file_actions_init", pointer: "actions")
+private func posixActionsInit(actions: inout [UInt8]): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn_file_actions_destroy", pointer: "actions")
+private func posixActionsDestroy(actions: inout [UInt8]): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn_file_actions_adddup2", pointer: "actions")
+private func posixActionsAddDup2(actions: inout [UInt8], fd: Int32, newFd: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn_file_actions_addclose", pointer: "actions")
+private func posixActionsAddClose(actions: inout [UInt8], fd: Int32): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn_file_actions_addopen", pointer: "actions", pointer: "path")
+private func posixActionsAddOpen(actions: inout [UInt8], fd: Int32, path: [UInt8], oflag: Int32, mode: UInt32): Int32
+
+@platform(macos)
+@c_extern(symbol: "posix_spawn_file_actions_addchdir_np", pointer: "actions", pointer: "path")
+private func macosActionsAddChdir(actions: inout [UInt8], path: [UInt8]): Int32
+
+@platform(posix)
+@c_extern(symbol: "posix_spawn", pointer: "pid", pointer: "path", pointer: "actions")
+private func posixSpawn(pid: inout [UInt8], path: [UInt8], actions: [UInt8], attributes: Int, argv: Int, envp: Int): Int32
+
+@platform(posix)
+private func cStringBytes(text: borrowing String): [UInt8] {
+    var out: [UInt8] = []
+    var i = 0
+    while i < text.count {
+        &out.append(element: text[i])
+        i += 1
+    }
+    &out.append(element: 0)
+    return out
+}
+
+@platform(posix)
+private func appendCStr(block: inout [UInt8], text: borrowing String): Int {
+    let start = block.count
+    var i = 0
+    while i < text.count {
+        &block.append(element: text[i])
+        i += 1
+    }
+    &block.append(element: 0)
+    return start
+}
+
+@platform(linux)
+private func shellQuoteSingle(text: borrowing String): String {
+    var out = "'"
+    var i = 0
+    while i < text.count {
+        let b = text[i]
+        if b == 39 {
+            out = out + "'\\''"
+        } else {
+            out = out + byteToString(value: b)
+        }
+        i += 1
+    }
+    return out + "'"
+}
+
+@platform(macos)
+private func addWorkingDirAction(actions: inout [UInt8], workingDirectory: borrowing String): Int {
+    return macosActionsAddChdir(actions: &actions, path: cStringBytes(text: workingDirectory)) as Int
+}
+
+@platform(linux)
+private func addWorkingDirAction(actions: inout [UInt8], workingDirectory: borrowing String): Int {
+    return 0
+}
+
+@platform(macos)
+private func effectiveShellCommand(command: borrowing String, workingDirectory: borrowing String): String {
+    return command
+}
+
+@platform(linux)
+private func effectiveShellCommand(command: borrowing String, workingDirectory: borrowing String): String {
+    return "cd " + shellQuoteSingle(text: workingDirectory) + " && " + command
+}
+
+@platform(macos, linux)
+public func runShellCommand(
+    command: String,
+    workingDirectory: String,
+    timeoutMs: Int,
+    maxOutputBytes: Int): Result<ShellExecResult, String> {
+    if command.count == 0 {
+        return .Err("Command must not be empty.")
+    }
+    if hasNulByte(text: command) || hasNulByte(text: workingDirectory) {
+        return .Err("Command and working directory must not contain NUL bytes.")
+    }
+    let workDir = if workingDirectory.count > 0 {
+        workingDirectory
+    } else {
+        match currentDirectory() {
+            .Ok(d) => d,
+            .Err(_) => ".",
+        }
+    }
+    let effectiveTimeout = if timeoutMs <= 0 { 30000 } else if timeoutMs > 120000 { 120000 } else { timeoutMs }
+    let effectiveMaxBytes = if maxOutputBytes <= 0 { 24000 } else { maxOutputBytes }
+
+    var pipeFds = zeroBytes(count: 8)
+    if posixPipe(fds: &pipeFds) != 0 {
+        return .Err("Failed to create pipe for command output (errno \(posixErrno())).")
+    }
+    let readFd = readU32LE(bytes: pipeFds, offset: 0) as Int32
+    let writeFd = readU32LE(bytes: pipeFds, offset: 4) as Int32
+
+    var actions = zeroBytes(count: 256)
+    let initRc = posixActionsInit(actions: &actions) as Int
+    if initRc != 0 {
+        let _c1 = posixClose(fd: readFd)
+        let _c2 = posixClose(fd: writeFd)
+        return .Err("posix_spawn_file_actions_init failed (code \(initRc)).")
+    }
+
+    let devNull = cStringBytes(text: "/dev/null")
+    let _rOpen = posixActionsAddOpen(actions: &actions, fd: 0, path: devNull, oflag: 0, mode: 0)
+    let _rDup1 = posixActionsAddDup2(actions: &actions, fd: writeFd, newFd: 1)
+    let _rDup2 = posixActionsAddDup2(actions: &actions, fd: writeFd, newFd: 2)
+    let _rCls1 = posixActionsAddClose(actions: &actions, fd: readFd)
+    let _rCls2 = posixActionsAddClose(actions: &actions, fd: writeFd)
+    let chdirRc = addWorkingDirAction(actions: &actions, workingDirectory: workDir)
+    if chdirRc != 0 {
+        let _d = posixActionsDestroy(actions: &actions)
+        let _c1 = posixClose(fd: readFd)
+        let _c2 = posixClose(fd: writeFd)
+        return .Err("Failed to set working directory '\(workDir)' (errno \(chdirRc)).")
+    }
+
+    let shellPath = "/bin/sh"
+    let fullCmd = effectiveShellCommand(command: command, workingDirectory: workDir)
+    var argBlock: [UInt8] = []
+    let off0 = appendCStr(block: &argBlock, text: shellPath)
+    let off1 = appendCStr(block: &argBlock, text: "-c")
+    let off2 = appendCStr(block: &argBlock, text: fullCmd)
+    let baseAddr = posixAddressOf(bytes: &argBlock)
+
+    var argvTable = zeroBytes(count: 32)
+    let argvAddr = posixAddressOf(bytes: &argvTable)
+    posixStore64(address: argvAddr, value: (baseAddr + off0) as UInt64)
+    posixStore64(address: argvAddr + 8, value: (baseAddr + off1) as UInt64)
+    posixStore64(address: argvAddr + 16, value: (baseAddr + off2) as UInt64)
+    posixStore64(address: argvAddr + 24, value: 0)
+
+    let startedAt = nowMs()
+    let deadline = startedAt + effectiveTimeout
+
+    var pidBuf = zeroBytes(count: 4)
+    let shBytes = cStringBytes(text: shellPath)
+    let spawnRc = posixSpawn(
+        pid: &pidBuf,
+        path: shBytes,
+        actions: actions,
+        attributes: 0,
+        argv: argvAddr,
+        envp: posixEnvBlock()) as Int
+    let _d = posixActionsDestroy(actions: &actions)
+    let _cw = posixClose(fd: writeFd)
+
+    if spawnRc != 0 {
+        let _cr = posixClose(fd: readFd)
+        return .Err("Failed to spawn /bin/sh (errno \(spawnRc)).")
+    }
+
+    let childPid = readU32LE(bytes: pidBuf, offset: 0) as Int32
+    var captured: [UInt8] = []
+    var chunk = zeroBytes(count: 4096)
+    var pollFds = zeroBytes(count: 8)
+    var truncated = false
+    var timedOut = false
+    var doneReading = false
+    var totalReadBytes = 0
+    let hardDrainLimit = effectiveMaxBytes + 262144
+
+    while !doneReading {
+        let curMs = nowMs()
+        if curMs >= deadline {
+            timedOut = true
+            let _k = posixKill(pid: childPid, sig: 9)
+            break
+        }
+        var waitSlice = deadline - curMs
+        if waitSlice > 50 { waitSlice = 50 }
+        if waitSlice < 1 { waitSlice = 1 }
+
+        writeU32LE(bytes: &pollFds, offset: 0, value: readFd as Int)
+        writeU16LE(bytes: &pollFds, offset: 4, value: 1) // POLLIN
+        writeU16LE(bytes: &pollFds, offset: 6, value: 0)
+
+        let pr = posixPoll(fds: &pollFds, nfds: 1, timeoutMs: waitSlice as Int32) as Int
+        if pr < 0 {
+            if posixErrno() == 4 { continue } // EINTR
+            break
+        }
+        if pr == 0 {
+            continue
+        }
+        let revents = readU16LE(bytes: pollFds, offset: 6)
+        if (revents & 1) != 0 || (revents & 16) != 0 || (revents & 8) != 0 {
+            let got = posixRead(fd: readFd, buffer: &chunk, count: 4096)
+            if got < 0 {
+                if posixErrno() == 4 { continue }
+                doneReading = true
+            } else if got == 0 {
+                doneReading = true
+            } else {
+                totalReadBytes += got
+                var ci = 0
+                while ci < got {
+                    if captured.count < effectiveMaxBytes {
+                        &captured.append(element: chunk[ci])
+                    } else {
+                        truncated = true
+                    }
+                    ci += 1
+                }
+                if totalReadBytes >= hardDrainLimit {
+                    truncated = true
+                    let _k2 = posixKill(pid: childPid, sig: 9)
+                    doneReading = true
+                }
+            }
+        }
+    }
+
+    let _cr = posixClose(fd: readFd)
+
+    var statusBuf = zeroBytes(count: 4)
+    var reaped = false
+    var reapAttempts = 0
+    while !reaped && reapAttempts < 200 {
+        reapAttempts += 1
+        let w = posixWaitPid(pid: childPid, status: &statusBuf, options: 0) as Int
+        if w < 0 {
+            if posixErrno() == 4 { continue }
+            break
+        }
+        reaped = true
+    }
+
+    let elapsed = nowMs() - startedAt
+    let rawStatus = readU32LE(bytes: statusBuf, offset: 0)
+    let sig = rawStatus & 127
+    let exitCode = if timedOut {
+        124
+    } else if sig != 0 {
+        128 + sig
+    } else {
+        (rawStatus >> 8) & 255
+    }
+
+    return .Ok(ShellExecResult(
+        exitCode: exitCode,
+        output: byteString(bytes: captured),
+        timedOut: timedOut,
+        truncated: truncated,
+        durationMs: if elapsed > 0 { elapsed } else { 0 }))
+}
+
+// =========================================================================
+// Windows implementation over CreatePipe + CreateProcessW + PeekNamedPipe
+// =========================================================================
+
+@platform(windows)
+@c_extern(symbol: "CreatePipe", pointer: "readPipe", pointer: "writePipe", pointer: "secAttr")
+private func winCreatePipe(readPipe: inout [UInt8], writePipe: inout [UInt8], secAttr: [UInt8], size: UInt32): Int32
+
+@platform(windows)
+@c_extern(symbol: "SetHandleInformation")
+private func winSetHandleInfo(handle: Int, mask: UInt32, flags: UInt32): Int32
+
+@platform(windows)
+@c_extern(symbol: "CreateProcessW", pointer: "cmd", pointer: "dir", pointer: "startup", pointer: "procInfo")
+private func winCreateProcessW(
+    app: Int,
+    cmd: inout [UInt8],
+    procSec: Int,
+    threadSec: Int,
+    inheritHandles: Int32,
+    flags: UInt32,
+    env: Int,
+    dir: [UInt8],
+    startup: [UInt8],
+    procInfo: inout [UInt8]): Int32
+
+@platform(windows)
+@c_extern(symbol: "PeekNamedPipe", pointer: "avail")
+private func winPeekNamedPipe(handle: Int, buf: Int, bufSize: UInt32, bytesRead: Int, avail: inout [UInt8], left: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "ReadFile", pointer: "buf", pointer: "bytesRead")
+private func winReadFile(handle: Int, buf: inout [UInt8], count: UInt32, bytesRead: inout [UInt8], overlapped: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "WaitForSingleObject")
+private func winWaitForSingleObject(handle: Int, ms: UInt32): UInt32
+
+@platform(windows)
+@c_extern(symbol: "GetExitCodeProcess", pointer: "code")
+private func winGetExitCode(handle: Int, code: inout [UInt8]): Int32
+
+@platform(windows)
+@c_extern(symbol: "TerminateProcess")
+private func winTerminateProcess(handle: Int, code: UInt32): Int32
+
+@platform(windows)
+@c_extern(symbol: "CloseHandle")
+private func winCloseHandle(handle: Int): Int32
+
+@platform(windows)
+@c_extern(symbol: "GetLastError")
+private func winGetLastError(): UInt32
+
+@platform(windows)
+public func runShellCommand(
+    command: String,
+    workingDirectory: String,
+    timeoutMs: Int,
+    maxOutputBytes: Int): Result<ShellExecResult, String> {
+    if command.count == 0 {
+        return .Err("Command must not be empty.")
+    }
+    if hasNulByte(text: command) || hasNulByte(text: workingDirectory) {
+        return .Err("Command and working directory must not contain NUL bytes.")
+    }
+    let workDir = if workingDirectory.count > 0 {
+        workingDirectory
+    } else {
+        match currentDirectory() {
+            .Ok(d) => d,
+            .Err(_) => ".",
+        }
+    }
+    let effectiveTimeout = if timeoutMs <= 0 { 30000 } else if timeoutMs > 120000 { 120000 } else { timeoutMs }
+    let effectiveMaxBytes = if maxOutputBytes <= 0 { 24000 } else { maxOutputBytes }
+
+    // SECURITY_ATTRIBUTES: nLength=24, lpSecurityDescriptor=0, bInheritHandle=1
+    var secAttr = zeroBytes(count: 24)
+    writeU32LE(bytes: &secAttr, offset: 0, value: 24)
+    writeU32LE(bytes: &secAttr, offset: 16, value: 1)
+
+    var readPipeBuf = zeroBytes(count: 8)
+    var writePipeBuf = zeroBytes(count: 8)
+    if winCreatePipe(readPipe: &readPipeBuf, writePipe: &writePipeBuf, secAttr: secAttr, size: 0) == 0 {
+        return .Err("CreatePipe failed (error \(winGetLastError())).")
+    }
+    let readHandle = readU64LE(bytes: readPipeBuf, offset: 0)
+    let writeHandle = readU64LE(bytes: writePipeBuf, offset: 0)
+    let _ni = winSetHandleInfo(handle: readHandle, mask: 1, flags: 0)
+
+    // STARTUPINFOW: cb=104, dwFlags=STARTF_USESTDHANDLES (0x100), hStdOutput/hStdError=writeHandle
+    var startup = zeroBytes(count: 104)
+    writeU32LE(bytes: &startup, offset: 0, value: 104)
+    writeU32LE(bytes: &startup, offset: 60, value: 256)
+    writeU64LE(bytes: &startup, offset: 88, value: writeHandle)
+    writeU64LE(bytes: &startup, offset: 96, value: writeHandle)
+
+    var cmdLine = utf8ToUtf16LeZ(text: "cmd.exe /d /s /c \"" + command + "\"")
+    let dirWide = utf8ToUtf16LeZ(text: workDir)
+    var procInfo = zeroBytes(count: 24)
+
+    let startedAt = nowMs()
+    let deadline = startedAt + effectiveTimeout
+
+    let okCreate = winCreateProcessW(
+        app: 0,
+        cmd: &cmdLine,
+        procSec: 0,
+        threadSec: 0,
+        inheritHandles: 1,
+        flags: 0x08000000, // CREATE_NO_WINDOW
+        env: 0,
+        dir: dirWide,
+        startup: startup,
+        procInfo: &procInfo)
+    let _cw = winCloseHandle(handle: writeHandle)
+
+    if okCreate == 0 {
+        let err = winGetLastError()
+        let _cr = winCloseHandle(handle: readHandle)
+        return .Err("CreateProcessW failed (error \(err)).")
+    }
+
+    let procHandle = readU64LE(bytes: procInfo, offset: 0)
+    let threadHandle = readU64LE(bytes: procInfo, offset: 8)
+
+    var captured: [UInt8] = []
+    var chunk = zeroBytes(count: 4096)
+    var availBuf = zeroBytes(count: 4)
+    var readBuf = zeroBytes(count: 4)
+    var truncated = false
+    var timedOut = false
+    var finished = false
+    var totalReadBytes = 0
+    let hardDrainLimit = effectiveMaxBytes + 262144
+
+    while !finished {
+        let curMs = nowMs()
+        if curMs >= deadline {
+            timedOut = true
+            let _tk = winTerminateProcess(handle: procHandle, code: 124)
+            break
+        }
+        let peekOk = winPeekNamedPipe(handle: readHandle, buf: 0, bufSize: 0, bytesRead: 0, avail: &availBuf, left: 0)
+        let avail = if peekOk != 0 { readU32LE(bytes: availBuf, offset: 0) } else { 0 }
+        if avail > 0 {
+            let toRead = if avail > 4096 { 4096 } else { avail }
+            let rOk = winReadFile(handle: readHandle, buf: &chunk, count: toRead as UInt32, bytesRead: &readBuf, overlapped: 0)
+            if rOk == 0 {
+                finished = true
+            } else {
+                let got = readU32LE(bytes: readBuf, offset: 0)
+                if got == 0 {
+                    finished = true
+                } else {
+                    totalReadBytes += got
+                    var ci = 0
+                    while ci < got {
+                        if captured.count < effectiveMaxBytes {
+                            &captured.append(element: chunk[ci])
+                        } else {
+                            truncated = true
+                        }
+                        ci += 1
+                    }
+                    if totalReadBytes >= hardDrainLimit {
+                        truncated = true
+                        let _tk2 = winTerminateProcess(handle: procHandle, code: 124)
+                        finished = true
+                    }
+                }
+            }
+        } else {
+            let waitRes = winWaitForSingleObject(handle: procHandle, ms: 25)
+            if waitRes == 0 {
+                // Drain any final bytes still buffered in the pipe.
+                let p2 = winPeekNamedPipe(handle: readHandle, buf: 0, bufSize: 0, bytesRead: 0, avail: &availBuf, left: 0)
+                if p2 == 0 || readU32LE(bytes: availBuf, offset: 0) == 0 {
+                    finished = true
+                }
+            }
+        }
+    }
+
+    let _wf = winWaitForSingleObject(handle: procHandle, ms: 1000)
+    var codeBuf = zeroBytes(count: 4)
+    let _gc = winGetExitCode(handle: procHandle, code: &codeBuf)
+    let exitCode = if timedOut { 124 } else { readU32LE(bytes: codeBuf, offset: 0) }
+    let _c1 = winCloseHandle(handle: readHandle)
+    let _c2 = winCloseHandle(handle: threadHandle)
+    let _c3 = winCloseHandle(handle: procHandle)
+
+    let elapsed = nowMs() - startedAt
+    return .Ok(ShellExecResult(
+        exitCode: exitCode,
+        output: byteString(bytes: captured),
+        timedOut: timedOut,
+        truncated: truncated,
+        durationMs: if elapsed > 0 { elapsed } else { 0 }))
+}
+
+@platform(ios)
+public func runShellCommand(
+    command: String,
+    workingDirectory: String,
+    timeoutMs: Int,
+    maxOutputBytes: Int): Result<ShellExecResult, String> {
+    return .Err("Shell command execution is unavailable on iOS.")
+}

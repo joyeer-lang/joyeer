@@ -148,6 +148,15 @@ func iconForTask(name: borrowing String, kind: TaskKind): LucideIcon {
         if name == "MCP" { return .Radio }
         return .Terminal
     }
+    if name == "read_file" { return .FileCode }
+    if name == "edit_file" || name == "create_file" { return .Code }
+    if name == "delete_file" { return .Trash2 }
+    if name == "list_dir" || name == "glob" { return .Folder }
+    if name == "grep" { return .Search }
+    if name == "run_command" { return .Terminal }
+    if name == "todo_write" || name == "todo_read" { return .ListTodo }
+    if name == "web_fetch" { return .Radio }
+    if hasPrefix(text: name, prefix: "mcp_") { return .Radio }
     if name == "moss_list_entries" { return .Folder }
     if name == "moss_inspect_class" { return .FileCode }
     if name == "moss_methods" { return .ListTodo }
@@ -166,6 +175,10 @@ func formatTaskTitle(
     var target = ""
     var symbol = ""
     var proposed = ""
+    var pathArg = ""
+    var patternArg = ""
+    var commandArg = ""
+    var urlArg = ""
     if rawArgs.count > 0 {
         match parseJson(input: rawArgs) {
             .Ok(obj) => {
@@ -177,9 +190,59 @@ func formatTaskTitle(
                 target = jsonStringOrDefault(obj: obj, key: "target", fallback: "")
                 symbol = jsonStringOrDefault(obj: obj, key: "symbol", fallback: "")
                 proposed = jsonStringOrDefault(obj: obj, key: "proposed_name", fallback: "")
+                pathArg = jsonStringOrDefault(obj: obj, key: "path", fallback: "")
+                patternArg = jsonStringOrDefault(obj: obj, key: "pattern", fallback: "")
+                commandArg = jsonStringOrDefault(obj: obj, key: "command", fallback: "")
+                urlArg = jsonStringOrDefault(obj: obj, key: "url", fallback: "")
             },
             .Err(_) => {},
         }
+    }
+
+    if name == "read_file" {
+        if pathArg.count > 0 { return "Read " + shortFileLeaf(path: pathArg) }
+        return "Read file"
+    }
+    if name == "edit_file" {
+        if pathArg.count > 0 { return "Edit " + shortFileLeaf(path: pathArg) }
+        return "Edit file"
+    }
+    if name == "create_file" {
+        if pathArg.count > 0 { return "Create " + shortFileLeaf(path: pathArg) }
+        return "Create file"
+    }
+    if name == "delete_file" {
+        if pathArg.count > 0 { return "Delete " + shortFileLeaf(path: pathArg) }
+        return "Delete file"
+    }
+    if name == "list_dir" {
+        if pathArg.count > 0 && pathArg != "." { return "List " + shortFileLeaf(path: pathArg) }
+        return "List workspace"
+    }
+    if name == "glob" {
+        if patternArg.count > 0 { return "Find " + truncateSingleLineTitle(text: patternArg, maxBytes: 36) }
+        return "Find files"
+    }
+    if name == "grep" {
+        if patternArg.count > 0 { return "Search \"" + truncateSingleLineTitle(text: patternArg, maxBytes: 32) + "\"" }
+        return "Search workspace"
+    }
+    if name == "run_command" {
+        if commandArg.count > 0 { return "Run " + truncateSingleLineTitle(text: commandArg, maxBytes: 42) }
+        return "Run shell command"
+    }
+    if name == "todo_write" {
+        return "Update task plan"
+    }
+    if name == "todo_read" {
+        return "Read task plan"
+    }
+    if name == "web_fetch" {
+        if urlArg.count > 0 { return "Fetch " + truncateSingleLineTitle(text: urlArg, maxBytes: 40) }
+        return "Fetch URL"
+    }
+    if hasPrefix(text: name, prefix: "mcp_") {
+        return "MCP · " + substring(text: name, start: 4, end: name.count)
     }
 
     if name == "moss_list_entries" {
@@ -244,6 +307,14 @@ func formatTaskSubtitle(
                 let method = jsonStringOrDefault(obj: obj, key: "method", fallback: "")
                 let filter = jsonStringOrDefault(obj: obj, key: "filter", fallback: "")
                 let reason = jsonStringOrDefault(obj: obj, key: "reason", fallback: "")
+                let pathArg = jsonStringOrDefault(obj: obj, key: "path", fallback: "")
+                let globArg = jsonStringOrDefault(obj: obj, key: "glob", fallback: "")
+                if name == "read_file" || name == "edit_file" || name == "create_file" || name == "delete_file" {
+                    return truncateText(text: pathArg, maxBytes: 56)
+                }
+                if name == "grep" && globArg.count > 0 {
+                    return "in " + globArg
+                }
                 if name == "moss_disasm" || name == "moss_cfg" {
                     if entry.count > 0 && method.count > 0 {
                         return shortFileLeaf(path: entry)

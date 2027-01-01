@@ -247,7 +247,8 @@ func serializeChatCompletionsMessages(messages: borrowing [LlmMessage]): [JsonVa
 func buildChatCompletionsRequestBody(
     cfg: borrowing LlmRequestConfig,
     messages: borrowing [LlmMessage],
-    includeTools: Bool): String {
+    includeTools: Bool,
+    toolsJson: JsonValue = .Null): String {
     let wireMsgs = serializeChatCompletionsMessages(messages: messages)
     var bodyFields: [JsonField] = [
         JsonField(key: "model", value: .StringVal(cfg.model)),
@@ -255,7 +256,17 @@ func buildChatCompletionsRequestBody(
         JsonField(key: "messages", value: .ArrayVal(wireMsgs)),
     ]
     if includeTools && cfg.capabilities.supportsTools {
-        &bodyFields.append(element: JsonField(key: "tools", value: buildOpenAiMossTools()))
+        match toolsJson {
+            .ArrayVal(arr) => {
+                if arr.count > 0 {
+                    &bodyFields.append(element: JsonField(key: "tools", value: toolsJson))
+                }
+            },
+            .Null => {
+                &bodyFields.append(element: JsonField(key: "tools", value: buildOpenAiMossTools()))
+            },
+            _ => {},
+        }
     }
     if cfg.capabilities.supportsReasoningEffort && cfg.capabilities.defaultReasoningEffort.count > 0 {
         &bodyFields.append(element: JsonField(
@@ -408,11 +419,13 @@ func streamChatCompletionsTurn(
     includeTools: Bool,
     sessionId: Int,
     messageId: Int,
-    stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
+    stream: borrowing StreamSender<AppAction>,
+    toolsJson: JsonValue = .Null): LlmTurnOutcome {
     let bodyJson = buildChatCompletionsRequestBody(
         cfg: cfg,
         messages: messages,
-        includeTools: includeTools)
+        includeTools: includeTools,
+        toolsJson: toolsJson)
     let openRes = openHttpStream(
         method: "POST",
         useTls: cfg.endpoint.useTls,

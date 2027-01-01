@@ -12,7 +12,34 @@ func makePersistedConfig(state: borrowing AppState): PersistedConfig {
         mcpPort: state.mcp.port,
         mcpReadOnly: state.mcp.readOnly,
         lastTargetPath: state.workspace.targetPath,
-        sessionGroups: state.sessionGroups)
+        sessionGroups: state.sessionGroups,
+        harnessMode: state.harnessMode,
+        harnessMaxRounds: state.harnessMaxRounds,
+        externalMcpServers: state.externalMcpServers)
+}
+
+func maxExternalMcpId(servers: borrowing [ExternalMcpServerConfig]): Int {
+    var maxId = 0
+    var i = 0
+    while i < servers.count {
+        if servers[i].id > maxId { maxId = servers[i].id }
+        i += 1
+    }
+    return maxId
+}
+
+func activeSessionWorkspaceRoot(state: borrowing AppState): String {
+    let gid = activeGroupId(state: state)
+    if gid > 0 {
+        let gIdx = findSessionGroupIndex(groups: state.sessionGroups, id: gid)
+        if gIdx >= 0 && state.sessionGroups[gIdx].folderPath.count > 0 {
+            return resolveEffectiveWorkspaceRoot(configuredRoot: state.sessionGroups[gIdx].folderPath)
+        }
+    }
+    if state.workspace.targetPath.count > 0 {
+        return resolveEffectiveWorkspaceRoot(configuredRoot: state.workspace.targetPath)
+    }
+    return resolveEffectiveWorkspaceRoot(configuredRoot: "")
 }
 
 func persistConfigIfAutoEnabled(state: borrowing AppState): Void {
@@ -215,6 +242,12 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         nextProviderId: maxProviderId(providers: cfg.providers) + 1,
         autoDiscoverProviders: true,
         attachActiveContext: false,
+        harnessMode: cfg.harnessMode,
+        harnessMaxRounds: cfg.harnessMaxRounds,
+        externalMcpServers: cfg.externalMcpServers,
+        nextExternalMcpId: maxExternalMcpId(servers: cfg.externalMcpServers) + 1,
+        extMcpNameInput: "",
+        extMcpUrlInput: "",
         mcp: McpServerConfig(
             port: cfg.mcpPort,
             running: false,
@@ -243,6 +276,7 @@ func initialAppState(overrideTarget: borrowing String): AppState {
         composerAttachMenuOpen: false,
         composerFolderMenuOpen: false,
         composerFolderSearch: "",
+        composerModeMenuOpen: false,
         backgroundTasksExpanded: false,
         nextMessageId: 10,
         nextSessionId: 1,
@@ -479,6 +513,72 @@ func update(
         .ToggleAttachContext => {
             &state.attachActiveContext = !state.attachActiveContext
             &state.composerAttachMenuOpen = false
+        },
+        .SetHarnessMode(mode) => {
+            &state.harnessMode = mode
+            &state.composerModeMenuOpen = false
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .SetHarnessMaxRounds(rounds) => {
+            let clamped = if rounds < 4 { 4 } else if rounds > 64 { 64 } else { rounds }
+            &state.harnessMaxRounds = clamped
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .ExtMcpNameChanged(v) => {
+            &state.extMcpNameInput = v
+        },
+        .ExtMcpUrlChanged(v) => {
+            &state.extMcpUrlInput = v
+        },
+        .AddExternalMcpServer => {
+            let newId = state.nextExternalMcpId
+            &state.nextExternalMcpId += 1
+            let rawName = trimAsciiSpaces(text: state.extMcpNameInput)
+            let rawUrl = trimAsciiSpaces(text: state.extMcpUrlInput)
+            let name = if rawName.count > 0 { rawName } else { "local-mcp-\(newId)" }
+            let url = if rawUrl.count > 0 { rawUrl } else { "http://127.0.0.1:\(state.mcp.port)/mcp" }
+            &state.externalMcpServers.append(element: ExternalMcpServerConfig(
+                id: newId,
+                name: name,
+                url: url,
+                enabled: true,
+                authHeader: ""))
+            &state.extMcpNameInput = ""
+            &state.extMcpUrlInput = ""
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .RemoveExternalMcpServer(targetId) => {
+            var next: [ExternalMcpServerConfig] = []
+            var i = 0
+            while i < state.externalMcpServers.count {
+                if state.externalMcpServers[i].id != targetId {
+                    &next.append(element: state.externalMcpServers[i])
+                }
+                i += 1
+            }
+            &state.externalMcpServers = next
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .ToggleExternalMcpServer(targetId) => {
+            var i = 0
+            while i < state.externalMcpServers.count {
+                if state.externalMcpServers[i].id == targetId {
+                    let cur = state.externalMcpServers[i].enabled
+                    &state.externalMcpServers[i].enabled = !cur
+                }
+                i += 1
+            }
+            persistConfigIfAutoEnabled(state: state)
+        },
+        .ToggleComposerModeMenu => {
+            &state.composerModelMenuOpen = false
+            &state.composerAttachMenuOpen = false
+            &state.composerFolderMenuOpen = false
+            &state.composerFolderSearch = ""
+            &state.composerModeMenuOpen = !state.composerModeMenuOpen
+        },
+        .CloseComposerModeMenu => {
+            &state.composerModeMenuOpen = false
         },
         .EditProviderNameChanged(val) => {
             let idx = findProviderIndex(providers: state.providers, id: state.expandedProviderId)
@@ -1210,25 +1310,41 @@ func update(
             &state.composerAttachMenuOpen = false
             &state.composerFolderMenuOpen = false
             &state.composerFolderSearch = ""
+            &state.composerModeMenuOpen = false
             var sIdx = activeSessionIndex(state: state)
 
-            // Handle Claude Code-style slash commands locally.
+            // Handle Claude Code / Copilot-style slash commands locally.
             if rawPrompt == "/models" || rawPrompt == "/model" {
                 return commandEmit(action: .OpenSettingsTab(.ModelProviders))
             }
             if rawPrompt == "/clear" {
                 if sIdx >= 0 && sIdx < state.sessions.count {
                     &state.sessions[sIdx].messages = []
+                    &state.sessions[sIdx].todos = []
                     &state.sessions[sIdx].tokenCount = 0
                     &state.sessions[sIdx].title = if state.sessions[sIdx].groupId > 0 { "New Session" } else { "New Chat" }
+                }
+                return commandNone()
+            }
+            if hasPrefix(text: rawPrompt, prefix: "/mode ") {
+                let arg = trimAsciiSpaces(text: substring(text: rawPrompt, start: 6, end: rawPrompt.count))
+                let nextMode = harnessModeFromConfigString(text: arg)
+                &state.harnessMode = nextMode
+                persistConfigIfAutoEnabled(state: state)
+                if sIdx >= 0 && sIdx < state.sessions.count {
+                    let msgId = state.nextMessageId
+                    &state.nextMessageId += 1
+                    &state.sessions[sIdx].messages.append(element: newCommandMessage(
+                        id: msgId,
+                        content: "Harness execution mode switched to **" + harnessModeDisplayName(mode: nextMode) + "**: " + harnessModeShortDescription(mode: nextMode)))
                 }
                 return commandNone()
             }
 
             // Lazy session creation: materialize the session only when the user actually sends a message.
             if sIdx < 0 || sIdx >= state.sessions.count {
-                let initTitle = if rawPrompt == "/help" {
-                    "Help"
+                let initTitle = if rawPrompt == "/help" || rawPrompt == "/tools" || rawPrompt == "/todos" {
+                    "Harness"
                 } else {
                     truncateSingleLineTitle(text: rawPrompt, maxBytes: 36)
                 }
@@ -1239,16 +1355,51 @@ func update(
                     initialTitle: initTitle)
             }
 
+            if rawPrompt == "/tools" {
+                let msgId = state.nextMessageId
+                &state.nextMessageId += 1
+                let hCfg = HarnessConfig(
+                    workspaceRoot: activeSessionWorkspaceRoot(state: state),
+                    permissionMode: state.harnessMode,
+                    maxRounds: state.harnessMaxRounds,
+                    enableWorkspaceTools: true,
+                    enableDecompilerTools: state.attachActiveContext && state.workspace.targetPath.count > 0,
+                    enableWebFetch: true,
+                    defaultTargetPath: state.workspace.targetPath,
+                    defaultClassEntry: state.workspace.selectedEntry,
+                    externalMcpServers: [])
+                let reg = buildHarnessRegistry(cfg: hCfg)
+                var txt = "### Active Harness Tools (\(reg.tools.count)) · Mode: " + harnessModeDisplayName(mode: state.harnessMode) + "\n" +
+                    "Workspace: `" + hCfg.workspaceRoot + "`\n\n"
+                var ti = 0
+                while ti < reg.tools.count {
+                    txt = txt + "- `" + reg.tools[ti].name + "` — " + reg.tools[ti].description + "\n"
+                    ti += 1
+                }
+                &state.sessions[sIdx].messages.append(element: newCommandMessage(id: msgId, content: txt))
+                return commandNone()
+            }
+
+            if rawPrompt == "/todos" {
+                let msgId = state.nextMessageId
+                &state.nextMessageId += 1
+                let txt = "### Session Task Plan\n" + formatTodoChecklist(todos: state.sessions[sIdx].todos)
+                &state.sessions[sIdx].messages.append(element: newCommandMessage(id: msgId, content: txt))
+                return commandNone()
+            }
+
             if rawPrompt == "/help" {
                 let helpId = state.nextMessageId
                 &state.nextMessageId += 1
                 let helpText = "### Slash Commands\n" +
+                    "- `/tools` — List active Agent Harness tools (files, search, shell, todos, web, Moss JVM, external MCP).\n" +
+                    "- `/todos` — Show the current session's multi-step task checklist.\n" +
+                    "- `/mode read-only | safe-auto | full-auto` — Switch Agent Harness execution permissions.\n" +
                     "- `/decompile` — Reconstruct clean Java strictly from the active method's bytecode & CFG.\n" +
                     "- `/cfg` — Analyze basic blocks, dominators, loops, and exception edges.\n" +
                     "- `/rename` — Inspect obfuscated symbols and propose Moss Overlay renames.\n" +
                     "- `/models` — Open **Settings → Model providers** (or use the model dropdown in the composer).\n" +
-                    "- `/clear` — Clear the current conversation session.\n\n" +
-                    "Tip: Click the **`@Context`** chip at the top-left of the composer to toggle attaching active bytecode & CFG on or off for general Ollama chat."
+                    "- `/clear` — Clear the current conversation session and todos."
                 &state.sessions[sIdx].messages.append(element: newCommandMessage(
                     id: helpId,
                     content: helpText))
@@ -1370,6 +1521,11 @@ func update(
                 copilotEndpoint: activeCopilotEp,
                 copilotSessionExpiresAt: activeCopilotExp,
                 attachActiveContext: state.attachActiveContext,
+                workspaceRoot: activeSessionWorkspaceRoot(state: state),
+                harnessMode: state.harnessMode,
+                harnessMaxRounds: state.harnessMaxRounds,
+                externalMcpServers: state.externalMcpServers,
+                initialTodos: state.sessions[sIdx].todos,
                 targetPath: state.workspace.targetPath,
                 selectedEntry: state.workspace.selectedEntry,
                 classDisplayName: state.workspace.classDisplayName,
@@ -1463,6 +1619,31 @@ func update(
                         }
                         mi += 1
                     }
+                }
+                si += 1
+            }
+        },
+        .StreamDiff(sessionId: sid, messageId: mid, diff: diffCard) => {
+            if state.activeStreamMessageId != mid { return commandNone() }
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    var mi = 0
+                    while mi < state.sessions[si].messages.count {
+                        if state.sessions[si].messages[mi].id == mid {
+                            appendDiffCard(msg: &state.sessions[si].messages[mi], diff: diffCard)
+                        }
+                        mi += 1
+                    }
+                }
+                si += 1
+            }
+        },
+        .StreamTodosUpdated(sessionId: sid, todos: updatedTodos) => {
+            var si = 0
+            while si < state.sessions.count {
+                if state.sessions[si].id == sid {
+                    &state.sessions[si].todos = updatedTodos
                 }
                 si += 1
             }
@@ -3384,10 +3565,553 @@ func testSessionGroupsAndCopilotSidebar(): Bool {
     return true
 }
 
+func makeHarnessTestTempDir(): Result<String, String> {
+    let baseTmp = if isWindows() {
+        let t = envOrEmpty(name: "TEMP")
+        if t.count > 0 { t } else { "." }
+    } else {
+        "/tmp"
+    }
+    let stamp = match System.monotonicNanoseconds() {
+        .Ok(ns) => ns,
+        .Err(_) => 12345,
+    }
+    let dir = normalizeLexicalPath(rawPath: baseTmp + "/moss-code-harness-test-\(stamp)")
+    return match createDirectory(path: dir) {
+        .Ok(()) => .Ok(dir),
+        .Err(_) => .Err("Could not create exclusive harness test directory: " + dir),
+    }
+}
+
+func testAgentHarnessFramework(): Bool {
+    // 1. Config persistence round-trip for harness_mode, harness_max_rounds, and external_mcp_servers.
+    let baseProv = makeDefaultProvider(id: 1, kind: .Demo)
+    let cfg = PersistedConfig(
+        activeProviderId: 1,
+        providers: [baseProv],
+        attachActiveContext: false,
+        mcpPort: defaultMcpPort,
+        mcpReadOnly: false,
+        lastTargetPath: "",
+        sessionGroups: [],
+        harnessMode: .FullAuto,
+        harnessMaxRounds: 48,
+        externalMcpServers: [
+            ExternalMcpServerConfig(
+                id: 7,
+                name: "local-tools",
+                url: "http://127.0.0.1:9741/mcp",
+                enabled: true,
+                authHeader: ""),
+        ])
+    let cfgJson = serializeConfigJson(cfg: cfg)
+    let cfgRt = deserializeConfigJson(text: cfgJson, defaults: cfg)
+    if cfgRt.harnessMode != .FullAuto ||
+        cfgRt.harnessMaxRounds != 48 ||
+        cfgRt.externalMcpServers.count != 1 ||
+        cfgRt.externalMcpServers[0].name != "local-tools" ||
+        cfgRt.externalMcpServers[0].url != "http://127.0.0.1:9741/mcp" {
+        print(value: "FAIL: Harness config persistence round-trip mismatch")
+        return false
+    }
+
+    // 2. Exclusive temp workspace directory for filesystem, search, shell, and multi-round loop tests.
+    let wsRoot = match makeHarnessTestTempDir() {
+        .Ok(d) => d,
+        .Err(err) => {
+            print(value: "FAIL: " + err)
+            return false
+        },
+    }
+
+    // 3. ToolRegistry builds distinct toolsets for ReadOnly vs SafeAuto & serializes for both wire APIs.
+    let roCfg = HarnessConfig(
+        workspaceRoot: wsRoot,
+        permissionMode: .ReadOnly,
+        maxRounds: 16,
+        enableWorkspaceTools: true,
+        enableDecompilerTools: true,
+        enableWebFetch: true)
+    let roReg = buildHarnessRegistry(cfg: roCfg)
+    if findToolIndex(registry: roReg, name: "read_file") < 0 ||
+        findToolIndex(registry: roReg, name: "glob") < 0 ||
+        findToolIndex(registry: roReg, name: "grep") < 0 ||
+        findToolIndex(registry: roReg, name: "edit_file") >= 0 ||
+        findToolIndex(registry: roReg, name: "run_command") >= 0 ||
+        findToolIndex(registry: roReg, name: "moss_propose_rename") >= 0 {
+        let _rm0 = removeDirectory(path: wsRoot)
+        print(value: "FAIL: ReadOnly ToolRegistry exposed mutating/shell tools or omitted read tools")
+        return false
+    }
+
+    let safeCfg = HarnessConfig(
+        workspaceRoot: wsRoot,
+        permissionMode: .SafeAuto,
+        maxRounds: 32,
+        enableWorkspaceTools: true,
+        enableDecompilerTools: true,
+        enableWebFetch: true)
+    var hState = newHarnessState(cfg: safeCfg, initialTodos: [])
+    if findToolIndex(registry: hState.registry, name: "edit_file") < 0 ||
+        findToolIndex(registry: hState.registry, name: "create_file") < 0 ||
+        findToolIndex(registry: hState.registry, name: "delete_file") < 0 ||
+        findToolIndex(registry: hState.registry, name: "run_command") < 0 ||
+        findToolIndex(registry: hState.registry, name: "todo_write") < 0 ||
+        findToolIndex(registry: hState.registry, name: "moss_disasm") < 0 {
+        let _rm1 = removeDirectory(path: wsRoot)
+        print(value: "FAIL: SafeAuto ToolRegistry missing expected built-in or moss tools")
+        return false
+    }
+    let ccTools = stringifyJson(value: buildChatCompletionsToolsJson(registry: hState.registry))
+    let respTools = stringifyJson(value: buildResponsesToolsJson(registry: hState.registry))
+    if !containsAsciiCaseInsensitive(haystack: ccTools, needle: "\"run_command\"") ||
+        !containsAsciiCaseInsensitive(haystack: respTools, needle: "\"edit_file\"") {
+        let _rm2 = removeDirectory(path: wsRoot)
+        print(value: "FAIL: ToolRegistry wire schema serialization missing tools")
+        return false
+    }
+
+    // 4. Workspace boundary guard blocks `../` escape in SafeAuto.
+    let escapeRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "create_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("../moss-escape-should-fail.txt")),
+            JsonField(key: "content", value: .StringVal("bad")),
+        ]))
+    if escapeRes.ok || !containsAsciiCaseInsensitive(haystack: escapeRes.output, needle: "outside") {
+        let _rm3 = removeDirectory(path: wsRoot)
+        print(value: "FAIL: workspace path guard did not reject traversal outside root")
+        return false
+    }
+
+    // 5. File lifecycle: create_file -> read_file -> edit_file (with DiffCard) -> list_dir -> glob -> grep -> delete_file.
+    let createRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "create_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/hello.txt")),
+            JsonField(key: "content", value: .StringVal("line one\nalpha beta\nline three\n")),
+        ]))
+    if !createRes.ok {
+        let _rm4 = removeDirectory(path: wsRoot)
+        print(value: "FAIL: create_file failed: " + createRes.output)
+        return false
+    }
+    let readRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "read_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/hello.txt")),
+            JsonField(key: "start_line", value: .IntVal(2)),
+            JsonField(key: "end_line", value: .IntVal(3)),
+        ]))
+    if !readRes.ok ||
+        !containsAsciiCaseInsensitive(haystack: readRes.output, needle: "2| alpha beta") ||
+        containsAsciiCaseInsensitive(haystack: readRes.output, needle: "1| line one") {
+        print(value: "FAIL: read_file line range output mismatch: " + readRes.output)
+        return false
+    }
+
+    let editRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "edit_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/hello.txt")),
+            JsonField(key: "old_str", value: .StringVal("alpha beta")),
+            JsonField(key: "new_str", value: .StringVal("alpha gamma")),
+        ]))
+    var hasValidDiff = false
+    match editRes.diff {
+        .Some(d) => {
+            if d.filePath == "src/hello.txt" && d.additions == 1 && d.deletions == 1 {
+                hasValidDiff = true
+            }
+        },
+        .None => {},
+    }
+    if !editRes.ok || !hasValidDiff {
+        print(value: "FAIL: edit_file failed or DiffCard mismatch: " + editRes.output)
+        return false
+    }
+
+    let globRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "glob",
+        argsJson: .ObjectVal([
+            JsonField(key: "pattern", value: .StringVal("**/*.txt")),
+        ]))
+    if !globRes.ok || !containsAsciiCaseInsensitive(haystack: globRes.output, needle: "src/hello.txt") {
+        print(value: "FAIL: glob did not find src/hello.txt: " + globRes.output)
+        return false
+    }
+
+    let grepRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "grep",
+        argsJson: .ObjectVal([
+            JsonField(key: "pattern", value: .StringVal("alpha gamma")),
+            JsonField(key: "glob", value: .StringVal("*.txt")),
+        ]))
+    if !grepRes.ok || !containsAsciiCaseInsensitive(haystack: grepRes.output, needle: "src/hello.txt:2:") {
+        print(value: "FAIL: grep did not find edited line: " + grepRes.output)
+        return false
+    }
+
+    // 6. Shell execution: stdout, stderr, non-zero exit code, timeout enforcement, SafeAuto & ReadOnly guards.
+    let shellRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "run_command",
+        argsJson: .ObjectVal([
+            JsonField(key: "command", value: .StringVal("echo harness_shell_ok && echo harness_stderr_ok >&2")),
+        ]))
+    if !shellRes.ok ||
+        !containsAsciiCaseInsensitive(haystack: shellRes.output, needle: "Exit code: 0") ||
+        !containsAsciiCaseInsensitive(haystack: shellRes.output, needle: "harness_shell_ok") ||
+        !containsAsciiCaseInsensitive(haystack: shellRes.output, needle: "harness_stderr_ok") {
+        print(value: "FAIL: run_command failed to capture stdout+stderr/exit code: " + shellRes.output)
+        return false
+    }
+
+    let failCmd = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "run_command",
+        argsJson: .ObjectVal([
+            JsonField(key: "command", value: .StringVal("exit 7")),
+        ]))
+    if failCmd.ok || !containsAsciiCaseInsensitive(haystack: failCmd.output, needle: "Exit code: 7") {
+        print(value: "FAIL: run_command non-zero exit code handling mismatch: " + failCmd.output)
+        return false
+    }
+
+    if !isWindows() {
+        let timeoutCmd = dispatchHarnessTool(
+            state: &hState,
+            cfg: safeCfg,
+            toolName: "run_command",
+            argsJson: .ObjectVal([
+                JsonField(key: "command", value: .StringVal("sleep 2")),
+                JsonField(key: "timeout_ms", value: .IntVal(150)),
+            ]))
+        if timeoutCmd.ok || !containsAsciiCaseInsensitive(haystack: timeoutCmd.output, needle: "TIMED OUT") {
+            print(value: "FAIL: run_command did not enforce timeout: " + timeoutCmd.output)
+            return false
+        }
+    }
+
+    let blockedCmd = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "run_command",
+        argsJson: .ObjectVal([
+            JsonField(key: "command", value: .StringVal("rm -rf /")),
+        ]))
+    if blockedCmd.ok || !containsAsciiCaseInsensitive(haystack: blockedCmd.output, needle: "Blocked") {
+        print(value: "FAIL: SafeAuto did not block dangerous shell command")
+        return false
+    }
+
+    var roState = newHarnessState(cfg: roCfg, initialTodos: [])
+    let roBlockedEdit = dispatchHarnessTool(
+        state: &roState,
+        cfg: roCfg,
+        toolName: "edit_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/hello.txt")),
+            JsonField(key: "old_str", value: .StringVal("alpha")),
+            JsonField(key: "new_str", value: .StringVal("beta")),
+        ]))
+    if roBlockedEdit.ok {
+        print(value: "FAIL: ReadOnly mode permitted edit_file")
+        return false
+    }
+
+    // 6b. edit_file ambiguity error vs replace_all=true, plus list_dir and directory read hint.
+    let listRes = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "list_dir",
+        argsJson: .ObjectVal([JsonField(key: "path", value: .StringVal("."))]))
+    if !listRes.ok || !containsAsciiCaseInsensitive(haystack: listRes.output, needle: "[DIR] src") {
+        print(value: "FAIL: list_dir did not list src directory: " + listRes.output)
+        return false
+    }
+    let readDirHint = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "read_file",
+        argsJson: .ObjectVal([JsonField(key: "path", value: .StringVal("src"))]))
+    if readDirHint.ok || !containsAsciiCaseInsensitive(haystack: readDirHint.output, needle: "list_dir") {
+        print(value: "FAIL: read_file on directory did not return list_dir hint")
+        return false
+    }
+    let dupCreate = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "create_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/dup.txt")),
+            JsonField(key: "content", value: .StringVal("foo\nbar\nfoo\n")),
+        ]))
+    let ambigEdit = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "edit_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/dup.txt")),
+            JsonField(key: "old_str", value: .StringVal("foo")),
+            JsonField(key: "new_str", value: .StringVal("baz")),
+        ]))
+    let replaceAllEdit = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "edit_file",
+        argsJson: .ObjectVal([
+            JsonField(key: "path", value: .StringVal("src/dup.txt")),
+            JsonField(key: "old_str", value: .StringVal("foo")),
+            JsonField(key: "new_str", value: .StringVal("baz")),
+            JsonField(key: "replace_all", value: .BoolVal(true)),
+        ]))
+    let dupDel = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "delete_file",
+        argsJson: .ObjectVal([JsonField(key: "path", value: .StringVal("src/dup.txt"))]))
+    if !dupCreate.ok || ambigEdit.ok || !replaceAllEdit.ok || !dupDel.ok {
+        print(value: "FAIL: edit_file ambiguity / replace_all check failed")
+        return false
+    }
+
+    // 6c. Context compaction trims older bulky Tool messages while preserving recent tail.
+    var bigTool = ""
+    var bi = 0
+    while bi < 40 {
+        bigTool = bigTool + "0123456789abcdef0123456789abcdef0123456789abcdef\n"
+        bi += 1
+    }
+    var compactMsgs: [LlmMessage] = [
+        makeSystemLlmMessage(content: "sys"),
+        makeUserLlmMessage(content: "task"),
+        makeToolLlmMessage(callId: "old_1", content: bigTool),
+        makeAssistantLlmMessage(content: "step 1", reasoning: emptyReasoning(), toolCalls: []),
+        makeUserLlmMessage(content: "m2"),
+        makeAssistantLlmMessage(content: "m3", reasoning: emptyReasoning(), toolCalls: []),
+        makeUserLlmMessage(content: "m4"),
+        makeAssistantLlmMessage(content: "m5", reasoning: emptyReasoning(), toolCalls: []),
+        makeToolLlmMessage(callId: "recent_1", content: bigTool),
+    ]
+    let didCompact = compactMessagesIfNeeded(messages: &compactMsgs, maxPromptTokens: 400)
+    if !didCompact ||
+        !containsAsciiCaseInsensitive(haystack: compactMsgs[2].content, needle: "compacted") ||
+        containsAsciiCaseInsensitive(haystack: compactMsgs[8].content, needle: "compacted") {
+        print(value: "FAIL: compactMessagesIfNeeded did not compact older tool output while preserving recent tail")
+        return false
+    }
+
+    // 7. External MCP client discovery & response parsing against our own JSON-RPC dispatcher.
+    var mcpSess = newSession()
+    let listRpc = dispatchMcpJsonRpc(
+        session: &mcpSess,
+        defaultTargetPath: "",
+        defaultClassEntry: "",
+        readOnly: true,
+        rawBody: "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{}}")
+    var mcpReg = newToolRegistry()
+    let extSrv = ExternalMcpServerConfig(id: 99, name: "moss", url: "http://127.0.0.1:9741/mcp", enabled: true)
+    match parseJson(input: listRpc.responseJson) {
+        .Ok(listDoc) => {
+            let discovered = registerToolsFromMcpListJson(server: extSrv, responseDoc: listDoc, registry: &mcpReg)
+            if discovered < 5 || findToolIndex(registry: mcpReg, name: "mcp_moss_moss_disasm") < 0 {
+                print(value: "FAIL: MCP client failed to register discovered tools (count=\(discovered))")
+                return false
+            }
+        },
+        .Err(err) => {
+            print(value: "FAIL: MCP tools/list JSON parse error: " + err)
+            return false
+        },
+    }
+
+    // 8. Multi-round autonomous harness loop (todo -> create -> edit -> run_command -> done).
+    let scriptedTurns: [LlmTurnOutcome] = [
+        LlmTurnOutcome(
+            ok: true,
+            retryWithoutTools: false,
+            unauthorized: false,
+            rateLimited: false,
+            contextLengthExceeded: false,
+            cancelled: false,
+            assistantText: "Planning steps.",
+            reasoning: emptyReasoning(),
+            toolCalls: [
+                LlmToolCall(
+                    id: "c1",
+                    name: "todo_write",
+                    arguments: "{\"todos\":[{\"id\":\"t1\",\"title\":\"Create script\",\"status\":\"in_progress\"},{\"id\":\"t2\",\"title\":\"Verify output\",\"status\":\"pending\"}]}"),
+                LlmToolCall(
+                    id: "c2",
+                    name: "create_file",
+                    arguments: "{\"path\":\"src/note.txt\",\"content\":\"version=1\\n\"}"),
+            ],
+            usage: TokenUsage(),
+            finishReason: "tool_calls",
+            responseId: "r1",
+            errorMessage: ""),
+        LlmTurnOutcome(
+            ok: true,
+            retryWithoutTools: false,
+            unauthorized: false,
+            rateLimited: false,
+            contextLengthExceeded: false,
+            cancelled: false,
+            assistantText: "Updating and verifying.",
+            reasoning: emptyReasoning(),
+            toolCalls: [
+                LlmToolCall(
+                    id: "c3",
+                    name: "edit_file",
+                    arguments: "{\"path\":\"src/note.txt\",\"old_str\":\"version=1\",\"new_str\":\"version=2\"}"),
+                LlmToolCall(
+                    id: "c4",
+                    name: "run_command",
+                    arguments: "{\"command\":\"cat src/note.txt\"}"),
+            ],
+            usage: TokenUsage(),
+            finishReason: "tool_calls",
+            responseId: "r2",
+            errorMessage: ""),
+        LlmTurnOutcome(
+            ok: true,
+            retryWithoutTools: false,
+            unauthorized: false,
+            rateLimited: false,
+            contextLengthExceeded: false,
+            cancelled: false,
+            assistantText: "All tasks completed and verified.",
+            reasoning: emptyReasoning(),
+            toolCalls: [
+                LlmToolCall(
+                    id: "c5",
+                    name: "todo_write",
+                    arguments: "{\"todos\":[{\"id\":\"t1\",\"title\":\"Create script\",\"status\":\"done\"},{\"id\":\"t2\",\"title\":\"Verify output\",\"status\":\"done\"}]}"),
+            ],
+            usage: TokenUsage(),
+            finishReason: "tool_calls",
+            responseId: "r3",
+            errorMessage: ""),
+        LlmTurnOutcome(
+            ok: true,
+            retryWithoutTools: false,
+            unauthorized: false,
+            rateLimited: false,
+            contextLengthExceeded: false,
+            cancelled: false,
+            assistantText: "Done!",
+            reasoning: emptyReasoning(),
+            toolCalls: [],
+            usage: TokenUsage(),
+            finishReason: "stop",
+            responseId: "r4",
+            errorMessage: ""),
+    ]
+
+    let loopRes = runScriptedHarnessLoop(
+        cfg: safeCfg,
+        userPrompt: "Create and verify src/note.txt",
+        scriptedTurns: scriptedTurns,
+        maxPromptTokens: 32000)
+    if !loopRes.ok ||
+        loopRes.roundsExecuted != 4 ||
+        loopRes.totalToolCalls != 5 ||
+        loopRes.diffs.count != 2 ||
+        loopRes.todos.count != 2 ||
+        loopRes.todos[1].status != "done" {
+        print(value: "FAIL: multi-round scripted harness loop mismatch (rounds=\(loopRes.roundsExecuted) calls=\(loopRes.totalToolCalls) diffs=\(loopRes.diffs.count))")
+        return false
+    }
+
+    // 9. Clean up only files/directories created by this test.
+    let del1 = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "delete_file",
+        argsJson: .ObjectVal([JsonField(key: "path", value: .StringVal("src/hello.txt"))]))
+    let del2 = dispatchHarnessTool(
+        state: &hState,
+        cfg: safeCfg,
+        toolName: "delete_file",
+        argsJson: .ObjectVal([JsonField(key: "path", value: .StringVal("src/note.txt"))]))
+    let _rmSrc = removeDirectory(path: wsRoot + "/src")
+    let _rmRoot = removeDirectory(path: wsRoot)
+    if !del1.ok || !del2.ok {
+        print(value: "FAIL: delete_file cleanup failed")
+        return false
+    }
+
+    // 10. Verify UI renders inline DiffCard + composer permission mode picker + /tools & /mode slash commands.
+    var uiState = initialAppState(overrideTarget: "")
+    uiState.autoDiscoverProviders = false
+    let _mIdx = materializeSessionInGroup(state: &uiState, groupId: 0, initialTitle: "Harness Diff Test")
+    let mid = 9501
+    &uiState.sessions[0].messages.append(element: newAssistantMessage(id: mid, modelLabel: "harness-test", streaming: false))
+    uiState.activeStreamMessageId = mid
+    appendDiffCard(
+        msg: &uiState.sessions[0].messages[0],
+        diff: buildDiffCard(filePath: "src/app.joyeer", oldText: "let x = 1\n", newText: "let x = 2\n", maxDisplayLines: 16))
+    var diffTree = newRetainedTree()
+    var diffActions: [AppAction] = []
+    reconcile(tree: &diffTree, root: view(state: uiState), actions: &diffActions)
+    layoutRetainedTreeHeadless(tree: &diffTree, availableWidth: 1400.0, availableHeight: 860.0)
+    if !hasNodeIdentitySuffix(tree: diffTree, suffix: "/k:diff-card-\(mid)-0") ||
+        !hasNodeIdentitySuffix(tree: diffTree, suffix: "/k:composer-mode-picker") {
+        print(value: "FAIL: UI missing inline DiffCard or composer-mode-picker")
+        return false
+    }
+
+    var slashWin: Window
+    match openWindow(options: WindowOptions(
+        title: "Harness Slash Test",
+        logicalWidth: 640,
+        logicalHeight: 480,
+        resizable: false,
+        hidden: true,
+        softwareAdapter: true)) {
+        .Ok(w) => { slashWin = consume w },
+        .Err(_) => {
+            print(value: "FAIL: could not open window for harness slash test")
+            return false
+        },
+    }
+    var slashTasks: AppTasks<AppAction> = newAppTasks(wake: slashWin.wakeHandle())
+    uiState.draft = "/mode read-only"
+    let _sm1 = update(state: &uiState, action: .SubmitPrompt, tasks: &slashTasks)
+    uiState.draft = "/tools"
+    let _sm2 = update(state: &uiState, action: .SubmitPrompt, tasks: &slashTasks)
+    uiState.draft = "/todos"
+    let _sm3 = update(state: &uiState, action: .SubmitPrompt, tasks: &slashTasks)
+    consume slashTasks.shutdown()
+    consume slashWin.close()
+    if uiState.harnessMode != .ReadOnly || uiState.sessions[0].messages.count != 4 {
+        print(value: "FAIL: /mode, /tools, or /todos slash commands failed")
+        return false
+    }
+
+    return true
+}
+
 func runSmokeTest(): Int {
     if !testConfigAndEndpoints() { return 1 }
     if !testGenericLlmProtocols() { return 1 }
     if !testInProcessMossAndMcp() { return 1 }
+    if !testAgentHarnessFramework() { return 1 }
     if !testSettingsSplitDialog() { return 1 }
     if !testSlashCommandsAndComposer() { return 1 }
     if !testCopilotDeviceFlowStateTransitions() { return 1 }
@@ -3458,6 +4182,7 @@ func main(args: [String]): Int {
     var mcpStdio = false
     var mcpReadOnly = false
     var targetOverride = ""
+    var modeOverride = ""
     var i = 0
     while i < args.count {
         if args[i] == "--smoke-test" {
@@ -3466,8 +4191,11 @@ func main(args: [String]): Int {
             mcpStdio = true
         } else if args[i] == "--read-only" {
             mcpReadOnly = true
-        } else if args[i] == "--target" && i + 1 < args.count {
+        } else if (args[i] == "--target" || args[i] == "--cwd") && i + 1 < args.count {
             targetOverride = args[i + 1]
+            i += 1
+        } else if args[i] == "--mode" && i + 1 < args.count {
+            modeOverride = args[i + 1]
             i += 1
         }
         i += 1
@@ -3477,14 +4205,19 @@ func main(args: [String]): Int {
         return runStdioMcpServer(defaultTargetPath: targetOverride, readOnly: mcpReadOnly)
     }
 
+    var initState = initialAppState(overrideTarget: targetOverride)
+    if modeOverride.count > 0 {
+        initState.harnessMode = harnessModeFromConfigString(text: modeOverride)
+    }
+
     return match runApp(
         options: AppOptions(
-            title: "Moss Code — JVM Decompiler & AI Workbench",
+            title: "Moss Code — Agent Harness & JVM Decompiler Workbench",
             width: 1400,
             height: 860,
             customTitlebar: true,
             clearColor: colorRgb8(r: 13, g: 17, b: 23)),
-        initialState: initialAppState(overrideTarget: targetOverride),
+        initialState: consume initState,
         initialCommand: .Emit(.AutoDiscoverOllama),
         update: update,
         view: view) {

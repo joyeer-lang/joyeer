@@ -74,6 +74,7 @@ enum TimelineItem {
     Thinking(Int),
     Text(Int),
     Task(Int),
+    Diff(Int),
     Error(Int),
 }
 
@@ -244,6 +245,7 @@ struct ChatMessage {
     var thinkingSteps: [ThinkingStep]
     var textBlocks: [String]
     var taskSteps: [TaskStep]
+    var diffs: [DiffCard] = []
     var errorBlocks: [String]
     var expandedGroups: [Int]
     let diff: DiffCard?
@@ -264,6 +266,7 @@ struct ChatSession {
     var targetPath: String = ""
     var model: String
     var messages: [ChatMessage]
+    var todos: [HarnessTodoItem] = []
     var tokenCount: Int
 }
 
@@ -297,6 +300,12 @@ struct AppState {
     var nextProviderId: Int
     var autoDiscoverProviders: Bool
     var attachActiveContext: Bool
+    var harnessMode: HarnessPermissionMode
+    var harnessMaxRounds: Int
+    var externalMcpServers: [ExternalMcpServerConfig]
+    var nextExternalMcpId: Int
+    var extMcpNameInput: String
+    var extMcpUrlInput: String
     var mcp: McpServerConfig
     var targetInput: String
     var workspace: TargetWorkspace
@@ -320,6 +329,7 @@ struct AppState {
     var composerAttachMenuOpen: Bool
     var composerFolderMenuOpen: Bool
     var composerFolderSearch: String
+    var composerModeMenuOpen: Bool
     var backgroundTasksExpanded: Bool
     var nextMessageId: Int
     var nextSessionId: Int
@@ -348,6 +358,17 @@ enum AppAction {
     ToggleExpandProvider(Int),
     SetActiveProvider(Int),
     ToggleAttachContext,
+    SetHarnessMode(HarnessPermissionMode),
+    SetHarnessMaxRounds(Int),
+    ExtMcpNameChanged(String),
+    ExtMcpUrlChanged(String),
+    AddExternalMcpServer,
+    RemoveExternalMcpServer(Int),
+    ToggleExternalMcpServer(Int),
+    ToggleComposerModeMenu,
+    CloseComposerModeMenu,
+    StreamDiff(sessionId: Int, messageId: Int, diff: DiffCard),
+    StreamTodosUpdated(sessionId: Int, todos: [HarnessTodoItem]),
     EditProviderNameChanged(String),
     EditProviderUrlChanged(String),
     EditProviderModelChanged(String),
@@ -514,6 +535,14 @@ func makeSessionSearchChanged(value: String): AppAction {
 
 func makeComposerFolderSearchChanged(value: String): AppAction {
     return .ComposerFolderSearchChanged(value)
+}
+
+func makeExtMcpNameChanged(value: String): AppAction {
+    return .ExtMcpNameChanged(value)
+}
+
+func makeExtMcpUrlChanged(value: String): AppAction {
+    return .ExtMcpUrlChanged(value)
 }
 
 func providerDisplayName(provider: ProviderKind): String {

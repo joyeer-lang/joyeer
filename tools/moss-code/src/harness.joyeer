@@ -1,0 +1,657 @@
+import UI
+import Foundation
+import System
+import moss.cli
+
+// =========================================================================
+// Moss Code Agent Harness Engine
+// =========================================================================
+// Unified autonomous coding & task harness comparable to GitHub Copilot,
+// Claude Code, and Antigravity:
+// - Modular ToolRegistry (Workspace FS, Search, Shell, Planning, Web, Moss JVM, External MCP)
+// - Permission modes (ReadOnly, SafeAuto, FullAuto)
+// - Dynamic environment-aware system prompt
+// - Multi-round autonomous execution loop with context compaction,
+//   error recovery, DiffCard & Todo streaming, and cancellation checks.
+
+func registerWorkspaceTools(registry: inout ToolRegistry, mode: HarnessPermissionMode): Void {
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "read_file",
+            description: "Read a UTF-8 text file with 1-based line numbers. Supports start_line and end_line for large files.",
+            category: .WorkspaceRead,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Relative or absolute path to the file.")),
+                JsonField(key: "start_line", value: jsonPropInt(desc: "1-based inclusive starting line (default 1).")),
+                JsonField(key: "end_line", value: jsonPropInt(desc: "1-based inclusive ending line (default start_line + 249).")),
+            ],
+            required: ["path"]))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "list_dir",
+            description: "List directory entries with [DIR]/[FILE] tags, sorted lexicographically.",
+            category: .WorkspaceRead,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Directory path relative to workspace root (default '.').")),
+                JsonField(key: "max_depth", value: jsonPropInt(desc: "Recursion depth 1..4 (default 2).")),
+                JsonField(key: "include_hidden", value: jsonPropBool(desc: "Include dotfiles and ignored build dirs.")),
+            ],
+            required: []))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "glob",
+            description: "Find workspace files matching a glob pattern (supports *, ?, and **), ignoring .git/node_modules/out/target.",
+            category: .Search,
+            isMutating: false,
+            properties: [
+                JsonField(key: "pattern", value: jsonPropString(desc: "Glob pattern, e.g. '**/*.joyeer' or 'src/*.ts'.")),
+                JsonField(key: "path", value: jsonPropString(desc: "Optional subdirectory to search under (default '.').")),
+                JsonField(key: "max_results", value: jsonPropInt(desc: "Maximum files to return (default 200).")),
+                JsonField(key: "include_hidden", value: jsonPropBool(desc: "Include hidden/ignored directories.")),
+            ],
+            required: ["pattern"]))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "grep",
+            description: "Search file contents for an exact text pattern across workspace files with optional glob filter and line context.",
+            category: .Search,
+            isMutating: false,
+            properties: [
+                JsonField(key: "pattern", value: jsonPropString(desc: "Text pattern to search for.")),
+                JsonField(key: "path", value: jsonPropString(desc: "File or directory to search (default '.').")),
+                JsonField(key: "glob", value: jsonPropString(desc: "Optional filename/path glob filter, e.g. '*.joyeer'.")),
+                JsonField(key: "case_insensitive", value: jsonPropBool(desc: "Perform ASCII case-insensitive matching.")),
+                JsonField(key: "context_lines", value: jsonPropInt(desc: "Number of surrounding context lines 0..3.")),
+                JsonField(key: "max_matches", value: jsonPropInt(desc: "Maximum matches to return (default 80).")),
+            ],
+            required: ["pattern"]))
+
+    if mode != .ReadOnly {
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "edit_file",
+                description: "Perform an exact surgical string replacement in an existing file. Generates a unified diff.",
+                category: .WorkspaceWrite,
+                isMutating: true,
+                properties: [
+                    JsonField(key: "path", value: jsonPropString(desc: "Path to the existing file to edit.")),
+                    JsonField(key: "old_str", value: jsonPropString(desc: "Exact consecutive lines from the file to replace.")),
+                    JsonField(key: "new_str", value: jsonPropString(desc: "Replacement text.")),
+                    JsonField(key: "replace_all", value: jsonPropBool(desc: "Replace all occurrences instead of requiring a unique match.")),
+                ],
+                required: ["path", "old_str", "new_str"]))
+
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "create_file",
+                description: "Create a new UTF-8 file (creating parent directories automatically). Set overwrite=true to replace an existing file.",
+                category: .WorkspaceWrite,
+                isMutating: true,
+                properties: [
+                    JsonField(key: "path", value: jsonPropString(desc: "Path of the file to create.")),
+                    JsonField(key: "content", value: jsonPropString(desc: "Full UTF-8 file contents.")),
+                    JsonField(key: "overwrite", value: jsonPropBool(desc: "Allow overwriting an existing file (default false).")),
+                ],
+                required: ["path", "content"]))
+
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "delete_file",
+                description: "Delete a single file inside the workspace.",
+                category: .WorkspaceWrite,
+                isMutating: true,
+                properties: [
+                    JsonField(key: "path", value: jsonPropString(desc: "Path to the file to delete.")),
+                ],
+                required: ["path"]))
+
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "run_command",
+                description: "Execute a shell command in the workspace directory, capturing merged stdout/stderr and exit code.",
+                category: .Shell,
+                isMutating: true,
+                properties: [
+                    JsonField(key: "command", value: jsonPropString(desc: "Shell command to run.")),
+                    JsonField(key: "working_dir", value: jsonPropString(desc: "Optional working directory relative to workspace root.")),
+                    JsonField(key: "timeout_ms", value: jsonPropInt(desc: "Timeout in milliseconds (default 30000, max 120000).")),
+                ],
+                required: ["command"]))
+    }
+}
+
+func registerPlanningAndWebTools(registry: inout ToolRegistry, enableWebFetch: Bool): Void {
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "todo_write",
+            description: "Create or update the session's multi-step task checklist. Track pending, in_progress, done, and blocked steps.",
+            category: .Planning,
+            isMutating: false,
+            properties: [
+                JsonField(
+                    key: "todos",
+                    value: jsonPropArrayOfObjects(
+                        desc: "List of todo items to upsert (or replace when replace=true).",
+                        itemProps: [
+                            JsonField(key: "id", value: jsonPropString(desc: "Stable short kebab-case id.")),
+                            JsonField(key: "title", value: jsonPropString(desc: "Concise step description.")),
+                            JsonField(key: "status", value: jsonPropString(desc: "One of: pending, in_progress, done, blocked.")),
+                            JsonField(key: "notes", value: jsonPropString(desc: "Optional details or blocker notes.")),
+                        ],
+                        itemRequired: ["id", "title", "status"])),
+                JsonField(key: "replace", value: jsonPropBool(desc: "Replace the entire todo list instead of merging by id.")),
+            ],
+            required: ["todos"]))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "todo_read",
+            description: "Read the current session todo checklist and progress counts.",
+            category: .Planning,
+            isMutating: false,
+            properties: [],
+            required: []))
+
+    if enableWebFetch {
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "web_fetch",
+                description: "Fetch a web page or HTTP/HTTPS resource and return its text or raw content.",
+                category: .Web,
+                isMutating: false,
+                properties: [
+                    JsonField(key: "url", value: jsonPropString(desc: "Full http:// or https:// URL to fetch.")),
+                    JsonField(key: "raw", value: jsonPropBool(desc: "Return raw body without HTML tag stripping.")),
+                    JsonField(key: "max_bytes", value: jsonPropInt(desc: "Maximum response bytes (default 12000).")),
+                ],
+                required: ["url"]))
+    }
+}
+
+func registerDecompilerTools(registry: inout ToolRegistry, mode: HarnessPermissionMode): Void {
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "moss_list_entries",
+            description: "List .class entries inside the open JAR/ZIP archive with optional prefix and pagination.",
+            category: .Decompiler,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional archive path; defaults to active binary target.")),
+                JsonField(key: "prefix", value: jsonPropString(desc: "Exact literal path prefix, e.g. com/acme/")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Starting entry index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max entries (1..1000)")),
+            ],
+            required: []))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "moss_inspect_class",
+            description: "Inspect JVM class metadata, version, constant pool, fields, and method declarations.",
+            category: .Decompiler,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name e.g. com.acme.Foo")),
+            ],
+            required: []))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "moss_methods",
+            description: "List method declarations, descriptors, and zero-based indices for a JVM class.",
+            category: .Decompiler,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Starting method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Max methods")),
+            ],
+            required: []))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "moss_disasm",
+            description: "Disassemble JVM bytecode in exact javap -c -p -l layout for a whole class or single method.",
+            category: .Decompiler,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Exact JVM method descriptor when overloaded")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+                JsonField(key: "offset", value: jsonPropInt(desc: "Byte offset or method index")),
+                JsonField(key: "limit", value: jsonPropInt(desc: "Page limit")),
+            ],
+            required: []))
+
+    registerTool(
+        registry: &registry,
+        spec: ToolSpec(
+            name: "moss_cfg",
+            description: "Compute basic-block control-flow graph, immediate dominators, and natural loops of one JVM method.",
+            category: .Decompiler,
+            isMutating: false,
+            properties: [
+                JsonField(key: "path", value: jsonPropString(desc: "Optional .jar or .class path")),
+                JsonField(key: "class_name", value: jsonPropString(desc: "Class name inside archive")),
+                JsonField(key: "method", value: jsonPropString(desc: "Exact method name")),
+                JsonField(key: "descriptor", value: jsonPropString(desc: "Optional exact descriptor")),
+                JsonField(key: "method_index", value: jsonPropInt(desc: "Zero-based method index")),
+            ],
+            required: []))
+
+    if mode != .ReadOnly {
+        registerTool(
+            registry: &registry,
+            spec: ToolSpec(
+                name: "moss_propose_rename",
+                description: "Propose a semantic rename in the Moss Overlay for an obfuscated class, method, field, or local variable.",
+                category: .Decompiler,
+                isMutating: true,
+                properties: [
+                    JsonField(key: "class_name", value: jsonPropString(desc: "Owning class name")),
+                    JsonField(key: "symbol", value: jsonPropString(desc: "Original obfuscated symbol name")),
+                    JsonField(key: "new_name", value: jsonPropString(desc: "Proposed descriptive name")),
+                    JsonField(key: "reason", value: jsonPropString(desc: "Evidence-based explanation from bytecode/CFG")),
+                ],
+                required: ["symbol", "new_name"]))
+    }
+}
+
+func buildHarnessRegistry(cfg: borrowing HarnessConfig): ToolRegistry {
+    var reg = newToolRegistry()
+    if cfg.enableWorkspaceTools {
+        registerWorkspaceTools(registry: &reg, mode: cfg.permissionMode)
+    }
+    registerPlanningAndWebTools(registry: &reg, enableWebFetch: cfg.enableWebFetch)
+    if cfg.enableDecompilerTools {
+        registerDecompilerTools(registry: &reg, mode: cfg.permissionMode)
+    }
+    var si = 0
+    while si < cfg.externalMcpServers.count {
+        let srv = cfg.externalMcpServers[si]
+        if srv.enabled && srv.url.count > 0 {
+            let _added = mcpClientDiscoverTools(server: srv, registry: &reg)
+        }
+        si += 1
+    }
+    return reg
+}
+
+func newHarnessState(cfg: borrowing HarnessConfig, initialTodos: borrowing [HarnessTodoItem]): HarnessState {
+    var todosCopy: [HarnessTodoItem] = []
+    var i = 0
+    while i < initialTodos.count {
+        &todosCopy.append(element: initialTodos[i])
+        i += 1
+    }
+    return HarnessState(
+        mossSession: newSession(),
+        todos: todosCopy,
+        registry: buildHarnessRegistry(cfg: cfg),
+        externalServers: cfg.externalMcpServers,
+        filesTouched: [],
+        totalToolCalls: 0,
+        consecutiveErrors: 0)
+}
+
+func hostOsLabel(): String {
+    if isWindows() { return "Windows" }
+    return "POSIX (macOS/Linux)"
+}
+
+func buildHarnessSystemPrompt(
+    cfg: borrowing HarnessConfig,
+    registry: borrowing ToolRegistry,
+    classDisplayName: borrowing String,
+    selectedEntry: borrowing String): String {
+    var text = "You are Moss Code, an autonomous AI coding, task-execution, and JVM reverse-engineering agent harness.\n" +
+        "Respond directly and concisely in the user's language using clean Markdown.\n\n" +
+        "## Environment\n" +
+        "- Operating System: " + hostOsLabel() + "\n" +
+        "- Workspace Root: " + cfg.workspaceRoot + "\n" +
+        "- Permission Mode: " + harnessModeDisplayName(mode: cfg.permissionMode) + " — " + harnessModeShortDescription(mode: cfg.permissionMode) + "\n"
+
+    if cfg.enableDecompilerTools && cfg.defaultTargetPath.count > 0 {
+        text = text + "- Active JVM Binary Target: " + cfg.defaultTargetPath + "\n"
+        if classDisplayName.count > 0 {
+            text = text + "- Active Class: " + classDisplayName
+            if selectedEntry.count > 0 {
+                text = text + " (" + selectedEntry + ")"
+            }
+            text = text + "\n"
+        }
+    }
+
+    text = text + "\n## Working Rules\n" +
+        "- Explore before changing: use `list_dir`, `glob`, `grep`, and `read_file` to understand code before editing.\n" +
+        "- Make surgical edits with `edit_file` (exact matching context) and create new files with `create_file`.\n" +
+        "- For multi-step tasks, track your plan and progress with `todo_write`.\n" +
+        "- Verify edits by running tests or builds with `run_command` when available.\n" +
+        "- Never fabricate file contents, tool outputs, or command results; if a tool fails, inspect the error and recover cleanly.\n"
+
+    if cfg.enableDecompilerTools {
+        text = text + "- When decompiling JVM bytecode/CFG, treat bytecode and CFG as strict ground truth and output clean Java in a ```java block.\n"
+    }
+
+    if registry.tools.count > 0 {
+        text = text + "\n## Active Tools (\(registry.tools.count))\n"
+        var i = 0
+        while i < registry.tools.count {
+            text = text + "- `" + registry.tools[i].name + "`: " + registry.tools[i].description + "\n"
+            i += 1
+        }
+    }
+    return text
+}
+
+func findExternalMcpServerById(servers: borrowing [ExternalMcpServerConfig], id: Int): Int {
+    var i = 0
+    while i < servers.count {
+        if servers[i].id == id { return i }
+        i += 1
+    }
+    return -1
+}
+
+// Unified tool dispatcher across Workspace FS, Search, Shell, Planning, Web, Moss JVM, and External MCP.
+func dispatchHarnessTool(
+    state: inout HarnessState,
+    cfg: borrowing HarnessConfig,
+    toolName: borrowing String,
+    argsJson: borrowing JsonValue): ToolExecOutput {
+    &state.totalToolCalls += 1
+    let idx = findToolIndex(registry: state.registry, name: toolName)
+    if idx < 0 {
+        &state.consecutiveErrors += 1
+        return ToolExecOutput(
+            ok: false,
+            output: "Unknown or unavailable tool '\(toolName)'. Check the list of active tools and retry.")
+    }
+    let spec = state.registry.tools[idx]
+    if !isToolAllowedByMode(spec: spec, mode: cfg.permissionMode) {
+        &state.consecutiveErrors += 1
+        return ToolExecOutput(
+            ok: false,
+            output: "Tool '\(toolName)' is blocked in \(harnessModeDisplayName(mode: cfg.permissionMode)) mode.")
+    }
+
+    let allowOutside = cfg.permissionMode == .FullAuto
+    var res = ToolExecOutput(ok: false, output: "Unhandled tool: " + toolName)
+
+    if toolName == "read_file" {
+        res = toolReadFile(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside,
+            maxOutputBytes: cfg.maxToolOutputBytes)
+    } else if toolName == "edit_file" {
+        res = toolEditFile(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside)
+        if res.ok {
+            let p = jsonStringOrDefault(obj: argsJson, key: "path", fallback: "")
+            if p.count > 0 { appendUniquePath(list: &state.filesTouched, path: p) }
+        }
+    } else if toolName == "create_file" {
+        res = toolCreateFile(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside)
+        if res.ok {
+            let p = jsonStringOrDefault(obj: argsJson, key: "path", fallback: "")
+            if p.count > 0 { appendUniquePath(list: &state.filesTouched, path: p) }
+        }
+    } else if toolName == "delete_file" {
+        res = toolDeleteFile(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside)
+        if res.ok {
+            let p = jsonStringOrDefault(obj: argsJson, key: "path", fallback: "")
+            if p.count > 0 { appendUniquePath(list: &state.filesTouched, path: p) }
+        }
+    } else if toolName == "list_dir" {
+        res = toolListDir(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside)
+    } else if toolName == "glob" {
+        res = toolGlob(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside)
+    } else if toolName == "grep" {
+        res = toolGrep(
+            workspaceRoot: cfg.workspaceRoot,
+            args: argsJson,
+            allowOutside: allowOutside,
+            maxOutputBytes: cfg.maxToolOutputBytes)
+    } else if toolName == "run_command" {
+        res = toolRunCommand(
+            workspaceRoot: cfg.workspaceRoot,
+            mode: cfg.permissionMode,
+            defaultTimeoutMs: cfg.shellTimeoutMs,
+            maxOutputBytes: cfg.maxToolOutputBytes,
+            args: argsJson)
+    } else if toolName == "todo_write" {
+        res = toolTodoWrite(todos: &state.todos, args: argsJson)
+    } else if toolName == "todo_read" {
+        res = toolTodoRead(todos: state.todos)
+    } else if toolName == "web_fetch" {
+        res = toolWebFetch(args: argsJson, maxOutputBytes: cfg.maxToolOutputBytes)
+    } else if spec.category == .Decompiler {
+        let mossRes = executeMossTool(
+            session: &state.mossSession,
+            defaultTargetPath: cfg.defaultTargetPath,
+            defaultClassEntry: cfg.defaultClassEntry,
+            toolName: toolName,
+            argsJson: argsJson,
+            readOnly: cfg.permissionMode == .ReadOnly)
+        res = ToolExecOutput(
+            ok: mossRes.ok,
+            output: truncateText(text: mossRes.output, maxBytes: cfg.maxToolOutputBytes),
+            proposedRename: mossRes.proposedRename,
+            renameClass: mossRes.renameClass,
+            renameSymbol: mossRes.renameSymbol,
+            renameNewName: mossRes.renameNewName,
+            renameReason: mossRes.renameReason)
+    } else if spec.category == .ExternalMcp {
+        let sIdx = findExternalMcpServerById(servers: state.externalServers, id: spec.externalServerId)
+        if sIdx < 0 {
+            res = ToolExecOutput(ok: false, output: "External MCP server #\(spec.externalServerId) is no longer configured.")
+        } else {
+            res = mcpClientCallTool(
+                server: state.externalServers[sIdx],
+                originalToolName: spec.externalOriginalName,
+                argsJson: argsJson,
+                maxOutputBytes: cfg.maxToolOutputBytes)
+        }
+    }
+
+    if res.ok {
+        &state.consecutiveErrors = 0
+    } else {
+        &state.consecutiveErrors += 1
+    }
+    return res
+}
+
+// =========================================================================
+// Context Compaction for Long Multi-Round Autonomous Runs
+// =========================================================================
+
+func estimateConversationTokens(messages: borrowing [LlmMessage]): Int {
+    var total = 0
+    var i = 0
+    while i < messages.count {
+        total += estimateLlmMessageTokens(msg: messages[i])
+        i += 1
+    }
+    return total
+}
+
+// Compacts bulky older Tool outputs (keeping recent 6 messages intact) when the
+// running conversation approaches the model's prompt budget.
+func compactMessagesIfNeeded(messages: inout [LlmMessage], maxPromptTokens: Int): Bool {
+    let limit = if maxPromptTokens > 0 { (maxPromptTokens * 4) / 5 } else { 48000 }
+    if estimateConversationTokens(messages: messages) <= limit {
+        return false
+    }
+    var compacted = false
+    let keepTail = 6
+    var i = 0
+    while i + keepTail < messages.count {
+        if messages[i].role == .Tool && messages[i].content.count > 600 {
+            let trimmed = truncateText(text: messages[i].content, maxBytes: 420) +
+                "\n... [earlier tool output compacted to preserve context budget]"
+            &messages[i] = makeToolLlmMessage(callId: messages[i].toolCallId, content: trimmed)
+            compacted = true
+        }
+        i += 1
+    }
+    return compacted
+}
+
+// =========================================================================
+// Scripted Multi-Round Harness Runner (for Offline / Automated Smoke Tests)
+// =========================================================================
+
+struct ScriptedHarnessResult {
+    let ok: Bool
+    let roundsExecuted: Int
+    let finalAssistantText: String
+    let diffs: [DiffCard]
+    let todos: [HarnessTodoItem]
+    let totalToolCalls: Int
+    let errorMessage: String
+}
+
+// Runs the full HarnessState + ToolRegistry + multi-round message/compaction loop
+// against a sequence of scripted model outcomes (purely deterministic for tests).
+func runScriptedHarnessLoop(
+    cfg: borrowing HarnessConfig,
+    userPrompt: borrowing String,
+    scriptedTurns: borrowing [LlmTurnOutcome],
+    maxPromptTokens: Int): ScriptedHarnessResult {
+    var hState = newHarnessState(cfg: cfg, initialTodos: [])
+    let sysPrompt = buildHarnessSystemPrompt(
+        cfg: cfg,
+        registry: hState.registry,
+        classDisplayName: cfg.defaultClassEntry,
+        selectedEntry: cfg.defaultClassEntry)
+    var messages = buildBudgetedConversationMessages(
+        systemPrompt: sysPrompt,
+        history: [],
+        currentUserPrompt: userPrompt,
+        maxPromptTokens: maxPromptTokens)
+
+    var collectedDiffs: [DiffCard] = []
+    var fullText = ""
+    var round = 0
+    let maxRounds = if cfg.maxRounds > 0 { cfg.maxRounds } else { 32 }
+
+    while round < maxRounds && round < scriptedTurns.count {
+        let outcome = scriptedTurns[round]
+        round += 1
+        let _compacted = compactMessagesIfNeeded(messages: &messages, maxPromptTokens: maxPromptTokens)
+
+        if !outcome.ok {
+            return ScriptedHarnessResult(
+                ok: false,
+                roundsExecuted: round,
+                finalAssistantText: fullText,
+                diffs: collectedDiffs,
+                todos: hState.todos,
+                totalToolCalls: hState.totalToolCalls,
+                errorMessage: outcome.errorMessage)
+        }
+        if outcome.assistantText.count > 0 {
+            if fullText.count > 0 { fullText = fullText + "\n\n" }
+            fullText = fullText + outcome.assistantText
+        }
+        if outcome.toolCalls.count == 0 {
+            return ScriptedHarnessResult(
+                ok: true,
+                roundsExecuted: round,
+                finalAssistantText: fullText,
+                diffs: collectedDiffs,
+                todos: hState.todos,
+                totalToolCalls: hState.totalToolCalls,
+                errorMessage: "")
+        }
+
+        var normCalls: [LlmToolCall] = []
+        var ti = 0
+        while ti < outcome.toolCalls.count {
+            let tc = outcome.toolCalls[ti]
+            let cid = if tc.id.count > 0 { tc.id } else { "call_\(round)_\(ti)" }
+            &normCalls.append(element: LlmToolCall(
+                id: cid,
+                name: tc.name,
+                arguments: if tc.arguments.count > 0 { tc.arguments } else { "{}" }))
+            ti += 1
+        }
+        &messages.append(element: makeAssistantLlmMessage(
+            content: outcome.assistantText,
+            reasoning: outcome.reasoning,
+            toolCalls: normCalls))
+
+        var ei = 0
+        while ei < normCalls.count {
+            let tc = normCalls[ei]
+            var outText = ""
+            match parseJson(input: tc.arguments) {
+                .Ok(parsedArgs) => {
+                    let res = dispatchHarnessTool(
+                        state: &hState,
+                        cfg: cfg,
+                        toolName: tc.name,
+                        argsJson: parsedArgs)
+                    outText = res.output
+                    match res.diff {
+                        .Some(d) => { &collectedDiffs.append(element: d) },
+                        .None => {},
+                    }
+                },
+                .Err(err) => {
+                    outText = "Invalid JSON tool arguments for '\(tc.name)': " + err
+                },
+            }
+            &messages.append(element: makeToolLlmMessage(callId: tc.id, content: outText))
+            ei += 1
+        }
+    }
+
+    return ScriptedHarnessResult(
+        ok: true,
+        roundsExecuted: round,
+        finalAssistantText: fullText,
+        diffs: collectedDiffs,
+        todos: hState.todos,
+        totalToolCalls: hState.totalToolCalls,
+        errorMessage: "")
+}

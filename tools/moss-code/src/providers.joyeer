@@ -847,6 +847,11 @@ struct AgentStreamRequest {
     let copilotEndpoint: String
     let copilotSessionExpiresAt: Int
     let attachActiveContext: Bool
+    let workspaceRoot: String
+    let harnessMode: HarnessPermissionMode
+    let harnessMaxRounds: Int
+    let externalMcpServers: [ExternalMcpServerConfig]
+    let initialTodos: [HarnessTodoItem]
     let targetPath: String
     let selectedEntry: String
     let classDisplayName: String
@@ -858,25 +863,23 @@ struct AgentStreamRequest {
 }
 
 func buildDecompilerSystemPrompt(req: borrowing AgentStreamRequest): String {
-    // Keep general chat sessions completely clean with zero hidden prompt/context
-    // until the user explicitly enables binary context attachment.
-    if !req.attachActiveContext {
-        return ""
-    }
-    var text = "You are Moss Code, a concise, capable AI coding and JVM reverse-engineering assistant.\n" +
-        "Respond directly and clearly in the user's language, using clean Markdown and fenced code blocks.\n" +
-        "When inspecting or decompiling JVM bytecode/CFG, treat bytecode and CFG as strict ground truth—never invent behavior absent from the instructions. " +
-        "When asked to decompile, output clean Java inside a ```java block, and use moss_* tools whenever you need to inspect other classes, methods, or control-flow graphs or propose renames.\n"
-    if req.targetPath.count > 0 {
-        text = text + "\nActive binary target: " + req.targetPath
-        if req.classDisplayName.count > 0 {
-            text = text + "\nActive class: " + req.classDisplayName
-        }
-        if req.selectedEntry.count > 0 {
-            text = text + " (archive entry: " + req.selectedEntry + ")"
-        }
-    }
-    return text
+    let effRoot = resolveEffectiveWorkspaceRoot(configuredRoot: req.workspaceRoot)
+    let hCfg = HarnessConfig(
+        workspaceRoot: effRoot,
+        permissionMode: req.harnessMode,
+        maxRounds: req.harnessMaxRounds,
+        enableWorkspaceTools: true,
+        enableDecompilerTools: req.attachActiveContext && req.targetPath.count > 0,
+        enableWebFetch: true,
+        defaultTargetPath: req.targetPath,
+        defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
+        externalMcpServers: req.externalMcpServers)
+    let reg = buildHarnessRegistry(cfg: hCfg)
+    return buildHarnessSystemPrompt(
+        cfg: hCfg,
+        registry: reg,
+        classDisplayName: req.classDisplayName,
+        selectedEntry: req.selectedEntry)
 }
 
 func buildInitialUserMessage(req: borrowing AgentStreamRequest): String {
@@ -898,6 +901,7 @@ func dispatchModelTurn(
     headers: borrowing String,
     messages: borrowing [LlmMessage],
     includeTools: Bool,
+    toolsJson: JsonValue,
     sessionId: Int,
     messageId: Int,
     stream: borrowing StreamSender<AppAction>): LlmTurnOutcome {
@@ -909,7 +913,8 @@ func dispatchModelTurn(
             includeTools: includeTools,
             sessionId: sessionId,
             messageId: messageId,
-            stream: stream),
+            stream: stream,
+            toolsJson: toolsJson),
         .Responses => streamResponsesTurn(
             cfg: cfg,
             headers: headers,
@@ -917,7 +922,8 @@ func dispatchModelTurn(
             includeTools: includeTools,
             sessionId: sessionId,
             messageId: messageId,
-            stream: stream),
+            stream: stream,
+            toolsJson: toolsJson),
     }
 }
 
@@ -925,20 +931,48 @@ func runAgentLoop(
     req: borrowing AgentStreamRequest,
     cfg: borrowing LlmRequestConfig,
     deferAuthError: Bool): AgentLoopOutcome {
+    let effRoot = resolveEffectiveWorkspaceRoot(configuredRoot: req.workspaceRoot)
+    let hCfg = HarnessConfig(
+        workspaceRoot: effRoot,
+        permissionMode: req.harnessMode,
+        maxRounds: if req.harnessMaxRounds > 0 { req.harnessMaxRounds } else { 32 },
+        maxToolOutputBytes: 24000,
+        shellTimeoutMs: 30000,
+        enableWorkspaceTools: true,
+        enableDecompilerTools: req.attachActiveContext && req.targetPath.count > 0,
+        enableWebFetch: true,
+        defaultTargetPath: req.targetPath,
+        defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
+        externalMcpServers: req.externalMcpServers)
+
+    var hState = newHarnessState(cfg: hCfg, initialTodos: req.initialTodos)
+    let sysPrompt = buildHarnessSystemPrompt(
+        cfg: hCfg,
+        registry: hState.registry,
+        classDisplayName: req.classDisplayName,
+        selectedEntry: req.selectedEntry)
+
     var messages = buildBudgetedConversationMessages(
-        systemPrompt: buildDecompilerSystemPrompt(req: req),
+        systemPrompt: sysPrompt,
         history: req.history,
         currentUserPrompt: buildInitialUserMessage(req: req),
         maxPromptTokens: cfg.capabilities.maxPromptTokens)
 
-    var mossSession = newSession()
-    // Only advertise moss_* reverse-engineering tools when binary context is explicitly attached.
-    var allowTools = req.attachActiveContext && req.targetPath.count > 0 && cfg.capabilities.supportsTools
+    let wireToolsJson: JsonValue = match cfg.capabilities.wire {
+        .ChatCompletions => buildChatCompletionsToolsJson(registry: hState.registry),
+        .Responses => buildResponsesToolsJson(registry: hState.registry),
+    }
+    var allowTools = cfg.capabilities.supportsTools && hState.registry.tools.count > 0
     var fullAssistantText = ""
     var nextToolUiId = 1
     var round = 0
-    while round < 8 {
+    let maxRounds = if hCfg.maxRounds > 0 { hCfg.maxRounds } else { 32 }
+
+    while round < maxRounds {
         round += 1
+        let _compacted = compactMessagesIfNeeded(
+            messages: &messages,
+            maxPromptTokens: cfg.capabilities.maxPromptTokens)
         let reqId = "moss-\(req.sessionId)-\(req.messageId)-r\(round)"
         let roundHeaders = buildHeadersForRound(cfg: cfg, round: round, requestId: reqId)
 
@@ -947,6 +981,7 @@ func runAgentLoop(
             headers: roundHeaders,
             messages: messages,
             includeTools: allowTools,
+            toolsJson: wireToolsJson,
             sessionId: req.sessionId,
             messageId: req.messageId,
             stream: req.stream)
@@ -957,7 +992,7 @@ func runAgentLoop(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 name: "Provider",
-                summary: "Model '\(cfg.model)' has no native tool-calling; using pinned bytecode context",
+                summary: "Model '\(cfg.model)' has no native tool-calling; continuing without tools",
                 detail: outcome.errorMessage,
                 status: .Done))
             outcome = dispatchModelTurn(
@@ -965,6 +1000,7 @@ func runAgentLoop(
                 headers: roundHeaders,
                 messages: messages,
                 includeTools: false,
+                toolsJson: .Null,
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 stream: req.stream)
@@ -1029,7 +1065,7 @@ func runAgentLoop(
             reasoning: outcome.reasoning,
             toolCalls: normCalls))
 
-        // Execute each Moss tool in-process and append canonical tool result messages.
+        // Execute each requested harness tool and emit live timeline events, diffs, and todo updates.
         var ei = 0
         while ei < normCalls.count {
             let tc = normCalls[ei]
@@ -1050,15 +1086,27 @@ func runAgentLoop(
             var toolOutput = ""
             match parseJson(input: tc.arguments) {
                 .Ok(parsedArgs) => {
-                    let toolRes = executeMossTool(
-                        session: &mossSession,
-                        defaultTargetPath: req.targetPath,
-                        defaultClassEntry: if req.selectedEntry.count > 0 { req.selectedEntry } else { req.classDisplayName },
+                    let toolRes = dispatchHarnessTool(
+                        state: &hState,
+                        cfg: hCfg,
                         toolName: tc.name,
-                        argsJson: parsedArgs,
-                        readOnly: false)
+                        argsJson: parsedArgs)
                     toolOk = toolRes.ok
                     toolOutput = toolRes.output
+                    match toolRes.diff {
+                        .Some(diffCard) => {
+                            let _df = req.stream.emit(action: .StreamDiff(
+                                sessionId: req.sessionId,
+                                messageId: req.messageId,
+                                diff: diffCard))
+                        },
+                        .None => {},
+                    }
+                    if toolRes.todosChanged {
+                        let _td = req.stream.emit(action: .StreamTodosUpdated(
+                            sessionId: req.sessionId,
+                            todos: hState.todos))
+                    }
                     if toolRes.proposedRename {
                         let _ov = req.stream.emit(action: .ProposeOverlay(
                             className: if toolRes.renameClass.count > 0 { toolRes.renameClass } else { req.classDisplayName },
@@ -1070,6 +1118,7 @@ func runAgentLoop(
                 .Err(parseErr) => {
                     toolOk = false
                     toolOutput = "Invalid JSON tool arguments for '" + tc.name + "': " + parseErr
+                    hState.consecutiveErrors += 1
                 },
             }
 
@@ -1077,7 +1126,7 @@ func runAgentLoop(
                 sessionId: req.sessionId,
                 messageId: req.messageId,
                 callId: uiToolId,
-                detail: truncateText(text: toolOutput, maxBytes: 1200),
+                detail: truncateText(text: toolOutput, maxBytes: 1800),
                 status: if toolOk { .Done } else { .Error })) {
                 return AgentLoopOutcome(ok: false, unauthorized: false, cancelled: true)
             }
@@ -1086,6 +1135,14 @@ func runAgentLoop(
                 callId: tc.id,
                 content: toolOutput))
             ei += 1
+        }
+
+        if hState.consecutiveErrors >= 6 {
+            let _warn = req.stream.emit(action: .StreamError(
+                sessionId: req.sessionId,
+                messageId: req.messageId,
+                error: "Agent harness stopped after \(hState.consecutiveErrors) consecutive tool errors to avoid an infinite retry loop."))
+            return AgentLoopOutcome(ok: false, unauthorized: false, cancelled: false)
         }
     }
 

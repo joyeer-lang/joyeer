@@ -1,0 +1,246 @@
+import Foundation
+import System
+import moss.cli
+
+// =========================================================================
+// Moss Code Agent Harness: Policy, Tool Registry, Todos, & MCP Client Types
+// =========================================================================
+
+enum HarnessPermissionMode {
+    ReadOnly,
+    SafeAuto,
+    FullAuto,
+}
+
+extension HarnessPermissionMode: Equatable {}
+
+func harnessModeToConfigString(mode: HarnessPermissionMode): String {
+    return match mode {
+        .ReadOnly => "read_only",
+        .SafeAuto => "safe_auto",
+        .FullAuto => "full_auto",
+    }
+}
+
+func harnessModeFromConfigString(text: borrowing String): HarnessPermissionMode {
+    if text == "read_only" || text == "read-only" || text == "readonly" { return .ReadOnly }
+    if text == "full_auto" || text == "full-auto" || text == "fullauto" || text == "autopilot" { return .FullAuto }
+    return .SafeAuto
+}
+
+func harnessModeDisplayName(mode: HarnessPermissionMode): String {
+    return match mode {
+        .ReadOnly => "Read-Only",
+        .SafeAuto => "Safe Auto",
+        .FullAuto => "Full Auto",
+    }
+}
+
+func harnessModeShortDescription(mode: HarnessPermissionMode): String {
+    return match mode {
+        .ReadOnly => "Inspect files, search codebase, and analyze binaries without editing or running shell commands.",
+        .SafeAuto => "Read, search, edit workspace files, and run safe shell commands (blocks destructive commands & outside writes).",
+        .FullAuto => "Autonomous execution across files, shell commands, and external MCP tools.",
+    }
+}
+
+struct ExternalMcpServerConfig {
+    let id: Int
+    var name: String
+    var url: String
+    var enabled: Bool
+    var authHeader: String = ""
+}
+
+struct HarnessTodoItem {
+    let id: String
+    var title: String
+    var status: String
+    var notes: String = ""
+}
+
+enum ToolCategory {
+    WorkspaceRead,
+    WorkspaceWrite,
+    Search,
+    Shell,
+    Planning,
+    Web,
+    Decompiler,
+    ExternalMcp,
+}
+
+extension ToolCategory: Equatable {}
+
+struct ToolSpec {
+    let name: String
+    let description: String
+    let category: ToolCategory
+    let isMutating: Bool
+    let properties: [JsonField]
+    let required: [String]
+    let rawInputSchema: JsonValue? = nil
+    let externalServerId: Int = 0
+    let externalOriginalName: String = ""
+}
+
+struct ToolRegistry {
+    var tools: [ToolSpec]
+}
+
+struct ToolExecOutput {
+    let ok: Bool
+    let output: String
+    let diff: DiffCard? = nil
+    let todosChanged: Bool = false
+    let proposedRename: Bool = false
+    let renameClass: String = ""
+    let renameSymbol: String = ""
+    let renameNewName: String = ""
+    let renameReason: String = ""
+}
+
+struct HarnessConfig {
+    let workspaceRoot: String
+    let permissionMode: HarnessPermissionMode = .SafeAuto
+    let maxRounds: Int = 32
+    let maxToolOutputBytes: Int = 24000
+    let shellTimeoutMs: Int = 30000
+    let enableWorkspaceTools: Bool = true
+    let enableDecompilerTools: Bool = false
+    let enableWebFetch: Bool = true
+    let defaultTargetPath: String = ""
+    let defaultClassEntry: String = ""
+    let externalMcpServers: [ExternalMcpServerConfig] = []
+}
+
+struct HarnessState {
+    var mossSession: Session
+    var todos: [HarnessTodoItem]
+    var registry: ToolRegistry
+    var externalServers: [ExternalMcpServerConfig]
+    var filesTouched: [String]
+    var totalToolCalls: Int
+    var consecutiveErrors: Int
+}
+
+func newToolRegistry(): ToolRegistry {
+    return ToolRegistry(tools: [])
+}
+
+func jsonPropBool(desc: String): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("boolean")),
+        JsonField(key: "description", value: .StringVal(desc)),
+    ])
+}
+
+func jsonPropArrayOfObjects(desc: String, itemProps: [JsonField], itemRequired: [String]): JsonValue {
+    var reqArr: [JsonValue] = []
+    var i = 0
+    while i < itemRequired.count {
+        &reqArr.append(element: .StringVal(itemRequired[i]))
+        i += 1
+    }
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("array")),
+        JsonField(key: "description", value: .StringVal(desc)),
+        JsonField(key: "items", value: .ObjectVal([
+            JsonField(key: "type", value: .StringVal("object")),
+            JsonField(key: "properties", value: .ObjectVal(itemProps)),
+            JsonField(key: "required", value: .ArrayVal(reqArr)),
+        ])),
+    ])
+}
+
+func findToolIndex(registry: borrowing ToolRegistry, name: borrowing String): Int {
+    var i = 0
+    while i < registry.tools.count {
+        if registry.tools[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+func registerTool(registry: inout ToolRegistry, spec: ToolSpec): Void {
+    let idx = findToolIndex(registry: registry, name: spec.name)
+    if idx >= 0 {
+        &registry.tools[idx] = spec
+    } else {
+        &registry.tools.append(element: spec)
+    }
+}
+
+func toolParametersJson(spec: borrowing ToolSpec): JsonValue {
+    match spec.rawInputSchema {
+        .Some(schema) => { return schema },
+        .None => {},
+    }
+    var reqArr: [JsonValue] = []
+    var i = 0
+    while i < spec.required.count {
+        &reqArr.append(element: .StringVal(spec.required[i]))
+        i += 1
+    }
+    return .ObjectVal([
+        JsonField(key: "type", value: .StringVal("object")),
+        JsonField(key: "properties", value: .ObjectVal(spec.properties)),
+        JsonField(key: "required", value: .ArrayVal(reqArr)),
+    ])
+}
+
+// Serializes the active registry into OpenAI Chat Completions `tools` array.
+func buildChatCompletionsToolsJson(registry: borrowing ToolRegistry): JsonValue {
+    var out: [JsonValue] = []
+    var i = 0
+    while i < registry.tools.count {
+        let spec = registry.tools[i]
+        &out.append(element: .ObjectVal([
+            JsonField(key: "type", value: .StringVal("function")),
+            JsonField(key: "function", value: .ObjectVal([
+                JsonField(key: "name", value: .StringVal(spec.name)),
+                JsonField(key: "description", value: .StringVal(spec.description)),
+                JsonField(key: "parameters", value: toolParametersJson(spec: spec)),
+            ])),
+        ]))
+        i += 1
+    }
+    return .ArrayVal(out)
+}
+
+// Serializes the active registry into OpenAI Responses API flattened `tools` array.
+func buildResponsesToolsJson(registry: borrowing ToolRegistry): JsonValue {
+    var out: [JsonValue] = []
+    var i = 0
+    while i < registry.tools.count {
+        let spec = registry.tools[i]
+        &out.append(element: .ObjectVal([
+            JsonField(key: "type", value: .StringVal("function")),
+            JsonField(key: "name", value: .StringVal(spec.name)),
+            JsonField(key: "description", value: .StringVal(spec.description)),
+            JsonField(key: "parameters", value: toolParametersJson(spec: spec)),
+            JsonField(key: "strict", value: .BoolVal(false)),
+        ]))
+        i += 1
+    }
+    return .ArrayVal(out)
+}
+
+func appendUniquePath(list: inout [String], path: borrowing String): Void {
+    var i = 0
+    while i < list.count {
+        if list[i] == path { return }
+        i += 1
+    }
+    &list.append(element: path)
+}
+
+func isToolAllowedByMode(spec: borrowing ToolSpec, mode: HarnessPermissionMode): Bool {
+    return match mode {
+        .ReadOnly => !spec.isMutating && spec.category != .Shell,
+        .SafeAuto => true,
+        .FullAuto => true,
+    }
+}
