@@ -385,7 +385,13 @@ func isErrWebSocket(r: Result<WebSocket, String>): Bool {
     }
 }
 
-func runWindowsLoopbackTests(): Int {
+@platform(windows, macos)
+func shouldRunNativeLoopbackTests(): Bool { return true }
+
+@platform(linux)
+func shouldRunNativeLoopbackTests(): Bool { return false }
+
+func runNativeLoopbackTests(): Int {
     return match tcpListen(address: "127.0.0.1", port: 0, backlog: 8) {
         .Ok(listener) => {
             var subFailures = 0
@@ -571,9 +577,9 @@ func main(args: [String]): Int {
     failures = failures + check(name: "ws rejects non-positive timeout",
         ok: isErrWebSocket(r: openWebSocket(useTls: false, host: "127.0.0.1", port: 80, path: "/ws", timeoutMs: 0)))
 
-    // Native loopback HTTP + SSE + WebSocket end-to-end test on Windows (WinHTTP).
-    if isWindows() {
-        failures = failures + runWindowsLoopbackTests()
+    // Native loopback HTTP + SSE + WebSocket end-to-end test (Windows WinHTTP / macOS NSURLSession).
+    if shouldRunNativeLoopbackTests() {
+        failures = failures + runNativeLoopbackTests()
     }
 
     if failures == 0 { print(value: "Http tests passed") }
