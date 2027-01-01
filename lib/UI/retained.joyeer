@@ -1041,7 +1041,7 @@ public func layoutRetainedTree(
             let n = tree.nodes[i]
             hasWrapped = true
             let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
-            let display = if n.isTextArea && n.text.count == 0 {
+            let display = if n.isTextArea && n.text.count == 0 && n.imePreedit.count == 0 {
                 n.placeholder
             } else if n.isTextArea && n.imePreedit.count > 0 {
                 sliceUtf8(text: n.text, startByte: 0, endByte: n.caretByte) +
@@ -1117,7 +1117,7 @@ public func layoutRetainedTree(
                 let box = tree.layoutTree.layoutOf(node: n.layoutId)
                 let contentW = maxFloat(a: 20.0, b: box.width - n.style.flex.padding.left - n.style.flex.padding.right)
                 let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
-                let display = if n.isTextArea && n.text.count == 0 {
+                let display = if n.isTextArea && n.text.count == 0 && n.imePreedit.count == 0 {
                     n.placeholder
                 } else if n.isTextArea && n.imePreedit.count > 0 {
                     sliceUtf8(text: n.text, startByte: 0, endByte: n.caretByte) +
@@ -1690,6 +1690,31 @@ public func setFocus(tree: inout RetainedTree, nodeIdx: Int): Bool {
     return true
 }
 
+// Computes the starting logical Y coordinate for a TextArea's line stack.
+// Vertically centers compact single-line inputs when MinHeight adds vertical slack,
+// while keeping tall multi-line text areas top-aligned.
+func textAreaContentStartY(n: RetainedNode): Float {
+    let padTop = n.style.flex.padding.top
+    let padBottom = n.style.flex.padding.bottom
+    let innerH = n.paintRect.height - padTop - padBottom
+    let lineH = n.style.fontSize * n.style.lineHeight
+    var totalH: Float = 0.0
+    var li = 0
+    while li < n.wrappedLines.count {
+        totalH = totalH + n.wrappedLines[li].height
+        li += 1
+    }
+    if totalH <= 0.0 {
+        totalH = lineH
+    }
+    let extraY: Float = if n.wrappedLines.count <= 1 && innerH > totalH && innerH < lineH * 2.0 {
+        (innerH - totalH) * 0.5
+    } else {
+        0.0
+    }
+    return n.paintRect.y + padTop + extraY
+}
+
 // Maps a logical point `(x, y)` inside a text/TextArea node to the nearest UTF-8 byte index.
 public func hitTestTextByte(
     tree: RetainedTree,
@@ -1704,7 +1729,8 @@ public func hitTestTextByte(
     if n.text.count == 0 { return 0 }
     let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
     let localX = x - (n.paintRect.x + n.style.flex.padding.left)
-    let localY = y - (n.paintRect.y + n.style.flex.padding.top)
+    let baseY = if n.isTextArea { textAreaContentStartY(n: n) } else { n.paintRect.y + n.style.flex.padding.top }
+    let localY = y - baseY
     if n.wrappedLines.count > 0 {
         var curY: Float = 0.0
         var li = 0
@@ -1744,7 +1770,7 @@ public func caretLogicalRect(
     let n = tree.nodes[nodeIdx]
     let font = fonts.resolve(family: n.style.fontFamily, weight: n.style.fontWeight)
     let baseX = n.paintRect.x + n.style.flex.padding.left
-    let baseY = n.paintRect.y + n.style.flex.padding.top
+    let baseY = if n.isTextArea { textAreaContentStartY(n: n) } else { n.paintRect.y + n.style.flex.padding.top }
     let lineH = n.style.fontSize * n.style.lineHeight
     let caretInDisplay = n.caretByte + n.imePreeditCursor
     if n.wrappedLines.count == 0 || (n.text.count == 0 && n.imePreedit.count == 0) {
@@ -2076,7 +2102,7 @@ func paintNode(
     } else if n.isTextArea {
         let font = fonts.resolve(family: style.fontFamily, weight: style.fontWeight)
         let tx = rect.x + style.flex.padding.left
-        let ty = rect.y + style.flex.padding.top
+        let ty = textAreaContentStartY(n: n)
         let textClip = intersectClipRect(a: clip, b: rect)
         let showPlaceholder = n.text.count == 0 && n.imePreedit.count == 0
         let drawColor = if showPlaceholder {
@@ -2111,7 +2137,8 @@ func paintNode(
                     y: curY,
                     text: wl.text,
                     color: drawColor,
-                    clip: textClip)
+                    clip: textClip,
+                    lineHeight: wl.height)
             }
             // Underline IME preedit segment if present on this line.
             if n.imePreedit.count > 0 {
@@ -2145,9 +2172,11 @@ func paintNode(
                 textSys: &textSys,
                 fonts: fonts,
                 dpiScale: dpiScale)
+            let caretH = maxFloat(a: 14.0, b: cr.height - 2.0)
+            let caretY = cr.y + (cr.height - caretH) * 0.5
             &scene.pushLogicalQuad(
                 quad: Quad(
-                    bounds: Rect(x: cr.x, y: cr.y + 1.0, width: 1.75, height: maxFloat(a: 14.0, b: cr.height - 3.0)),
+                    bounds: Rect(x: cr.x, y: caretY, width: 1.75, height: caretH),
                     clip: textClip,
                     background: colorRgb8(r: 147, g: 197, b: 253),
                     borderColor: colorTransparent(),
@@ -2187,7 +2216,8 @@ func paintNode(
                         y: curY,
                         text: wl.text,
                         color: style.textColor,
-                        clip: clip)
+                        clip: clip,
+                        lineHeight: wl.height)
                 }
                 curY = curY + wl.height
                 li += 1

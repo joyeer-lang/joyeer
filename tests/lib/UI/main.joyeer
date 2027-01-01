@@ -981,6 +981,68 @@ func testM4TextWrapRichTextAreaAndStream(): Result<Void, String> {
     let _imeR = window.setImeRect(rect: cr)
     let _pre = window.imePreeditText()
     let _com = window.imeCommitText()
+
+    // Verify an empty TextArea with active IME preedit (e.g. Pinyin composition) lays out
+    // the preedit text rather than the placeholder, and positions the caret after the preedit.
+    var imeTree = UI.newRetainedTree()
+    var imeActions: [M2TestAction] = []
+    var imeHandlers: [(String): M2TestAction] = []
+    UI.reconcileWithInputs(
+        tree: &imeTree,
+        root: makeM4TestView(draft: ""),
+        actions: &imeActions,
+        changeHandlers: &imeHandlers)
+    let imeComposerIdx = imeTree.findByIdentity(identity: "root/k:composer")
+    if imeComposerIdx < 0 {
+        consume textSys.close()
+        consume window.close()
+        return .Err("empty TextArea node missing for IME preedit test")
+    }
+    let _imeFocus = UI.setFocus(tree: &imeTree, nodeIdx: imeComposerIdx)
+    &imeTree.nodes[imeComposerIdx].imePreedit = "nihao"
+    &imeTree.nodes[imeComposerIdx].imePreeditCursor = 5
+    UI.syncNodeEphemeral(tree: &imeTree, nodeIdx: imeComposerIdx)
+    UI.layoutRetainedTree(
+        tree: &imeTree,
+        textSys: &textSys,
+        fonts: fonts,
+        availableWidth: 360.0,
+        availableHeight: 240.0,
+        dpiScale: 1.0)
+    if imeTree.nodes[imeComposerIdx].wrappedLines.count == 0 ||
+        imeTree.nodes[imeComposerIdx].wrappedLines[0].text != "nihao" {
+        let got = if imeTree.nodes[imeComposerIdx].wrappedLines.count > 0 {
+            imeTree.nodes[imeComposerIdx].wrappedLines[0].text
+        } else {
+            ""
+        }
+        consume textSys.close()
+        consume window.close()
+        return .Err("empty TextArea with IME preedit must lay out preedit 'nihao', got '\(got)'")
+    }
+    let imeCr = UI.caretLogicalRect(
+        tree: imeTree,
+        nodeIdx: imeComposerIdx,
+        textSys: &textSys,
+        fonts: fonts,
+        dpiScale: 1.0)
+    let imeBaseX = imeTree.nodes[imeComposerIdx].paintRect.x + imeTree.nodes[imeComposerIdx].style.flex.padding.left
+    if imeCr.x <= imeBaseX {
+        consume textSys.close()
+        consume window.close()
+        return .Err("caretLogicalRect did not advance across IME preedit in empty TextArea")
+    }
+    let imeRect = imeTree.nodes[imeComposerIdx].paintRect
+    let boxMidY = imeRect.y + imeRect.height * 0.5
+    let caretMidY = imeCr.y + imeCr.height * 0.5
+    let dy = if boxMidY >= caretMidY { boxMidY - caretMidY } else { caretMidY - boxMidY }
+    if dy > 0.5 {
+        consume textSys.close()
+        consume window.close()
+        return .Err("compact single-line TextArea caret vertical midline (\(caretMidY)) not centered in box (\(boxMidY))")
+    }
+    let _imeClear = window.setImeRect(rect: UI.Rect(x: 0.0, y: 0.0, width: 0.0, height: 0.0))
+
     let _cur1 = window.setCursor(kind: .IBeam)
     let _cur2 = window.setCursor(kind: .Default)
     match UI.clipboardWrite(text: "joyeer-m4-clip") {
