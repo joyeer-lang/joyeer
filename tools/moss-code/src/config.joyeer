@@ -27,6 +27,9 @@ struct PersistedConfig {
     let mcpReadOnly: Bool
     let lastTargetPath: String
     let sessionGroups: [SessionGroup] = []
+    let harnessMode: HarnessPermissionMode = .SafeAuto
+    let harnessMaxRounds: Int = 32
+    let externalMcpServers: [ExternalMcpServerConfig] = []
 }
 
 func trimAsciiSpaces(text: borrowing String): String {
@@ -474,6 +477,16 @@ func serializeSessionGroupJson(g: borrowing SessionGroup): JsonValue {
     ])
 }
 
+func serializeExternalMcpJson(s: borrowing ExternalMcpServerConfig): JsonValue {
+    return .ObjectVal([
+        JsonField(key: "id", value: .IntVal(s.id)),
+        JsonField(key: "name", value: .StringVal(s.name)),
+        JsonField(key: "url", value: .StringVal(s.url)),
+        JsonField(key: "enabled", value: .BoolVal(s.enabled)),
+        JsonField(key: "auth_header", value: .StringVal(s.authHeader)),
+    ])
+}
+
 func serializeConfigJson(cfg: borrowing PersistedConfig): String {
     var provArr: [JsonValue] = []
     var i = 0
@@ -487,6 +500,12 @@ func serializeConfigJson(cfg: borrowing PersistedConfig): String {
         &grpArr.append(element: serializeSessionGroupJson(g: cfg.sessionGroups[gi]))
         gi += 1
     }
+    var extArr: [JsonValue] = []
+    var ei = 0
+    while ei < cfg.externalMcpServers.count {
+        &extArr.append(element: serializeExternalMcpJson(s: cfg.externalMcpServers[ei]))
+        ei += 1
+    }
     let root = JsonValue.ObjectVal([
         JsonField(key: "active_provider_id", value: .IntVal(cfg.activeProviderId)),
         JsonField(key: "providers", value: .ArrayVal(provArr)),
@@ -495,6 +514,9 @@ func serializeConfigJson(cfg: borrowing PersistedConfig): String {
         JsonField(key: "mcp_read_only", value: .BoolVal(cfg.mcpReadOnly)),
         JsonField(key: "last_target_path", value: .StringVal(cfg.lastTargetPath)),
         JsonField(key: "session_groups", value: .ArrayVal(grpArr)),
+        JsonField(key: "harness_mode", value: .StringVal(harnessModeToConfigString(mode: cfg.harnessMode))),
+        JsonField(key: "harness_max_rounds", value: .IntVal(cfg.harnessMaxRounds)),
+        JsonField(key: "external_mcp_servers", value: .ArrayVal(extArr)),
     ])
     return stringifyJson(value: root)
 }
@@ -602,6 +624,39 @@ func deserializeSessionGroupsJson(doc: borrowing JsonValue, fallback: borrowing 
     return fallback
 }
 
+func deserializeExternalMcpJson(doc: borrowing JsonValue, fallback: borrowing [ExternalMcpServerConfig]): [ExternalMcpServerConfig] {
+    match jsonObjectGet(value: doc, key: "external_mcp_servers") {
+        .Some(arrVal) => match jsonAsArray(value: arrVal) {
+            .Some(items) => {
+                var out: [ExternalMcpServerConfig] = []
+                var i = 0
+                while i < items.count {
+                    let item = items[i]
+                    let rawId = jsonIntOrDefault(obj: item, key: "id", fallback: i + 1)
+                    let sid = if rawId > 0 { rawId } else { i + 1 }
+                    let name = trimAsciiSpaces(text: jsonStringOrDefault(obj: item, key: "name", fallback: "mcp-\(sid)"))
+                    let url = trimAsciiSpaces(text: jsonStringOrDefault(obj: item, key: "url", fallback: ""))
+                    let enabled = jsonBoolOrDefault(obj: item, key: "enabled", fallback: true)
+                    let authHeader = jsonStringOrDefault(obj: item, key: "auth_header", fallback: "")
+                    if url.count > 0 {
+                        &out.append(element: ExternalMcpServerConfig(
+                            id: sid,
+                            name: if name.count > 0 { name } else { "mcp-\(sid)" },
+                            url: url,
+                            enabled: enabled,
+                            authHeader: authHeader))
+                    }
+                    i += 1
+                }
+                return out
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    return fallback
+}
+
 func deserializeConfigJson(text: borrowing String, defaults: borrowing PersistedConfig): PersistedConfig {
     let doc = match parseJson(input: text) {
         .Ok(v) => v,
@@ -612,6 +667,14 @@ func deserializeConfigJson(text: borrowing String, defaults: borrowing Persisted
     let mcpReadOnly = jsonBoolOrDefault(obj: doc, key: "mcp_read_only", fallback: defaults.mcpReadOnly)
     let lastTarget = jsonStringOrDefault(obj: doc, key: "last_target_path", fallback: defaults.lastTargetPath)
     let sessionGroups = deserializeSessionGroupsJson(doc: doc, fallback: defaults.sessionGroups)
+    let harnessModeStr = jsonStringOrDefault(
+        obj: doc,
+        key: "harness_mode",
+        fallback: harnessModeToConfigString(mode: defaults.harnessMode))
+    let harnessMode = harnessModeFromConfigString(text: harnessModeStr)
+    let rawRounds = jsonIntOrDefault(obj: doc, key: "harness_max_rounds", fallback: defaults.harnessMaxRounds)
+    let harnessMaxRounds = if rawRounds < 4 { 4 } else if rawRounds > 64 { 64 } else { rawRounds }
+    let extMcp = deserializeExternalMcpJson(doc: doc, fallback: defaults.externalMcpServers)
 
     // New multi-provider array schema
     match jsonObjectGet(value: doc, key: "providers") {
@@ -639,7 +702,10 @@ func deserializeConfigJson(text: borrowing String, defaults: borrowing Persisted
                         mcpPort: if mcpPort > 0 && mcpPort <= 65535 { mcpPort } else { defaultMcpPort },
                         mcpReadOnly: mcpReadOnly,
                         lastTargetPath: lastTarget,
-                        sessionGroups: sessionGroups)
+                        sessionGroups: sessionGroups,
+                        harnessMode: harnessMode,
+                        harnessMaxRounds: harnessMaxRounds,
+                        externalMcpServers: extMcp)
                 },
                 .None => {},
             }

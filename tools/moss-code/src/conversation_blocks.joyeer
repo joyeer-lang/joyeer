@@ -514,6 +514,78 @@ func viewActivityGroup(
     }
 }
 
+func viewDiffCard(messageId: Int, diffIndex: Int, diff: DiffCard): Element<AppAction> {
+    return VStack(
+        gap: 0.0,
+        styles: [
+            .CornerRadius(9.0),
+            .Background(convBgCode()),
+            .Border(width: 1.0, color: convBorderSubtle()),
+        ],
+        key: "diff-card-\(messageId)-\(diffIndex)") {
+        HStack(
+            gap: 8.0,
+            styles: [
+                .Align(.Center),
+                .PaddingXY(horizontal: 11.0, vertical: 6.0),
+                .Background(convBgCodeHeader()),
+                .CornerRadii(Corners(topLeft: 8.0, topRight: 8.0, bottomRight: 0.0, bottomLeft: 0.0)),
+            ]) {
+            Icon(name: .FileCode, size: 12.0, color: convTextSecondary())
+            Text(
+                value: diff.filePath,
+                styles: [
+                    .FontFamily(.Mono),
+                    .FontSize(11.3),
+                    .FontWeight(.Medium),
+                    .Color(convTextPrimary()),
+                    .FlexGrow(1.0),
+                    .MinWidth(.Px(0.0)),
+                ])
+            if diff.additions > 0 {
+                Text(
+                    value: "+\(diff.additions)",
+                    styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.SemiBold), .Color(convStatusDone())])
+            }
+            if diff.deletions > 0 {
+                Text(
+                    value: "-\(diff.deletions)",
+                    styles: [.FontFamily(.Mono), .FontSize(11.0), .FontWeight(.SemiBold), .Color(convStatusError())])
+            }
+        }
+        Divider(color: colorRgba8(r: 255, g: 255, b: 255, a: 10))
+        VStack(gap: 1.0, styles: [.PaddingXY(horizontal: 8.0, vertical: 6.0)]) {
+            for dl in diff.lines {
+                let prefix = match dl.kind {
+                    .Added => "+ ",
+                    .Removed => "- ",
+                    .Context => "  ",
+                }
+                let lineBg = match dl.kind {
+                    .Added => colorRgba8(r: 34, g: 197, b: 94, a: 24),
+                    .Removed => colorRgba8(r: 239, g: 68, b: 68, a: 24),
+                    .Context => colorTransparent(),
+                }
+                let lineFg = match dl.kind {
+                    .Added => colorRgb8(r: 187, g: 247, b: 208),
+                    .Removed => colorRgb8(r: 254, g: 202, b: 202),
+                    .Context => convTextSecondary(),
+                }
+                Text(
+                    value: prefix + dl.text,
+                    styles: [
+                        .FontFamily(.Mono),
+                        .FontSize(11.5),
+                        .Color(lineFg),
+                        .Background(lineBg),
+                        .PaddingXY(horizontal: 6.0, vertical: 1.5),
+                        .CornerRadius(3.0),
+                    ])
+            }
+        }
+    }
+}
+
 func viewErrorCallout(text: String): Element<AppAction> {
     return HStack(
         gap: 9.0,

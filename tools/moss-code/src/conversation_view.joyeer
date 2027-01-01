@@ -179,6 +179,12 @@ func viewAssistantMessage(msg: ChatMessage): Element<AppAction> {
                     }
                     cursor += 1
                 },
+                .Diff(di) => {
+                    if di >= 0 && di < msg.diffs.count {
+                        viewDiffCard(messageId: msg.id, diffIndex: di, diff: msg.diffs[di])
+                    }
+                    cursor += 1
+                },
                 .Error(ei) => {
                     if ei >= 0 && ei < msg.errorBlocks.count {
                         viewErrorCallout(text: msg.errorBlocks[ei])

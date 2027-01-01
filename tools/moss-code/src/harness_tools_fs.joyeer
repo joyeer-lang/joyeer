@@ -1,0 +1,1092 @@
+import Foundation
+import System
+
+// =========================================================================
+// Moss Code Agent Harness: Workspace Sandbox, Diff Engine, File & Search Tools
+// =========================================================================
+
+// Converts slashes to `/` for uniform lexical comparison while preserving drive prefixes.
+func toForwardSlashes(path: borrowing String): String {
+    var out = ""
+    var i = 0
+    while i < path.count {
+        if path[i] == 92 {
+            out = out + "/"
+        } else {
+            out = out + substring(text: path, start: i, end: i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+func isAbsoluteFsPath(path: borrowing String): Bool {
+    if path.count == 0 { return false }
+    if path[0] == 47 || path[0] == 92 { return true }
+    if path.count >= 3 && path[1] == 58 && (path[2] == 47 || path[2] == 92) {
+        let c = path[0]
+        return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    }
+    return false
+}
+
+// Lexically normalizes `.` and `..` segments without hitting the filesystem.
+func normalizeLexicalPath(rawPath: borrowing String): String {
+    let unified = toForwardSlashes(path: trimAsciiSpaces(text: rawPath))
+    if unified.count == 0 { return "" }
+
+    var prefix = ""
+    var rest = unified
+    if hasPrefix(text: unified, prefix: "//") {
+        prefix = "//"
+        rest = substring(text: unified, start: 2, end: unified.count)
+    } else if unified[0] == 47 {
+        prefix = "/"
+        rest = substring(text: unified, start: 1, end: unified.count)
+    } else if unified.count >= 2 && unified[1] == 58 {
+        let c = unified[0]
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+            if unified.count >= 3 && unified[2] == 47 {
+                prefix = substring(text: unified, start: 0, end: 3)
+                rest = substring(text: unified, start: 3, end: unified.count)
+            } else {
+                prefix = substring(text: unified, start: 0, end: 2)
+                rest = substring(text: unified, start: 2, end: unified.count)
+            }
+        }
+    }
+
+    let isAbs = prefix.count > 0
+    var parts: [String] = []
+    var start = 0
+    var i = 0
+    while i <= rest.count {
+        if i == rest.count || rest[i] == 47 {
+            if i > start {
+                let seg = substring(text: rest, start: start, end: i)
+                if seg == "." {
+                    // skip
+                } else if seg == ".." {
+                    if parts.count > 0 && parts[parts.count - 1] != ".." {
+                        let _popped = &parts.removeLast()
+                    } else if !isAbs {
+                        &parts.append(element: "..")
+                    }
+                } else {
+                    &parts.append(element: seg)
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+
+    var out = prefix
+    var pi = 0
+    while pi < parts.count {
+        if pi > 0 { out = out + "/" }
+        out = out + parts[pi]
+        pi += 1
+    }
+    if out.count == 0 {
+        return "."
+    }
+    return out
+}
+
+func isPathInsideRoot(rootNorm: borrowing String, targetNorm: borrowing String): Bool {
+    if rootNorm.count == 0 || targetNorm.count == 0 { return false }
+    if rootNorm == "/" { return hasPrefix(text: targetNorm, prefix: "/") }
+    if targetNorm == rootNorm { return true }
+    let rootWithSlash = if hasSuffix(text: rootNorm, suffix: "/") {
+        rootNorm
+    } else {
+        rootNorm + "/"
+    }
+    if isWindows() {
+        // Case-insensitive prefix match on Windows paths.
+        if targetNorm.count < rootWithSlash.count { return false }
+        let head = substring(text: targetNorm, start: 0, end: rootWithSlash.count)
+        return containsAsciiCaseInsensitive(haystack: head, needle: rootWithSlash)
+    }
+    return hasPrefix(text: targetNorm, prefix: rootWithSlash)
+}
+
+func relativeWorkspacePath(rootNorm: borrowing String, targetNorm: borrowing String): String {
+    if targetNorm == rootNorm { return "." }
+    let rootWithSlash = if hasSuffix(text: rootNorm, suffix: "/") {
+        rootNorm
+    } else {
+        rootNorm + "/"
+    }
+    if targetNorm.count > rootWithSlash.count && isPathInsideRoot(rootNorm: rootNorm, targetNorm: targetNorm) {
+        return substring(text: targetNorm, start: rootWithSlash.count, end: targetNorm.count)
+    }
+    return targetNorm
+}
+
+func resolveEffectiveWorkspaceRoot(configuredRoot: borrowing String): String {
+    let trimmed = trimAsciiSpaces(text: configuredRoot)
+    if trimmed.count > 0 {
+        match fileKind(path: trimmed) {
+            .Ok(.Directory) => { return normalizeLexicalPath(rawPath: trimmed) },
+            .Ok(.File) => {
+                let parent = pathDirectory(path: trimmed, windows: isWindows())
+                if parent.count > 0 {
+                    return normalizeLexicalPath(rawPath: parent)
+                }
+            },
+            _ => {},
+        }
+    }
+    return match currentDirectory() {
+        .Ok(cwd) => normalizeLexicalPath(rawPath: cwd),
+        .Err(_) => ".",
+    }
+}
+
+struct ResolvedPath {
+    let absolute: String
+    let relative: String
+    let insideWorkspace: Bool
+}
+
+func resolveWorkspacePath(
+    workspaceRoot: borrowing String,
+    rawPath: borrowing String,
+    requireInside: Bool): Result<ResolvedPath, String> {
+    let rootNorm = normalizeLexicalPath(rawPath: workspaceRoot)
+    if rootNorm.count == 0 {
+        return .Err("Workspace root is not configured.")
+    }
+    let trimmed = trimAsciiSpaces(text: rawPath)
+    if trimmed.count == 0 {
+        return .Ok(ResolvedPath(absolute: rootNorm, relative: ".", insideWorkspace: true))
+    }
+    var i = 0
+    while i < trimmed.count {
+        if trimmed[i] == 0 {
+            return .Err("Path contains invalid NUL byte.")
+        }
+        i += 1
+    }
+    let combined = if isAbsoluteFsPath(path: trimmed) {
+        trimmed
+    } else {
+        rootNorm + "/" + trimmed
+    }
+    let norm = normalizeLexicalPath(rawPath: combined)
+    let inside = isPathInsideRoot(rootNorm: rootNorm, targetNorm: norm)
+    if requireInside && !inside {
+        return .Err("Path '\(rawPath)' resolves outside the workspace root ('\(rootNorm)').")
+    }
+    return .Ok(ResolvedPath(
+        absolute: norm,
+        relative: relativeWorkspacePath(rootNorm: rootNorm, targetNorm: norm),
+        insideWorkspace: inside))
+}
+
+func ensureDirectoryRecursive(dirPath: borrowing String): Result<Void, String> {
+    let norm = normalizeLexicalPath(rawPath: dirPath)
+    if norm.count == 0 || norm == "." || norm == "/" {
+        return .Ok(())
+    }
+    match fileKind(path: norm) {
+        .Ok(.Directory) => { return .Ok(()) },
+        .Ok(_) => { return .Err("Path exists and is not a directory: " + norm) },
+        .Err(_) => {},
+    }
+    let parent = pathDirectory(path: norm, windows: false)
+    if parent.count > 0 && parent != norm {
+        ensureDirectoryRecursive(dirPath: parent)?
+    }
+    return match createDirectory(path: norm) {
+        .Ok(()) => .Ok(()),
+        .Err(.AlreadyExists(_)) => .Ok(()),
+        .Err(_) => {
+            match fileKind(path: norm) {
+                .Ok(.Directory) => .Ok(()),
+                _ => .Err("Failed to create directory: " + norm),
+            }
+        },
+    }
+}
+
+func writeFileAtomicUtf8(path: borrowing String, contents: borrowing String): Result<Void, String> {
+    let parent = pathDirectory(path: path, windows: false)
+    if parent.count > 0 {
+        ensureDirectoryRecursive(dirPath: parent)?
+    }
+    let stamp = match monotonicNanoseconds() {
+        .Ok(ns) => ns,
+        .Err(_) => 1,
+    }
+    let tmpPath = path + ".moss-tmp-\(stamp)"
+    match writeFileNew(path: tmpPath, contents: contents) {
+        .Ok(()) => {},
+        .Err(_) => {
+            let _rm0 = removeFile(path: tmpPath)
+            match writeFileNew(path: tmpPath, contents: contents) {
+                .Ok(()) => {},
+                .Err(_) => { return .Err("Failed to write temporary file for: " + path) },
+            }
+        },
+    }
+    return match replaceFile(source: tmpPath, destination: path) {
+        .Ok(()) => .Ok(()),
+        .Err(_) => {
+            let _rm1 = removeFile(path: tmpPath)
+            return .Err("Failed to atomically replace file: " + path)
+        },
+    }
+}
+
+func isBinaryBytes(text: borrowing String): Bool {
+    var limit = text.count
+    if limit > 4096 { limit = 4096 }
+    var i = 0
+    while i < limit {
+        if text[i] == 0 { return true }
+        i += 1
+    }
+    return false
+}
+
+// =========================================================================
+// Unified Diff / DiffCard Generator
+// =========================================================================
+
+func buildDiffCard(
+    filePath: borrowing String,
+    oldText: borrowing String,
+    newText: borrowing String,
+    maxDisplayLines: Int): DiffCard {
+    let oldLines: [String] = if oldText.count == 0 { [] } else { splitTextLines(text: oldText) }
+    let newLines: [String] = if newText.count == 0 { [] } else { splitTextLines(text: newText) }
+
+    var prefix = 0
+    while prefix < oldLines.count && prefix < newLines.count && oldLines[prefix] == newLines[prefix] {
+        prefix += 1
+    }
+
+    var oldEnd = oldLines.count
+    var newEnd = newLines.count
+    while oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] == newLines[newEnd - 1] {
+        oldEnd -= 1
+        newEnd -= 1
+    }
+
+    let deletions = oldEnd - prefix
+    let additions = newEnd - prefix
+    let ctxBefore = if prefix > 2 { prefix - 2 } else { 0 }
+    let ctxAfterOld = if oldEnd + 2 < oldLines.count { oldEnd + 2 } else { oldLines.count }
+
+    var lines: [DiffLine] = []
+    var i = ctxBefore
+    while i < prefix && lines.count < maxDisplayLines {
+        &lines.append(element: DiffLine(kind: .Context, text: oldLines[i]))
+        i += 1
+    }
+    var di = prefix
+    while di < oldEnd && lines.count < maxDisplayLines {
+        &lines.append(element: DiffLine(kind: .Removed, text: oldLines[di]))
+        di += 1
+    }
+    var ai = prefix
+    while ai < newEnd && lines.count < maxDisplayLines {
+        &lines.append(element: DiffLine(kind: .Added, text: newLines[ai]))
+        ai += 1
+    }
+    var ci = oldEnd
+    while ci < ctxAfterOld && lines.count < maxDisplayLines {
+        &lines.append(element: DiffLine(kind: .Context, text: oldLines[ci]))
+        ci += 1
+    }
+
+    return DiffCard(
+        filePath: filePath,
+        additions: additions,
+        deletions: deletions,
+        lines: lines)
+}
+
+func formatDiffSummaryText(diff: borrowing DiffCard): String {
+    var out = "Diff for " + diff.filePath + " (+\(diff.additions) -\(diff.deletions)):\n"
+    var i = 0
+    while i < diff.lines.count {
+        let dl = diff.lines[i]
+        let sign = match dl.kind {
+            .Added => "+ ",
+            .Removed => "- ",
+            .Context => "  ",
+        }
+        out = out + sign + dl.text + "\n"
+        i += 1
+    }
+    return out
+}
+
+// =========================================================================
+// Sorting, Ignore Rules, & Pure-Joyeer Glob Pattern Matching
+// =========================================================================
+
+func isDefaultIgnoredDir(name: borrowing String): Bool {
+    return name == ".git" ||
+        name == "node_modules" ||
+        name == "out" ||
+        name == "target" ||
+        name == "build" ||
+        name == "__pycache__" ||
+        name == ".venv" ||
+        name == ".idea" ||
+        name == ".vs"
+}
+
+func sortStringsLex(items: inout [String]): Void {
+    var i = 1
+    while i < items.count {
+        let key = items[i]
+        var j = i - 1
+        while j >= 0 && items[j] > key {
+            &items[j + 1] = items[j]
+            j -= 1
+        }
+        &items[j + 1] = key
+        i += 1
+    }
+}
+
+func globMatchSlice(
+    pattern: borrowing String,
+    pi: Int,
+    text: borrowing String,
+    ti: Int): Bool {
+    var p = pi
+    var t = ti
+    while p < pattern.count {
+        let ch = pattern[p]
+        if ch == 42 { // '*'
+            // Check for `**` (matches across path separators).
+            if p + 1 < pattern.count && pattern[p + 1] == 42 {
+                var nextP = p + 2
+                if nextP < pattern.count && pattern[nextP] == 47 {
+                    // `**/` can match zero or more directories.
+                    if globMatchSlice(pattern: pattern, pi: nextP + 1, text: text, ti: t) {
+                        return true
+                    }
+                    var k = t
+                    while k < text.count {
+                        if text[k] == 47 {
+                            if globMatchSlice(pattern: pattern, pi: nextP + 1, text: text, ti: k + 1) {
+                                return true
+                            }
+                        }
+                        k += 1
+                    }
+                    return false
+                }
+                if nextP == pattern.count { return true }
+                var k2 = t
+                while k2 <= text.count {
+                    if globMatchSlice(pattern: pattern, pi: nextP, text: text, ti: k2) {
+                        return true
+                    }
+                    k2 += 1
+                }
+                return false
+            }
+            // Single `*` matches any sequence without `/`.
+            var nextSingle = p + 1
+            while nextSingle < pattern.count && pattern[nextSingle] == 42 {
+                if nextSingle + 1 < pattern.count && pattern[nextSingle + 1] == 42 { break }
+                nextSingle += 1
+            }
+            var k3 = t
+            while k3 <= text.count {
+                if globMatchSlice(pattern: pattern, pi: nextSingle, text: text, ti: k3) {
+                    return true
+                }
+                if k3 == text.count || text[k3] == 47 { break }
+                k3 += 1
+            }
+            return false
+        } else if ch == 63 { // '?'
+            if t >= text.count || text[t] == 47 { return false }
+            p += 1
+            t += 1
+        } else {
+            if t >= text.count || text[t] != ch { return false }
+            p += 1
+            t += 1
+        }
+    }
+    return t == text.count
+}
+
+func matchesGlobPattern(pattern: borrowing String, relPath: borrowing String): Bool {
+    let normPat = toForwardSlashes(path: trimAsciiSpaces(text: pattern))
+    if normPat.count == 0 || normPat == "*" || normPat == "**" || normPat == "**/*" {
+        return true
+    }
+    let normPath = toForwardSlashes(path: relPath)
+    // If pattern has no `/`, match against either full relative path or basename.
+    let hasSlash = findSubstring(text: normPat, needle: "/", startFrom: 0) >= 0
+    if !hasSlash {
+        let leaf = baseFileName(path: normPath)
+        if globMatchSlice(pattern: normPat, pi: 0, text: leaf, ti: 0) {
+            return true
+        }
+    }
+    return globMatchSlice(pattern: normPat, pi: 0, text: normPath, ti: 0)
+}
+
+// =========================================================================
+// Tool 1: read_file (with 1-based line ranges & line numbers)
+// =========================================================================
+
+func toolReadFile(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool,
+    maxOutputBytes: Int): ToolExecOutput {
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: "")
+    if rawPath.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'path'.")
+    }
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    match fileKind(path: resolved.absolute) {
+        .Ok(.Directory) => {
+            return ToolExecOutput(
+                ok: false,
+                output: "'" + resolved.relative + "' is a directory. Use list_dir to inspect its entries.")
+        },
+        .Err(_) => {
+            return ToolExecOutput(ok: false, output: "File not found: " + resolved.relative)
+        },
+        _ => {},
+    }
+    let content = match readFileUtf8(path: resolved.absolute) {
+        .Ok(c) => c,
+        .Err(_) => { return ToolExecOutput(ok: false, output: "Failed to read file: " + resolved.relative) },
+    }
+    if isBinaryBytes(text: content) {
+        return ToolExecOutput(
+            ok: false,
+            output: "Refusing to display binary file '\(resolved.relative)' (\(content.count) bytes).")
+    }
+
+    let lines = splitTextLines(text: content)
+    var startLine = jsonIntOrDefault(obj: args, key: "start_line", fallback: 1)
+    var endLine = jsonIntOrDefault(obj: args, key: "end_line", fallback: 0)
+    if startLine < 1 { startLine = 1 }
+    if endLine <= 0 || endLine > lines.count {
+        endLine = if lines.count < startLine + 249 { lines.count } else { startLine + 249 }
+    }
+    if startLine > lines.count && lines.count > 0 {
+        return ToolExecOutput(
+            ok: true,
+            output: "File '\(resolved.relative)' has \(lines.count) line(s); start_line \(startLine) is past EOF.")
+    }
+
+    var out = "File: \(resolved.relative) (lines \(startLine)-\(endLine) of \(lines.count))\n"
+    var truncated = false
+    var ln = startLine
+    while ln <= endLine && ln <= lines.count {
+        let formatted = "\(ln)| " + lines[ln - 1] + "\n"
+        if out.count + formatted.count > maxOutputBytes {
+            truncated = true
+            break
+        }
+        out = out + formatted
+        ln += 1
+    }
+    if truncated {
+        out = out + "... [output truncated at \(maxOutputBytes) bytes; pass start_line/end_line to read further]\n"
+    } else if endLine < lines.count {
+        out = out + "... [\(lines.count - endLine) more line(s); pass start_line=\(endLine + 1) to continue]\n"
+    }
+    return ToolExecOutput(ok: true, output: out)
+}
+
+// =========================================================================
+// Tool 2: edit_file (exact string replacement + DiffCard generation)
+// =========================================================================
+
+func countOccurrences(haystack: borrowing String, needle: borrowing String): Int {
+    if needle.count == 0 { return 0 }
+    var count = 0
+    var pos = 0
+    while pos + needle.count <= haystack.count {
+        let found = findSubstring(text: haystack, needle: needle, startFrom: pos)
+        if found < 0 { break }
+        count += 1
+        pos = found + needle.count
+    }
+    return count
+}
+
+func replaceOccurrences(
+    haystack: borrowing String,
+    needle: borrowing String,
+    replacement: borrowing String,
+    replaceAll: Bool): String {
+    if needle.count == 0 { return haystack }
+    var out = ""
+    var pos = 0
+    while pos < haystack.count {
+        let found = findSubstring(text: haystack, needle: needle, startFrom: pos)
+        if found < 0 {
+            out = out + substring(text: haystack, start: pos, end: haystack.count)
+            break
+        }
+        out = out + substring(text: haystack, start: pos, end: found) + replacement
+        pos = found + needle.count
+        if !replaceAll {
+            out = out + substring(text: haystack, start: pos, end: haystack.count)
+            break
+        }
+    }
+    return out
+}
+
+func toolEditFile(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool): ToolExecOutput {
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: "")
+    let oldStr = jsonStringOrDefault(obj: args, key: "old_str", fallback: "")
+    let newStr = jsonStringOrDefault(obj: args, key: "new_str", fallback: "")
+    let replaceAll = jsonBoolOrDefault(obj: args, key: "replace_all", fallback: false)
+
+    if rawPath.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'path'.")
+    }
+    if oldStr.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'old_str'.")
+    }
+    if oldStr == newStr {
+        return ToolExecOutput(ok: false, output: "'old_str' and 'new_str' are identical; no edit performed.")
+    }
+
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    let oldContent = match readFileUtf8(path: resolved.absolute) {
+        .Ok(c) => c,
+        .Err(_) => { return ToolExecOutput(ok: false, output: "Cannot read file for editing: " + resolved.relative) },
+    }
+    let matches = countOccurrences(haystack: oldContent, needle: oldStr)
+    if matches == 0 {
+        return ToolExecOutput(
+            ok: false,
+            output: "No match found for 'old_str' in '\(resolved.relative)'. Read the file first and copy exact lines including indentation.")
+    }
+    if matches > 1 && !replaceAll {
+        return ToolExecOutput(
+            ok: false,
+            output: "Found \(matches) occurrences of 'old_str' in '\(resolved.relative)'. Include more surrounding context to make it unique, or pass replace_all=true.")
+    }
+
+    let updated = replaceOccurrences(
+        haystack: oldContent,
+        needle: oldStr,
+        replacement: newStr,
+        replaceAll: replaceAll)
+    match writeFileAtomicUtf8(path: resolved.absolute, contents: updated) {
+        .Ok(()) => {},
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+
+    let diff = buildDiffCard(
+        filePath: resolved.relative,
+        oldText: oldContent,
+        newText: updated,
+        maxDisplayLines: 48)
+    let summary = "Edited \(resolved.relative) (\(matches) replacement(s)).\n" + formatDiffSummaryText(diff: diff)
+    return ToolExecOutput(ok: true, output: summary, diff: .Some(diff))
+}
+
+// =========================================================================
+// Tool 3: create_file
+// =========================================================================
+
+func toolCreateFile(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool): ToolExecOutput {
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: "")
+    let content = jsonStringOrDefault(obj: args, key: "content", fallback: "")
+    let overwrite = jsonBoolOrDefault(obj: args, key: "overwrite", fallback: false)
+
+    if rawPath.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'path'.")
+    }
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+
+    var previous = ""
+    match fileKind(path: resolved.absolute) {
+        .Ok(.Directory) => {
+            return ToolExecOutput(ok: false, output: "Cannot create file over existing directory: " + resolved.relative)
+        },
+        .Ok(_) => {
+            if !overwrite {
+                return ToolExecOutput(
+                    ok: false,
+                    output: "File already exists: '\(resolved.relative)'. Use edit_file to modify it, or pass overwrite=true.")
+            }
+            match readFileUtf8(path: resolved.absolute) {
+                .Ok(old) => { previous = old },
+                .Err(_) => {},
+            }
+        },
+        .Err(_) => {},
+    }
+
+    match writeFileAtomicUtf8(path: resolved.absolute, contents: content) {
+        .Ok(()) => {},
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+
+    let diff = buildDiffCard(
+        filePath: resolved.relative,
+        oldText: previous,
+        newText: content,
+        maxDisplayLines: 48)
+    let verb = if previous.count > 0 { "Overwrote" } else { "Created" }
+    let summary = "\(verb) \(resolved.relative) (\(content.count) bytes, +\(diff.additions) -\(diff.deletions))."
+    return ToolExecOutput(ok: true, output: summary, diff: .Some(diff))
+}
+
+// =========================================================================
+// Tool 4: delete_file
+// =========================================================================
+
+func toolDeleteFile(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool): ToolExecOutput {
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: "")
+    if rawPath.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'path'.")
+    }
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    match fileKind(path: resolved.absolute) {
+        .Ok(.Directory) => {
+            return ToolExecOutput(ok: false, output: "Refusing to delete directory with delete_file: " + resolved.relative)
+        },
+        .Err(_) => {
+            return ToolExecOutput(ok: false, output: "File does not exist: " + resolved.relative)
+        },
+        _ => {},
+    }
+    var oldContent = ""
+    match readFileUtf8(path: resolved.absolute) {
+        .Ok(c) => {
+            if !isBinaryBytes(text: c) && c.count <= 32000 { oldContent = c }
+        },
+        .Err(_) => {},
+    }
+    match removeFile(path: resolved.absolute) {
+        .Ok(()) => {},
+        .Err(_) => { return ToolExecOutput(ok: false, output: "Failed to delete file: " + resolved.relative) },
+    }
+    let diff = buildDiffCard(
+        filePath: resolved.relative,
+        oldText: oldContent,
+        newText: "",
+        maxDisplayLines: 32)
+    return ToolExecOutput(
+        ok: true,
+        output: "Deleted file: \(resolved.relative) (-\(diff.deletions) lines).",
+        diff: .Some(diff))
+}
+
+// =========================================================================
+// Tool 5: list_dir
+// =========================================================================
+
+func collectDirListing(
+    dirAbs: borrowing String,
+    indent: borrowing String,
+    depth: Int,
+    maxDepth: Int,
+    includeHidden: Bool,
+    lines: inout [String],
+    maxEntries: Int): Void {
+    if lines.count >= maxEntries { return }
+    var entries = match listDirectory(path: dirAbs) {
+        .Ok(list) => list,
+        .Err(_) => { return },
+    }
+    sortStringsLex(items: &entries)
+    var i = 0
+    while i < entries.count && lines.count < maxEntries {
+        let name = entries[i]
+        if !includeHidden && (hasPrefix(text: name, prefix: ".") || isDefaultIgnoredDir(name: name)) {
+            i += 1
+            continue
+        }
+        let childAbs = dirAbs + "/" + name
+        let kindTag = match fileKind(path: childAbs) {
+            .Ok(.Directory) => "[DIR] ",
+            .Ok(.Symlink) => "[LNK] ",
+            .Ok(.File) => "[FILE] ",
+            _ => "[?] ",
+        }
+        &lines.append(element: indent + kindTag + name)
+        if kindTag == "[DIR] " && depth < maxDepth {
+            collectDirListing(
+                dirAbs: childAbs,
+                indent: indent + "  ",
+                depth: depth + 1,
+                maxDepth: maxDepth,
+                includeHidden: includeHidden,
+                lines: &lines,
+                maxEntries: maxEntries)
+        }
+        i += 1
+    }
+}
+
+func toolListDir(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool): ToolExecOutput {
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: ".")
+    var maxDepth = jsonIntOrDefault(obj: args, key: "max_depth", fallback: 2)
+    let includeHidden = jsonBoolOrDefault(obj: args, key: "include_hidden", fallback: false)
+    if maxDepth < 1 { maxDepth = 1 }
+    if maxDepth > 4 { maxDepth = 4 }
+
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    match fileKind(path: resolved.absolute) {
+        .Ok(.Directory) => {},
+        .Ok(_) => { return ToolExecOutput(ok: false, output: "Path is not a directory: " + resolved.relative) },
+        .Err(_) => { return ToolExecOutput(ok: false, output: "Directory not found: " + resolved.relative) },
+    }
+
+    var lines: [String] = []
+    collectDirListing(
+        dirAbs: resolved.absolute,
+        indent: "",
+        depth: 1,
+        maxDepth: maxDepth,
+        includeHidden: includeHidden,
+        lines: &lines,
+        maxEntries: 250)
+
+    var out = "Directory: \(resolved.relative) (\(lines.count) entry/entries)\n"
+    var i = 0
+    while i < lines.count {
+        out = out + lines[i] + "\n"
+        i += 1
+    }
+    if lines.count >= 250 {
+        out = out + "... [truncated at 250 entries]\n"
+    }
+    return ToolExecOutput(ok: true, output: out)
+}
+
+// =========================================================================
+// Tool 6: glob (recursive file search with ignore defaults)
+// =========================================================================
+
+func walkFilesForGlob(
+    rootNorm: borrowing String,
+    curDirAbs: borrowing String,
+    pattern: borrowing String,
+    includeHidden: Bool,
+    depth: Int,
+    matches: inout [String],
+    maxResults: Int,
+    visitedCount: inout Int): Void {
+    if depth > 24 || matches.count >= maxResults || visitedCount >= 12000 { return }
+    var entries = match listDirectory(path: curDirAbs) {
+        .Ok(list) => list,
+        .Err(_) => { return },
+    }
+    sortStringsLex(items: &entries)
+    var i = 0
+    while i < entries.count && matches.count < maxResults && visitedCount < 12000 {
+        let name = entries[i]
+        if !includeHidden && (hasPrefix(text: name, prefix: ".") || isDefaultIgnoredDir(name: name)) {
+            i += 1
+            continue
+        }
+        &visitedCount += 1
+        let childAbs = curDirAbs + "/" + name
+        match fileKind(path: childAbs) {
+            .Ok(.Directory) => {
+                walkFilesForGlob(
+                    rootNorm: rootNorm,
+                    curDirAbs: childAbs,
+                    pattern: pattern,
+                    includeHidden: includeHidden,
+                    depth: depth + 1,
+                    matches: &matches,
+                    maxResults: maxResults,
+                    visitedCount: &visitedCount)
+            },
+            .Ok(.File) => {
+                let rel = relativeWorkspacePath(rootNorm: rootNorm, targetNorm: childAbs)
+                if matchesGlobPattern(pattern: pattern, relPath: rel) {
+                    &matches.append(element: rel)
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+}
+
+func toolGlob(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool): ToolExecOutput {
+    let pattern = jsonStringOrDefault(obj: args, key: "pattern", fallback: "**/*")
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: ".")
+    var maxResults = jsonIntOrDefault(obj: args, key: "max_results", fallback: 200)
+    let includeHidden = jsonBoolOrDefault(obj: args, key: "include_hidden", fallback: false)
+    if maxResults < 1 { maxResults = 1 }
+    if maxResults > 500 { maxResults = 500 }
+
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    match fileKind(path: resolved.absolute) {
+        .Ok(.Directory) => {},
+        _ => { return ToolExecOutput(ok: false, output: "Glob search path is not an existing directory: " + resolved.relative) },
+    }
+
+    var matches: [String] = []
+    var visited = 0
+    walkFilesForGlob(
+        rootNorm: normalizeLexicalPath(rawPath: workspaceRoot),
+        curDirAbs: resolved.absolute,
+        pattern: pattern,
+        includeHidden: includeHidden,
+        depth: 0,
+        matches: &matches,
+        maxResults: maxResults,
+        visitedCount: &visited)
+
+    if matches.count == 0 {
+        return ToolExecOutput(ok: true, output: "No files matched pattern '\(pattern)' under '\(resolved.relative)'.")
+    }
+    var out = "Matched \(matches.count) file(s) for '\(pattern)':\n"
+    var i = 0
+    while i < matches.count {
+        out = out + matches[i] + "\n"
+        i += 1
+    }
+    if matches.count >= maxResults {
+        out = out + "... [capped at \(maxResults) results]\n"
+    }
+    return ToolExecOutput(ok: true, output: out)
+}
+
+// =========================================================================
+// Tool 7: grep (recursive text search with glob filter & context lines)
+// =========================================================================
+
+func lineMatchesQuery(line: borrowing String, query: borrowing String, caseInsensitive: Bool): Bool {
+    if caseInsensitive {
+        return containsAsciiCaseInsensitive(haystack: line, needle: query)
+    }
+    return findSubstring(text: line, needle: query, startFrom: 0) >= 0
+}
+
+func grepOneFile(
+    absPath: borrowing String,
+    relPath: borrowing String,
+    query: borrowing String,
+    caseInsensitive: Bool,
+    contextLines: Int,
+    results: inout [String],
+    maxMatches: Int,
+    matchCount: inout Int): Void {
+    if matchCount >= maxMatches { return }
+    let text = match readFilePrefix(path: absPath, maximumBytes: 524288) {
+        .Ok(c) => c,
+        .Err(_) => { return },
+    }
+    if isBinaryBytes(text: text) { return }
+    if !lineMatchesQuery(line: text, query: query, caseInsensitive: caseInsensitive) {
+        return
+    }
+    let lines = splitTextLines(text: text)
+    var i = 0
+    while i < lines.count && matchCount < maxMatches {
+        if lineMatchesQuery(line: lines[i], query: query, caseInsensitive: caseInsensitive) {
+            &matchCount += 1
+            if contextLines > 0 {
+                let startC = if i - contextLines > 0 { i - contextLines } else { 0 }
+                let endC = if i + contextLines < lines.count - 1 { i + contextLines } else { lines.count - 1 }
+                var ci = startC
+                while ci <= endC {
+                    let sep = if ci == i { ":" } else { "-" }
+                    &results.append(element: "\(relPath):\(ci + 1)\(sep) " + truncateText(text: lines[ci], maxBytes: 240))
+                    ci += 1
+                }
+            } else {
+                &results.append(element: "\(relPath):\(i + 1): " + truncateText(text: lines[i], maxBytes: 240))
+            }
+        }
+        i += 1
+    }
+}
+
+func walkFilesForGrep(
+    rootNorm: borrowing String,
+    curDirAbs: borrowing String,
+    query: borrowing String,
+    fileGlob: borrowing String,
+    caseInsensitive: Bool,
+    contextLines: Int,
+    depth: Int,
+    results: inout [String],
+    maxMatches: Int,
+    matchCount: inout Int,
+    filesScanned: inout Int): Void {
+    if depth > 24 || matchCount >= maxMatches || filesScanned >= 4000 { return }
+    var entries = match listDirectory(path: curDirAbs) {
+        .Ok(list) => list,
+        .Err(_) => { return },
+    }
+    sortStringsLex(items: &entries)
+    var i = 0
+    while i < entries.count && matchCount < maxMatches && filesScanned < 4000 {
+        let name = entries[i]
+        if hasPrefix(text: name, prefix: ".") || isDefaultIgnoredDir(name: name) {
+            i += 1
+            continue
+        }
+        let childAbs = curDirAbs + "/" + name
+        match fileKind(path: childAbs) {
+            .Ok(.Directory) => {
+                walkFilesForGrep(
+                    rootNorm: rootNorm,
+                    curDirAbs: childAbs,
+                    query: query,
+                    fileGlob: fileGlob,
+                    caseInsensitive: caseInsensitive,
+                    contextLines: contextLines,
+                    depth: depth + 1,
+                    results: &results,
+                    maxMatches: maxMatches,
+                    matchCount: &matchCount,
+                    filesScanned: &filesScanned)
+            },
+            .Ok(.File) => {
+                let rel = relativeWorkspacePath(rootNorm: rootNorm, targetNorm: childAbs)
+                if fileGlob.count == 0 || matchesGlobPattern(pattern: fileGlob, relPath: rel) {
+                    &filesScanned += 1
+                    grepOneFile(
+                        absPath: childAbs,
+                        relPath: rel,
+                        query: query,
+                        caseInsensitive: caseInsensitive,
+                        contextLines: contextLines,
+                        results: &results,
+                        maxMatches: maxMatches,
+                        matchCount: &matchCount)
+                }
+            },
+            _ => {},
+        }
+        i += 1
+    }
+}
+
+func toolGrep(
+    workspaceRoot: borrowing String,
+    args: borrowing JsonValue,
+    allowOutside: Bool,
+    maxOutputBytes: Int): ToolExecOutput {
+    let query = jsonStringOrDefault(obj: args, key: "pattern", fallback: "")
+    if query.count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'pattern'.")
+    }
+    let rawPath = jsonStringOrDefault(obj: args, key: "path", fallback: ".")
+    let fileGlob = jsonStringOrDefault(obj: args, key: "glob", fallback: "")
+    let caseInsensitive = jsonBoolOrDefault(obj: args, key: "case_insensitive", fallback: false)
+    var contextLines = jsonIntOrDefault(obj: args, key: "context_lines", fallback: 0)
+    var maxMatches = jsonIntOrDefault(obj: args, key: "max_matches", fallback: 80)
+    if contextLines < 0 { contextLines = 0 }
+    if contextLines > 3 { contextLines = 3 }
+    if maxMatches < 1 { maxMatches = 1 }
+    if maxMatches > 200 { maxMatches = 200 }
+
+    let resolved = match resolveWorkspacePath(workspaceRoot: workspaceRoot, rawPath: rawPath, requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    var results: [String] = []
+    var matchCount = 0
+    var filesScanned = 0
+
+    match fileKind(path: resolved.absolute) {
+        .Ok(.File) => {
+            filesScanned = 1
+            grepOneFile(
+                absPath: resolved.absolute,
+                relPath: resolved.relative,
+                query: query,
+                caseInsensitive: caseInsensitive,
+                contextLines: contextLines,
+                results: &results,
+                maxMatches: maxMatches,
+                matchCount: &matchCount)
+        },
+        .Ok(.Directory) => {
+            walkFilesForGrep(
+                rootNorm: normalizeLexicalPath(rawPath: workspaceRoot),
+                curDirAbs: resolved.absolute,
+                query: query,
+                fileGlob: fileGlob,
+                caseInsensitive: caseInsensitive,
+                contextLines: contextLines,
+                depth: 0,
+                results: &results,
+                maxMatches: maxMatches,
+                matchCount: &matchCount,
+                filesScanned: &filesScanned)
+        },
+        _ => {
+            return ToolExecOutput(ok: false, output: "Grep target path not found: " + resolved.relative)
+        },
+    }
+
+    if matchCount == 0 {
+        return ToolExecOutput(
+            ok: true,
+            output: "No matches for '\(query)' in '\(resolved.relative)' (\(filesScanned) file(s) scanned).")
+    }
+
+    var out = "Found \(matchCount) match(es) for '\(query)' (\(filesScanned) file(s) scanned):\n"
+    var i = 0
+    while i < results.count {
+        let line = results[i] + "\n"
+        if out.count + line.count > maxOutputBytes {
+            out = out + "... [output truncated at \(maxOutputBytes) bytes]\n"
+            break
+        }
+        out = out + line
+        i += 1
+    }
+    return ToolExecOutput(ok: true, output: out)
+}

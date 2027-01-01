@@ -1,0 +1,492 @@
+import Foundation
+import Http
+import System
+import moss_code.shell
+
+// =========================================================================
+// Moss Code Agent Harness: Shell Execution, Todo Planner, Web Fetch, & MCP Client
+// =========================================================================
+
+// =========================================================================
+// Shell Command Safety Guard (SafeAuto Mode)
+// =========================================================================
+
+func checkDangerousShellCommand(command: borrowing String): String? {
+    let trimmed = trimAsciiSpaces(text: command)
+    if trimmed.count == 0 {
+        return .Some("Command must not be empty.")
+    }
+    if containsAsciiCaseInsensitive(haystack: trimmed, needle: "rm -rf /") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "rm -fr /") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "rm -rf ~") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "rm -rf *") {
+        return .Some("Blocked destructive recursive delete in Safe Auto mode. Switch to Full Auto if truly intended.")
+    }
+    if containsAsciiCaseInsensitive(haystack: trimmed, needle: ":(){") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "mkfs.") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "dd if=") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "> /dev/sd") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "> /dev/disk") {
+        return .Some("Blocked dangerous disk/fork-bomb command in Safe Auto mode.")
+    }
+    if hasPrefix(text: trimmed, prefix: "sudo ") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: " sudo ") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: ";sudo ") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "&& sudo ") {
+        return .Some("Blocked privilege escalation (`sudo`) in Safe Auto mode. Switch to Full Auto if required.")
+    }
+    if containsAsciiCaseInsensitive(haystack: trimmed, needle: "shutdown ") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "reboot") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "halt ") ||
+        containsAsciiCaseInsensitive(haystack: trimmed, needle: "format c:") {
+        return .Some("Blocked system power/format command in Safe Auto mode.")
+    }
+    return .None
+}
+
+func toolRunCommand(
+    workspaceRoot: borrowing String,
+    mode: HarnessPermissionMode,
+    defaultTimeoutMs: Int,
+    maxOutputBytes: Int,
+    args: borrowing JsonValue): ToolExecOutput {
+    if mode == .ReadOnly {
+        return ToolExecOutput(
+            ok: false,
+            output: "Shell command execution is disabled in Read-Only mode. Switch to Safe Auto or Full Auto to run commands.")
+    }
+    let command = jsonStringOrDefault(obj: args, key: "command", fallback: "")
+    if trimAsciiSpaces(text: command).count == 0 {
+        return ToolExecOutput(ok: false, output: "Missing required parameter 'command'.")
+    }
+    if mode == .SafeAuto {
+        match checkDangerousShellCommand(command: command) {
+            .Some(reason) => { return ToolExecOutput(ok: false, output: reason) },
+            .None => {},
+        }
+    }
+
+    let rawCwd = jsonStringOrDefault(obj: args, key: "working_dir", fallback: ".")
+    let allowOutside = mode == .FullAuto
+    let resolvedCwd = match resolveWorkspacePath(
+        workspaceRoot: workspaceRoot,
+        rawPath: rawCwd,
+        requireInside: !allowOutside) {
+        .Ok(r) => r,
+        .Err(err) => { return ToolExecOutput(ok: false, output: err) },
+    }
+    match fileKind(path: resolvedCwd.absolute) {
+        .Ok(.Directory) => {},
+        _ => {
+            return ToolExecOutput(
+                ok: false,
+                output: "Command working_dir does not exist or is not a directory: " + resolvedCwd.relative)
+        },
+    }
+
+    var timeoutMs = jsonIntOrDefault(obj: args, key: "timeout_ms", fallback: defaultTimeoutMs)
+    if timeoutMs <= 0 { timeoutMs = defaultTimeoutMs }
+    if timeoutMs > 120000 { timeoutMs = 120000 }
+
+    return match runShellCommand(
+        command: command,
+        workingDirectory: resolvedCwd.absolute,
+        timeoutMs: timeoutMs,
+        maxOutputBytes: maxOutputBytes) {
+        .Ok(res) => {
+            var header = "Exit code: \(res.exitCode) (duration: \(res.durationMs)ms, cwd: \(resolvedCwd.relative))"
+            if res.timedOut {
+                header = header + " [TIMED OUT after \(timeoutMs)ms]"
+            }
+            if res.truncated {
+                header = header + " [OUTPUT TRUNCATED]"
+            }
+            let body = if res.output.count > 0 {
+                header + "\n\n" + res.output
+            } else {
+                header + "\n(no output)"
+            }
+            return ToolExecOutput(ok: !res.timedOut && res.exitCode == 0, output: body)
+        },
+        .Err(err) => ToolExecOutput(ok: false, output: "Failed to execute command: " + err),
+    }
+}
+
+// =========================================================================
+// Multi-Step Planning: todo_write & todo_read
+// =========================================================================
+
+func isValidTodoStatus(status: borrowing String): Bool {
+    return status == "pending" ||
+        status == "in_progress" ||
+        status == "done" ||
+        status == "blocked"
+}
+
+func formatTodoChecklist(todos: borrowing [HarnessTodoItem]): String {
+    if todos.count == 0 {
+        return "No active todo items."
+    }
+    var pending = 0
+    var active = 0
+    var done = 0
+    var blocked = 0
+    var out = ""
+    var i = 0
+    while i < todos.count {
+        let item = todos[i]
+        let marker = if item.status == "done" {
+            done += 1
+            "[x]"
+        } else if item.status == "in_progress" {
+            active += 1
+            "[>]"
+        } else if item.status == "blocked" {
+            blocked += 1
+            "[!]"
+        } else {
+            pending += 1
+            "[ ]"
+        }
+        out = out + "\(marker) \(item.id): \(item.title) (\(item.status))"
+        if item.notes.count > 0 {
+            out = out + " — " + item.notes
+        }
+        out = out + "\n"
+        i += 1
+    }
+    return "Todos (\(done)/\(todos.count) done, \(active) in_progress, \(pending) pending, \(blocked) blocked):\n" + out
+}
+
+func upsertTodoItem(todos: inout [HarnessTodoItem], item: HarnessTodoItem): Void {
+    var i = 0
+    while i < todos.count {
+        if todos[i].id == item.id {
+            &todos[i] = item
+            return
+        }
+        i += 1
+    }
+    &todos.append(element: item)
+}
+
+func toolTodoWrite(todos: inout [HarnessTodoItem], args: borrowing JsonValue): ToolExecOutput {
+    let replaceList = jsonBoolOrDefault(obj: args, key: "replace", fallback: false)
+    match jsonObjectGet(value: args, key: "todos") {
+        .Some(arrVal) => {
+            match jsonAsArray(value: arrVal) {
+                .Some(items) => {
+                    if replaceList {
+                        &todos = []
+                    }
+                    var i = 0
+                    while i < items.count {
+                        let obj = items[i]
+                        let id = trimAsciiSpaces(text: jsonStringOrDefault(obj: obj, key: "id", fallback: "step-\(i + 1)"))
+                        let title = trimAsciiSpaces(text: jsonStringOrDefault(obj: obj, key: "title", fallback: ""))
+                        let rawStatus = trimAsciiSpaces(text: jsonStringOrDefault(obj: obj, key: "status", fallback: "pending"))
+                        let notes = trimAsciiSpaces(text: jsonStringOrDefault(obj: obj, key: "notes", fallback: ""))
+                        if title.count == 0 {
+                            return ToolExecOutput(ok: false, output: "Todo item '\(id)' is missing a non-empty 'title'.")
+                        }
+                        let status = if isValidTodoStatus(status: rawStatus) { rawStatus } else { "pending" }
+                        upsertTodoItem(
+                            todos: &todos,
+                            item: HarnessTodoItem(id: id, title: title, status: status, notes: notes))
+                        i += 1
+                    }
+                    return ToolExecOutput(
+                        ok: true,
+                        output: formatTodoChecklist(todos: todos),
+                        todosChanged: true)
+                },
+                .None => {
+                    return ToolExecOutput(ok: false, output: "'todos' must be a JSON array of {id, title, status, notes} objects.")
+                },
+            }
+        },
+        .None => {
+            // Support updating a single item directly via {id, title, status, notes}.
+            let id = trimAsciiSpaces(text: jsonStringOrDefault(obj: args, key: "id", fallback: ""))
+            let title = trimAsciiSpaces(text: jsonStringOrDefault(obj: args, key: "title", fallback: ""))
+            let rawStatus = trimAsciiSpaces(text: jsonStringOrDefault(obj: args, key: "status", fallback: "pending"))
+            let notes = trimAsciiSpaces(text: jsonStringOrDefault(obj: args, key: "notes", fallback: ""))
+            if id.count == 0 || title.count == 0 {
+                return ToolExecOutput(
+                    ok: false,
+                    output: "Provide either a 'todos' array or single-item 'id' and 'title' fields.")
+            }
+            let status = if isValidTodoStatus(status: rawStatus) { rawStatus } else { "pending" }
+            upsertTodoItem(
+                todos: &todos,
+                item: HarnessTodoItem(id: id, title: title, status: status, notes: notes))
+            return ToolExecOutput(
+                ok: true,
+                output: formatTodoChecklist(todos: todos),
+                todosChanged: true)
+        },
+    }
+}
+
+func toolTodoRead(todos: borrowing [HarnessTodoItem]): ToolExecOutput {
+    return ToolExecOutput(ok: true, output: formatTodoChecklist(todos: todos))
+}
+
+// =========================================================================
+// Web Fetch Tool (over lib/Http with HTML tag stripping)
+// =========================================================================
+
+func stripSimpleHtmlTags(html: borrowing String): String {
+    var out = ""
+    var inTag = false
+    var i = 0
+    while i < html.count {
+        let b = html[i]
+        if b == 60 { // '<'
+            inTag = true
+        } else if b == 62 { // '>'
+            inTag = false
+            out = out + " "
+        } else if !inTag {
+            out = out + substring(text: html, start: i, end: i + 1)
+        }
+        i += 1
+    }
+    return trimAsciiSpaces(text: out)
+}
+
+func toolWebFetch(args: borrowing JsonValue, maxOutputBytes: Int): ToolExecOutput {
+    let rawUrl = trimAsciiSpaces(text: jsonStringOrDefault(obj: args, key: "url", fallback: ""))
+    if !hasPrefix(text: rawUrl, prefix: "https://") && !hasPrefix(text: rawUrl, prefix: "http://") {
+        return ToolExecOutput(ok: false, output: "URL must begin with http:// or https://")
+    }
+    let rawMode = jsonBoolOrDefault(obj: args, key: "raw", fallback: false)
+    var maxBytes = jsonIntOrDefault(obj: args, key: "max_bytes", fallback: 12000)
+    if maxBytes <= 0 { maxBytes = 12000 }
+    if maxBytes > maxOutputBytes { maxBytes = maxOutputBytes }
+
+    let ep = match parseEndpointUrl(rawUrl: rawUrl) {
+        .Ok(v) => v,
+        .Err(err) => { return ToolExecOutput(ok: false, output: "Invalid URL: " + err) },
+    }
+    let path = if ep.basePath.count > 0 { ep.basePath } else { "/" }
+    return match httpRequest(
+        method: "GET",
+        useTls: ep.useTls,
+        host: ep.host,
+        port: ep.port,
+        path: path,
+        headers: "Accept: text/markdown, text/plain, application/json, text/html;q=0.9\r\n",
+        body: [],
+        timeoutMs: 15000,
+        userAgent: "MossCode-Harness/0.1.0") {
+        .Ok(resp) => {
+            if resp.statusCode < 200 || resp.statusCode >= 400 {
+                return ToolExecOutput(
+                    ok: false,
+                    output: "HTTP \(resp.statusCode) fetching \(rawUrl):\n" + truncateText(text: resp.body, maxBytes: 1200))
+            }
+            let text = if !rawMode && containsAsciiCaseInsensitive(haystack: resp.body, needle: "<html") {
+                stripSimpleHtmlTags(html: resp.body)
+            } else {
+                resp.body
+            }
+            return ToolExecOutput(
+                ok: true,
+                output: "HTTP \(resp.statusCode) \(rawUrl)\n\n" + truncateText(text: text, maxBytes: maxBytes))
+        },
+        .Err(err) => ToolExecOutput(ok: false, output: "Failed to fetch \(rawUrl): " + err),
+    }
+}
+
+// =========================================================================
+// External HTTP MCP Client (JSON-RPC 2.0 `tools/list` & `tools/call`)
+// =========================================================================
+
+func sanitizeMcpIdentifier(raw: borrowing String): String {
+    var out = ""
+    var i = 0
+    while i < raw.count {
+        let b = raw[i]
+        let ok = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+        if ok {
+            out = out + substring(text: raw, start: i, end: i + 1)
+        } else {
+            out = out + "_"
+        }
+        i += 1
+    }
+    if out.count == 0 { return "server" }
+    return out
+}
+
+func mcpHttpPostJsonRpc(server: borrowing ExternalMcpServerConfig, payloadJson: borrowing String): Result<JsonValue, String> {
+    let ep = parseEndpointUrl(rawUrl: server.url)?
+    let path = if ep.basePath.count > 0 { ep.basePath } else { "/mcp" }
+    var headers = "Content-Type: application/json\r\nAccept: application/json\r\n"
+    if server.authHeader.count > 0 {
+        headers = headers + "Authorization: " + server.authHeader + "\r\n"
+    }
+    let resp = httpRequest(
+        method: "POST",
+        useTls: ep.useTls,
+        host: ep.host,
+        port: ep.port,
+        path: path,
+        headers: headers,
+        body: stringToBytes(text: payloadJson),
+        timeoutMs: 15000,
+        userAgent: "MossCode-MCP-Client/0.1.0")?
+    if resp.statusCode < 200 || resp.statusCode >= 300 {
+        return .Err("MCP server '\(server.name)' HTTP \(resp.statusCode): " + truncateText(text: resp.body, maxBytes: 240))
+    }
+    return parseJson(input: resp.body)
+}
+
+// Parses an MCP `tools/list` JSON-RPC response and registers discovered tools into `registry`.
+func registerToolsFromMcpListJson(
+    server: borrowing ExternalMcpServerConfig,
+    responseDoc: borrowing JsonValue,
+    registry: inout ToolRegistry): Int {
+    let prefix = "mcp_" + sanitizeMcpIdentifier(raw: server.name) + "_"
+    var added = 0
+    match jsonObjectGet(value: responseDoc, key: "result") {
+        .Some(resObj) => match jsonObjectGet(value: resObj, key: "tools") {
+            .Some(toolsVal) => match jsonAsArray(value: toolsVal) {
+                .Some(items) => {
+                    var i = 0
+                    while i < items.count {
+                        let item = items[i]
+                        let origName = jsonStringOrDefault(obj: item, key: "name", fallback: "")
+                        let desc = jsonStringOrDefault(obj: item, key: "description", fallback: "External MCP tool from " + server.name)
+                        if origName.count > 0 {
+                            let schema = match jsonObjectGet(value: item, key: "inputSchema") {
+                                .Some(s) => s,
+                                .None => JsonValue.ObjectVal([
+                                    JsonField(key: "type", value: .StringVal("object")),
+                                    JsonField(key: "properties", value: .ObjectVal([])),
+                                ]),
+                            }
+                            let namespaced = prefix + sanitizeMcpIdentifier(raw: origName)
+                            registerTool(
+                                registry: &registry,
+                                spec: ToolSpec(
+                                    name: namespaced,
+                                    description: "[MCP:\(server.name)] " + desc,
+                                    category: .ExternalMcp,
+                                    isMutating: true,
+                                    properties: [],
+                                    required: [],
+                                    rawInputSchema: .Some(schema),
+                                    externalServerId: server.id,
+                                    externalOriginalName: origName))
+                            added += 1
+                        }
+                        i += 1
+                    }
+                },
+                .None => {},
+            },
+            .None => {},
+        },
+        .None => {},
+    }
+    return added
+}
+
+func mcpClientDiscoverTools(
+    server: borrowing ExternalMcpServerConfig,
+    registry: inout ToolRegistry): Result<Int, String> {
+    if !server.enabled || trimAsciiSpaces(text: server.url).count == 0 {
+        return .Ok(0)
+    }
+    // Best-effort initialize handshake followed by tools/list.
+    let initReq = stringifyJson(value: .ObjectVal([
+        JsonField(key: "jsonrpc", value: .StringVal("2.0")),
+        JsonField(key: "id", value: .IntVal(1)),
+        JsonField(key: "method", value: .StringVal("initialize")),
+        JsonField(key: "params", value: .ObjectVal([
+            JsonField(key: "protocolVersion", value: .StringVal("2024-11-05")),
+            JsonField(key: "capabilities", value: .ObjectVal([])),
+            JsonField(key: "clientInfo", value: .ObjectVal([
+                JsonField(key: "name", value: .StringVal("moss-code-harness")),
+                JsonField(key: "version", value: .StringVal("0.1.0")),
+            ])),
+        ])),
+    ]))
+    let _initRes = mcpHttpPostJsonRpc(server: server, payloadJson: initReq)
+
+    let listReq = stringifyJson(value: .ObjectVal([
+        JsonField(key: "jsonrpc", value: .StringVal("2.0")),
+        JsonField(key: "id", value: .IntVal(2)),
+        JsonField(key: "method", value: .StringVal("tools/list")),
+        JsonField(key: "params", value: .ObjectVal([])),
+    ]))
+    let doc = mcpHttpPostJsonRpc(server: server, payloadJson: listReq)?
+    return .Ok(registerToolsFromMcpListJson(server: server, responseDoc: doc, registry: &registry))
+}
+
+func extractMcpCallResultText(responseDoc: borrowing JsonValue): ToolExecOutput {
+    match jsonObjectGet(value: responseDoc, key: "error") {
+        .Some(errObj) => {
+            let msg = jsonStringOrDefault(obj: errObj, key: "message", fallback: "Unknown MCP JSON-RPC error")
+            return ToolExecOutput(ok: false, output: "MCP error: " + msg)
+        },
+        .None => {},
+    }
+    match jsonObjectGet(value: responseDoc, key: "result") {
+        .Some(resObj) => {
+            let isErr = jsonBoolOrDefault(obj: resObj, key: "isError", fallback: false)
+            var combined = ""
+            match jsonObjectGet(value: resObj, key: "content") {
+                .Some(cVal) => match jsonAsArray(value: cVal) {
+                    .Some(arr) => {
+                        var i = 0
+                        while i < arr.count {
+                            let txt = jsonStringOrDefault(obj: arr[i], key: "text", fallback: "")
+                            if txt.count > 0 {
+                                if combined.count > 0 { combined = combined + "\n" }
+                                combined = combined + txt
+                            }
+                            i += 1
+                        }
+                    },
+                    .None => {},
+                },
+                .None => {},
+            }
+            if combined.count == 0 {
+                combined = stringifyJson(value: resObj)
+            }
+            return ToolExecOutput(ok: !isErr, output: combined)
+        },
+        .None => {
+            return ToolExecOutput(ok: false, output: "Invalid MCP response: missing result/error.")
+        },
+    }
+}
+
+func mcpClientCallTool(
+    server: borrowing ExternalMcpServerConfig,
+    originalToolName: borrowing String,
+    argsJson: borrowing JsonValue,
+    maxOutputBytes: Int): ToolExecOutput {
+    let callReq = stringifyJson(value: .ObjectVal([
+        JsonField(key: "jsonrpc", value: .StringVal("2.0")),
+        JsonField(key: "id", value: .IntVal(3)),
+        JsonField(key: "method", value: .StringVal("tools/call")),
+        JsonField(key: "params", value: .ObjectVal([
+            JsonField(key: "name", value: .StringVal(originalToolName)),
+            JsonField(key: "arguments", value: argsJson),
+        ])),
+    ]))
+    return match mcpHttpPostJsonRpc(server: server, payloadJson: callReq) {
+        .Ok(doc) => {
+            let parsed = extractMcpCallResultText(responseDoc: doc)
+            return ToolExecOutput(
+                ok: parsed.ok,
+                output: truncateText(text: parsed.output, maxBytes: maxOutputBytes))
+        },
+        .Err(err) => ToolExecOutput(ok: false, output: err),
+    }
+}

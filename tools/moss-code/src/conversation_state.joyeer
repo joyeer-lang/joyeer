@@ -248,6 +248,12 @@ func appendInstantTaskStep(
     &msg.timeline.append(element: .Task(idx))
 }
 
+func appendDiffCard(msg: inout ChatMessage, diff: DiffCard): Void {
+    let idx = msg.diffs.count
+    &msg.diffs.append(element: diff)
+    &msg.timeline.append(element: .Diff(idx))
+}
+
 func appendErrorBlock(msg: inout ChatMessage, errorText: borrowing String): Void {
     let nowMs = currentMonotonicMs()
     finishActiveThinkingStep(msg: &msg, nowMs: nowMs)

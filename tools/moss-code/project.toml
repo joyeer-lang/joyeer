@@ -5,6 +5,7 @@ name = "moss_code"
 kind = "bin"
 output = "moss-code"
 path-dependencies = [
+    "shell_hal",
     "../moss/src",
     "../moss/src/analysis",
     "../moss/src/archive",
@@ -25,6 +26,10 @@ sources = [
     "src/llm_types.joyeer",
     "src/wire_chat_completions.joyeer",
     "src/wire_responses.joyeer",
+    "src/harness_types.joyeer",
+    "src/harness_tools_fs.joyeer",
+    "src/harness_tools_exec.joyeer",
+    "src/harness.joyeer",
     "src/providers.joyeer",
     "src/mcp.joyeer",
     "src/settings_view.joyeer",
@@ -38,6 +43,7 @@ dependencies = [
     "Http",
     "System",
     "Compression",
+    "moss_code.shell",
     "moss.cli",
     "moss.analysis",
     "moss.archive",

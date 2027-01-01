@@ -529,6 +529,66 @@ func viewComposerFolderPicker(state: AppState, preferBelow: Bool): Element<AppAc
     }
 }
 
+func viewComposerModePicker(state: AppState, preferBelow: Bool): Element<AppAction> {
+    let modeLabel = harnessModeDisplayName(mode: state.harnessMode)
+    let modeColor = match state.harnessMode {
+        .ReadOnly => colorRgb8(r: 147, g: 197, b: 253),
+        .SafeAuto => colorRgb8(r: 110, g: 231, b: 183),
+        .FullAuto => colorRgb8(r: 251, g: 191, b: 36),
+    }
+
+    return DropdownButton(
+        label: modeLabel,
+        open: state.composerModeMenuOpen,
+        onToggle: .ToggleComposerModeMenu,
+        onDismiss: .CloseComposerModeMenu,
+        icon: .Some(.SlidersHorizontal),
+        showChevron: false,
+        placement: if preferBelow { .BottomStart } else { .TopStart },
+        offset: 6.0,
+        menuWidth: 300.0,
+        buttonBackground: if state.composerModeMenuOpen {
+            colorRgba8(r: 255, g: 255, b: 255, a: 16)
+        } else {
+            colorTransparent()
+        },
+        buttonHoverBackground: colorRgba8(r: 255, g: 255, b: 255, a: 12),
+        buttonActiveBackground: colorRgba8(r: 255, g: 255, b: 255, a: 18),
+        buttonBorder: colorTransparent(),
+        buttonActiveBorder: colorRgba8(r: 255, g: 255, b: 255, a: 28),
+        buttonTextColor: modeColor,
+        buttonIconColor: modeColor,
+        buttonStyles: [.PaddingXY(horizontal: 8.0, vertical: 4.5), .CornerRadius(7.0)],
+        key: "composer-mode-picker") {
+        VStack(gap: 3.0, styles: [.Padding(6.0)]) {
+            DropdownMenuItem(
+                title: "Read-Only",
+                onClick: .SetHarnessMode(.ReadOnly),
+                description: "Inspect files, search, and analyze binaries without edits or shell execution.",
+                icon: .Some(.FileText),
+                iconColor: colorRgb8(r: 147, g: 197, b: 253),
+                selected: state.harnessMode == .ReadOnly,
+                key: "cmp-mode-readonly")
+            DropdownMenuItem(
+                title: "Safe Auto",
+                onClick: .SetHarnessMode(.SafeAuto),
+                description: "Edit workspace files and run safe shell commands (blocks destructive commands).",
+                icon: .Some(.SlidersHorizontal),
+                iconColor: colorRgb8(r: 110, g: 231, b: 183),
+                selected: state.harnessMode == .SafeAuto,
+                key: "cmp-mode-safeauto")
+            DropdownMenuItem(
+                title: "Full Auto",
+                onClick: .SetHarnessMode(.FullAuto),
+                description: "Autonomous execution across files, shell commands, and external MCP tools.",
+                icon: .Some(.Sparkles),
+                iconColor: colorRgb8(r: 251, g: 191, b: 36),
+                selected: state.harnessMode == .FullAuto,
+                key: "cmp-mode-fullauto")
+        }
+    }
+}
+
 func viewComposerInputAndFooter(state: AppState, maxWidth: Float, preferBelow: Bool): Element<AppAction> {
     let canSend = !state.isStreaming && trimAsciiSpaces(text: state.draft).count > 0
     let hasAttachedCtx = state.attachActiveContext && state.workspace.targetPath.count > 0
@@ -668,9 +728,9 @@ func viewComposerInputAndFooter(state: AppState, maxWidth: Float, preferBelow: B
             }
         }
 
-        // Borderless footer row OUTSIDE the input frame: context/folder picker left, model selector right
+        // Borderless footer row OUTSIDE the input frame: context/folder + mode pickers left, model selector right
         HStack(
-            gap: 10.0,
+            gap: 6.0,
             styles: [
                 .Width(.Percent(100.0)),
                 .Align(.Center),
@@ -678,6 +738,7 @@ func viewComposerInputAndFooter(state: AppState, maxWidth: Float, preferBelow: B
             ],
             key: "composer-footer-row") {
             viewComposerFolderPicker(state: state, preferBelow: preferBelow)
+            viewComposerModePicker(state: state, preferBelow: preferBelow)
             Spacer()
             viewComposerModelPicker(state: state)
         }
