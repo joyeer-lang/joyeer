@@ -121,4 +121,4 @@ See [Building Joyeer](docs/building.md) for build and validation commands, and
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [MIT License](LICENSE).
